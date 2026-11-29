@@ -151,35 +151,32 @@ jobs:
   integration:
     name: Integration Test
     runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: integration-workspace-target
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2
         with:
           tool: nextest
       - name: Start PostgreSQL
         run: docker compose up -d --wait postgres
       - name: Run psql integration tests (Tier 2)
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/sabiql-integration-cargo-target
         run: cargo nextest run -p sabiql --run-ignored ignored-only -E 'test(tests::adapter_postgres)' --show-progress=none
       - name: Run PostgreSQL metadata provider lifecycle test
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/sabiql-integration-cargo-target
         run: cargo nextest run -p sabiql-infra --run-ignored ignored-only -E 'test(provider_classifies_full_and_light_missing_relations_without_losing_empty_tables)' --show-progress=none
       - name: Run PostgreSQL timeout integration test
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/sabiql-integration-cargo-target
         run: cargo nextest run -p sabiql-infra --run-ignored ignored-only -E 'test(timeout_with_pg_sleep_returns_timeout_error)' --show-progress=none
       - name: Run Oracle MySQL 8.4 integration tests (Tier 2)
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/sabiql-integration-cargo-target
         run: bash scripts/mysql_integration.sh test
 
   sqlite-safe-mode:
+    # Boundary tests need the SQLite CLI only. Build it without C optimization to reduce setup time.
     name: SQLite Safe Mode
     needs: sqlite-safe-mode-changes
     if: needs.sqlite-safe-mode-changes.outputs.sqlite_safe_mode == 'true'
@@ -203,9 +200,9 @@ jobs:
           echo "4dadfbeab9f8e16c695d4fbbc51c16b2f77fb97ff4c1c3d139919dfc038c9e33  sqlite-autoconf-3410100.tar.gz" | sha256sum --check --status
           tar -xzf sqlite-autoconf-3410100.tar.gz
           cd sqlite-autoconf-3410100
-          ./configure --prefix="$HOME/.local/sqlite-minimum"
-          make -j2
-          make install
+          ./configure CFLAGS="-O0"
+          make -j2 sqlite3
+          install -Dm755 sqlite3 "$HOME/.local/sqlite-minimum/bin/sqlite3"
           PATH="$HOME/.local/sqlite-minimum/bin:$PATH" sqlite3 --version
           PATH="$HOME/.local/sqlite-minimum/bin:$PATH" cargo nextest run -p sabiql-infra
       - name: Reject SQLite 3.41.0
@@ -216,16 +213,16 @@ jobs:
           echo "49f77ac53fd9aa5d7395f2499cb816410e5621984a121b858ccca05310b05c70  sqlite-autoconf-3410000.tar.gz" | sha256sum --check --status
           tar -xzf sqlite-autoconf-3410000.tar.gz
           cd sqlite-autoconf-3410000
-          ./configure --prefix="$HOME/.local/sqlite-below-minimum"
-          make -j2
-          make install
+          ./configure CFLAGS="-O0"
+          make -j2 sqlite3
+          install -Dm755 sqlite3 "$HOME/.local/sqlite-below-minimum/bin/sqlite3"
           export PATH="$HOME/.local/sqlite-below-minimum/bin:$PATH"
           sqlite3 --version
           SABIQL_EXPECT_SQLITE_SAFE_MODE_REJECTION=1 cargo test -p sabiql-infra \
             adapters::sqlite::metadata::catalog::tests::metadata::rejects_sqlite_before_safe_mode_minimum_at_connection \
             -- --exact
           cargo test -p sabiql-app \
-            model::connection::error::tests::error_info::from_db_operation_error_classifies_sqlite_safe_mode_requirement \
+            model::connection::error::tests::error_info::from_db_operation_error_classifies_typed_sqlite_safe_mode_requirement \
             -- --exact
       - name: Test system SQLite
         run: |
