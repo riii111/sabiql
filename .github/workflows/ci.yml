@@ -111,7 +111,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - run: rustc --version --verbose
+      - &windows-rust
+        name: Select the pinned Rust compiler
+        shell: pwsh
+        run: |
+          $pin = python -c "import tomllib; print(tomllib.load(open('rust-toolchain.toml', 'rb'))['toolchain']['channel'])"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stable = rustup run stable rustc --version
+          if ($LASTEXITCODE -eq 0 -and ($stable -split ' ')[1] -ceq $pin) {
+            $env:RUSTUP_TOOLCHAIN = 'stable'
+            'RUSTUP_TOOLCHAIN=stable' >> $env:GITHUB_ENV
+          }
+          rustc --version --verbose
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-test
@@ -146,7 +157,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - run: rustc --version --verbose
+      - *windows-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-release-build
