@@ -180,6 +180,7 @@ jobs:
         run: bash scripts/mysql_integration.sh test
 
   sqlite-safe-mode:
+    # Exercise both sides of the minimum supported SQLite version.
     name: SQLite Safe Mode
     needs: sqlite-safe-mode-changes
     if: needs.sqlite-safe-mode-changes.outputs.sqlite_safe_mode == 'true'
