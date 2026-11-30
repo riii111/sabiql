@@ -7,6 +7,7 @@ use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::settings::KeymapPreset;
 use sabiql_app::model::shared::text_input::TextEdit;
 use sabiql_app::policy::write::sql_risk::AcknowledgeReason;
+use sabiql_app::update::action::ScrollDirection;
 use sabiql_app::update::input::keymap::KeyContext;
 use sabiql_domain::query_history::{QueryHistoryEntry, QueryResultStatus};
 use sabiql_domain::{
@@ -1075,6 +1076,97 @@ fn sql_modal_compare_tab_narrow_stacked() {
     let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
+}
+
+#[test]
+fn stacked_comparison_scrolls_to_the_last_row_of_the_latest_plan() {
+    let mut state = create_test_state();
+    state.modal.set_mode(InputMode::SqlModal);
+    state.sql_modal.set_active_tab(SqlModalTab::Compare);
+    for name in ["previous", "latest"] {
+        let plan = (0..50)
+            .map(|n| format!("{name} {n:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        state.explain.set_plan(
+            plan,
+            DatabaseType::PostgreSQL,
+            false,
+            0,
+            POSTGRES_PLAN_QUERY,
+        );
+    }
+    let mut terminal = create_test_terminal_sized(50, 24);
+    render_modal_to_string(&mut terminal, &mut state);
+    for _ in 0..150 {
+        scroll_compare(&mut state, ScrollDirection::Down);
+    }
+    let bottom = render_modal_to_string(&mut terminal, &mut state);
+    assert!(bottom.contains("latest 49"), "{bottom}");
+    scroll_compare(&mut state, ScrollDirection::Up);
+    let above_bottom = render_modal_to_string(&mut terminal, &mut state);
+    assert!(
+        above_bottom.contains("latest 48") && !above_bottom.contains("latest 49"),
+        "{above_bottom}"
+    );
+
+    let mut wide = create_test_terminal_sized(130, 24);
+    let resized = render_modal_to_string(&mut wide, &mut state);
+    assert!(
+        resized.contains("previous 49") && resized.contains("latest 49"),
+        "{resized}"
+    );
+    scroll_compare(&mut state, ScrollDirection::Up);
+    let above_bottom = render_modal_to_string(&mut wide, &mut state);
+    assert!(
+        above_bottom.contains("latest 48") && !above_bottom.contains("latest 49"),
+        "{above_bottom}"
+    );
+}
+
+#[test]
+fn stacked_comparison_reaches_the_end_of_each_wrapped_line() {
+    let mut state = create_test_state();
+    state.modal.set_mode(InputMode::SqlModal);
+    state.sql_modal.set_active_tab(SqlModalTab::Compare);
+    let words = "word ".repeat(120);
+    let plan = format!("{words}MIDDLE_END\n{words}LAST_TOKEN");
+    state.explain.set_plan(
+        plan,
+        DatabaseType::PostgreSQL,
+        false,
+        0,
+        POSTGRES_PLAN_QUERY,
+    );
+    let mut terminal = create_test_terminal_sized(50, 24);
+    render_modal_to_string(&mut terminal, &mut state);
+    let mut saw_middle_end = false;
+    for _ in 0..100 {
+        scroll_compare(&mut state, ScrollDirection::Down);
+        let screen = render_modal_to_string(&mut terminal, &mut state);
+        saw_middle_end |= screen.contains("MIDDLE_END");
+        if screen.contains("LAST_TOKEN") {
+            break;
+        }
+    }
+    assert!(saw_middle_end, "skipped the end of the first wrapped line");
+    let bottom = render_modal_to_string(&mut terminal, &mut state);
+    assert!(bottom.contains("LAST_TOKEN"), "{bottom}");
+}
+
+fn scroll_compare(state: &mut AppState, direction: ScrollDirection) {
+    use sabiql_app::update::action::{Action, ScrollAmount, ScrollTarget};
+    use sabiql_app::update::reducer::reduce;
+
+    reduce(
+        state,
+        Action::Scroll {
+            target: ScrollTarget::ExplainCompare,
+            direction,
+            amount: ScrollAmount::Line,
+        },
+        test_instant(),
+    );
 }
 
 #[test]

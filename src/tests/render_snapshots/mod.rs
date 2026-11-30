@@ -41,6 +41,7 @@ mod confirm_dialogs;
 mod connection_flow;
 mod connection_management;
 mod er_diagram;
+mod explain_scroll;
 mod initial_state;
 mod inspector;
 mod overlays;

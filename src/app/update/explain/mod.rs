@@ -1319,7 +1319,10 @@ mod tests {
 
     mod scroll {
         use super::*;
-        use crate::model::explain_context::ExplainContext;
+        use crate::model::explain_context::ExplainLineLayout;
+        use crate::model::shared::render_output::{
+            ExplainLayout, ExplainViewport, OverlayLayout, RenderOutput,
+        };
 
         #[test]
         fn analyze_confirmation_scroll_moves_the_query_preview() {
@@ -1396,7 +1399,7 @@ mod tests {
         }
 
         #[test]
-        fn plan_scroll_down_clamps_at_max() {
+        fn plan_scroll_down_clamps_at_the_rendered_maximum() {
             let mut state = sql_modal_state();
             state.ui.terminal_height = 24;
             let long_plan = (0..20)
@@ -1406,8 +1409,17 @@ mod tests {
             state
                 .explain
                 .set_plan(long_plan, DatabaseType::PostgreSQL, false, 0, "Q1");
-            let modal_inner = ExplainContext::modal_inner_height(state.ui.terminal_height);
-            let max = state.explain.line_count().saturating_sub(modal_inner);
+            let max = 18;
+            state.apply_render_output(RenderOutput {
+                overlays: OverlayLayout {
+                    explain_layout: Some(ExplainLayout::Plan(ExplainViewport {
+                        layout: ExplainLineLayout::new(40, [max + 10]),
+                        max_scroll: max,
+                    })),
+                    ..OverlayLayout::default()
+                },
+                ..RenderOutput::default()
+            });
             state.explain.scroll_offset.set(max);
 
             reduce_explain(

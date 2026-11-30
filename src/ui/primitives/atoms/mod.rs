@@ -19,4 +19,4 @@ pub(crate) use text_cursor::{
     CursorKind, ModalTextSurface, build_modal_text_surface_lines, render_modal_text_surface,
     set_terminal_cursor, text_cursor_spans, text_cursor_spans_with_kind,
 };
-pub(crate) use yank_flash::{apply_yank_flash, apply_yank_flash_masked};
+pub(crate) use yank_flash::{apply_yank_flash, yank_flash_style};

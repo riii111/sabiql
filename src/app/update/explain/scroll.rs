@@ -32,8 +32,7 @@ pub(in crate::update) fn scroll_explain_plan(
 ) {
     match amount {
         ScrollAmount::Line => {
-            let modal_inner = ExplainContext::modal_inner_height(state.ui.terminal_height);
-            let max = state.explain.line_count().saturating_sub(modal_inner);
+            let max = state.explain.plan_max_scroll(state.ui.terminal_height);
             let offset = &mut state.explain.scroll_offset;
             offset.scroll(direction, 1, max);
         }

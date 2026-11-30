@@ -1,13 +1,15 @@
 use std::time::Instant;
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::app::model::app_state::AppState;
+use crate::app::model::explain_context::ExplainLineLayout;
 use crate::app::model::shared::flash_timer::FlashId;
+use crate::app::model::shared::render_output::ExplainViewport;
 use crate::app::model::shared::text_input::TextInputState;
 use crate::app::model::sql_editor::modal::{HIGH_RISK_INPUT_VISIBLE_WIDTH, SqlModalStatus};
 use crate::app::policy::write::sql_risk::AcknowledgeReason;
@@ -19,13 +21,15 @@ use crate::domain::sqlite_sql::SQLITE_EXPLAIN_QUERY_PLAN_PREFIX;
 use crate::primitives::atoms::{apply_yank_flash, text_cursor_spans};
 use crate::theme::ThemePalette;
 
+use super::scroll::{measure_line, render_lines};
+
 pub(super) fn render(
     frame: &mut Frame,
     area: Rect,
     state: &AppState,
     now: Instant,
     theme: &ThemePalette,
-) -> u16 {
+) -> Option<ExplainViewport> {
     let feature_policy = FeaturePolicy::new(&state.session.active_engine_feature_profile());
     if !feature_policy.is_enabled(FeatureRequirement::Explain) {
         let placeholder = Line::from(Span::styled(
@@ -33,7 +37,7 @@ pub(super) fn render(
             Style::default().fg(theme.semantic.text.placeholder),
         ));
         frame.render_widget(Paragraph::new(vec![placeholder]), area);
-        return area.height;
+        return None;
     }
 
     // Inline EXPLAIN ANALYZE confirmation for destructive DML
@@ -45,28 +49,19 @@ pub(super) fn render(
     {
         let lines = build_analyze_confirm_lines(area, query, input, target_name, theme);
         render_scrolled(frame, area, lines, state.explain.confirm_scroll_offset());
-        return area.height;
+        return None;
     }
 
     if let SqlModalStatus::ConfirmingAnalyzeRisk { query, reason } = state.sql_modal.status() {
         let lines = build_analyze_acknowledge_lines(area, query, reason, theme);
         render_scrolled(frame, area, lines, state.explain.confirm_scroll_offset());
-        return area.height;
+        return None;
     }
 
     if let Some(error) = state.explain.error() {
-        let lines: Vec<Line> = error
-            .lines()
-            .take(usize::from(area.height))
-            .map(|line| {
-                Line::from(Span::styled(
-                    line,
-                    Style::default().fg(theme.semantic.status.error),
-                ))
-            })
-            .collect();
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
-        area.height
+        Some(render_body(frame, area, state, error, None, |line| {
+            Line::styled(line, Style::default().fg(theme.semantic.status.error))
+        }))
     } else if let Some(plan_text) = state.explain.plan_text() {
         let (label, label_style) = if state.explain.is_analyze() {
             (
@@ -109,7 +104,6 @@ pub(super) fn render(
             ),
         ]);
 
-        let scroll = state.explain.scroll_offset();
         let mut lines = vec![header, query_line];
         let shows_actual_metrics = match state.session.active_database_type_or_default() {
             DatabaseType::MySQL => state.explain.is_analyze(),
@@ -122,22 +116,22 @@ pub(super) fn render(
             )));
         }
         lines.push(Line::raw(""));
-        let content_start = lines.len();
-        // Wrapping can only reduce how many logical lines fit below the header.
-        let max_plan_lines = usize::from(area.height).saturating_sub(content_start);
-        lines.extend(
-            plan_text
-                .lines()
-                .skip(scroll)
-                .take(max_plan_lines)
-                .map(|line| super::plan_highlight::highlight_plan_line(line, theme)),
-        );
+        let header = Paragraph::new(lines).wrap(Wrap { trim: false });
+        let max_header_height = area.height.saturating_sub(u16::from(!plan_text.is_empty()));
+        let header_height = header
+            .line_count(area.width)
+            .min(usize::from(max_header_height)) as u16;
+        let [header_area, body] =
+            Layout::vertical([Constraint::Length(header_height), Constraint::Min(0)]).areas(area);
+        frame.render_widget(header, header_area);
 
-        let flash_active = state.flash_timers.is_active(FlashId::SqlModal, now);
-        apply_yank_flash(&mut lines[content_start..], flash_active, theme);
-
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
-        area.height
+        let flash = state
+            .flash_timers
+            .is_active(FlashId::SqlModal, now)
+            .then_some(theme);
+        Some(render_body(frame, body, state, plan_text, flash, |line| {
+            super::plan_highlight::highlight_plan_line(line, theme)
+        }))
     } else {
         let explain_key = sql_view_hints(
             HintSurface::ExplainPlaceholder,
@@ -151,8 +145,47 @@ pub(super) fn render(
             Style::default().fg(theme.semantic.text.placeholder),
         ));
         frame.render_widget(Paragraph::new(vec![placeholder]), area);
-        area.height
+        None
     }
+}
+
+fn render_body<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    text: &'a str,
+    flash: Option<&ThemePalette>,
+    build_line: impl Fn(&'a str) -> Line<'a>,
+) -> ExplainViewport {
+    let layout = state
+        .explain
+        .plan_line_layout(area.width)
+        .cloned()
+        .unwrap_or_else(|| {
+            let heights = text.lines().map(|line| {
+                // Neither highlighting nor Ratatui's display cells can exceed the raw byte length.
+                if area.width > 0 && line.len() <= usize::from(area.width) {
+                    1
+                } else {
+                    measure_line(build_line(line), area.width)
+                }
+            });
+            ExplainLineLayout::new(area.width, heights)
+        });
+    let max_scroll = layout.max_scroll(area.height);
+    let offset = state.explain.scroll_offset().min(max_scroll);
+    let (start, wrapped_offset) = layout.position(offset);
+    let mut lines: Vec<_> = text
+        .lines()
+        .skip(start)
+        .take(usize::from(area.height))
+        .map(build_line)
+        .collect();
+    if let Some(theme) = flash {
+        apply_yank_flash(&mut lines, true, theme);
+    }
+    render_lines(frame, area, lines, wrapped_offset);
+    ExplainViewport { layout, max_scroll }
 }
 
 pub(super) fn format_actual_metrics(plan: Option<&ExplainPlan>) -> String {

@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
@@ -340,31 +340,23 @@ impl ResultPane {
                                 );
                             }
                         } else {
-                            let display = display_value_at_width(
+                            cell = result_cell(
                                 result,
                                 abs_row_idx,
                                 orig_idx,
                                 col_width as usize,
-                            )
-                            .unwrap_or_default();
-                            cell = Cell::from(display);
+                                theme,
+                            );
                         }
                         if !is_editing_cell {
                             if is_row_flash || flash_scope == Some(Some(orig_idx)) {
-                                cell = cell.style(
-                                    Style::default()
-                                        .fg(theme.component.feedback.yank_flash_fg)
-                                        .bg(theme.component.feedback.yank_flash_bg),
-                                );
+                                cell = cell
+                                    .fg(theme.component.feedback.yank_flash_fg)
+                                    .bg(theme.component.feedback.yank_flash_bg);
                             } else if is_staged_for_delete {
-                                cell = cell.style(
-                                    Style::default().fg(theme.component.table.staged_delete_fg),
-                                );
+                                cell = cell.fg(theme.component.table.staged_delete_fg);
                             } else if is_active_row && active_cell == Some(orig_idx) {
-                                cell = cell.style(
-                                    Style::default()
-                                        .bg(theme.component.table.result_cell_active_bg),
-                                );
+                                cell = cell.bg(theme.component.table.result_cell_active_bg);
                             }
                         }
                         cell
@@ -439,30 +431,44 @@ fn format_row_count(row_count: usize) -> String {
     }
 }
 
-fn display_value_at_width(
+const NULL_LABEL: &str = "(null)";
+const EMPTY_LABEL: &str = "(empty)";
+
+fn result_cell(
     result: &QueryResult,
     row: usize,
     col: usize,
     max_width: usize,
-) -> Option<String> {
-    if result.has_typed_values() {
-        result
-            .value_at(row, col)
-            .map(|value| query_value_display_at_width(value, max_width))
-    } else {
-        result
+    theme: &ThemePalette,
+) -> Cell<'static> {
+    if !result.has_typed_values() {
+        let text = result
             .display_value_ref_at(row, col)
-            .map(|value| truncate_display_text(value.as_ref(), false, max_width))
+            .map(|value| truncate_display_text(value.as_ref(), false, max_width));
+        return Cell::from(text.unwrap_or_default());
     }
+    let Some(value) = result.value_at(row, col) else {
+        return Cell::default();
+    };
+    query_value_cell(value, max_width, theme)
 }
 
-fn query_value_display_at_width(value: &QueryValue, max_width: usize) -> String {
+fn query_value_cell(value: &QueryValue, max_width: usize, theme: &ThemePalette) -> Cell<'static> {
+    let placeholder = |label: &'static str, compact| {
+        let text = if label.width() <= max_width {
+            label
+        } else {
+            compact
+        };
+        Cell::from(text).fg(theme.semantic.text.secondary).italic()
+    };
     match value {
-        QueryValue::Null => truncate_display_text("NULL", false, max_width),
+        QueryValue::Null => placeholder(NULL_LABEL, "∅"),
+        QueryValue::Text(text) if text.is_empty() => placeholder(EMPTY_LABEL, "''"),
         QueryValue::Text(value) | QueryValue::SqlLiteral(value) => {
-            truncate_display_text(value, true, max_width)
+            Cell::from(truncate_display_text(value, true, max_width))
         }
-        QueryValue::Blob(_) => blob_display_value_at_width(value, max_width),
+        QueryValue::Blob(_) => Cell::from(blob_display_value_at_width(value, max_width)),
     }
 }
 
@@ -478,7 +484,8 @@ fn display_width_at(result: &QueryResult, row: usize, col: usize) -> Option<usiz
 
 fn query_value_display_width(value: &QueryValue) -> usize {
     match value {
-        QueryValue::Null => UnicodeWidthStr::width("NULL"),
+        QueryValue::Null => UnicodeWidthStr::width(NULL_LABEL),
+        QueryValue::Text(text) if text.is_empty() => UnicodeWidthStr::width(EMPTY_LABEL),
         QueryValue::Text(value) | QueryValue::SqlLiteral(value) => {
             display_width_of_first_line(value, true)
         }
@@ -736,6 +743,35 @@ mod tests {
         }
 
         #[test]
+        fn horizontal_scroll_reaches_the_last_column_when_total_width_exceeds_u16() {
+            let mut state = AppState::new("test".to_string());
+            let columns: Vec<_> = (0..327).map(|i| format!("field_{i:03}")).collect();
+            // Including padding and separators, the row needs 65,558 cells (22 after u16 wrap).
+            let mut row = vec!["x".repeat(198); columns.len()];
+            row[326] = "z".repeat(30);
+            state
+                .query
+                .set_current_result(Arc::new(QueryResult::success(
+                    String::new(),
+                    columns,
+                    vec![row],
+                    0,
+                    QuerySource::Adhoc,
+                )));
+
+            let now = Instant::now();
+            let (first, _) = draw_layout(&mut state, 36, now);
+            assert!(first.iter().any(|line| line.contains("field_000")));
+            assert!(!first.iter().any(|line| line.contains("field_326")));
+            for _ in 0..327 {
+                scroll(&mut state, ScrollAmount::Line, ScrollDirection::Right, now);
+            }
+            let (last, _) = draw_layout(&mut state, 36, now);
+            assert!(last.iter().any(|line| line.contains("field_326")));
+            assert!(last.iter().any(|line| line.contains("zzzzz")));
+        }
+
+        #[test]
         fn focus_and_terminal_resize_fill_the_expanded_result_pane() {
             let now = Instant::now();
             for focus in [true, false] {
@@ -844,12 +880,72 @@ mod tests {
 
     mod display_values {
         use super::*;
+        use crate::theme::DEFAULT_THEME;
+
+        #[test]
+        fn only_typed_null_and_empty_text_get_grid_labels() {
+            let typed = QueryResult::success_with_values(
+                String::new(),
+                vec!["v".into()],
+                vec![
+                    vec![QueryValue::Null],
+                    vec![QueryValue::text("")],
+                    vec![QueryValue::text("NULL")],
+                    vec![QueryValue::text(EMPTY_LABEL)],
+                ],
+                0,
+                QuerySource::Preview,
+            );
+            let marker = |label| {
+                Cell::from(label)
+                    .fg(DEFAULT_THEME.semantic.text.secondary)
+                    .italic()
+            };
+            assert_eq!(
+                result_cell(&typed, 0, 0, 20, &DEFAULT_THEME),
+                marker("(null)")
+            );
+            assert_eq!(
+                result_cell(&typed, 1, 0, 20, &DEFAULT_THEME),
+                marker("(empty)")
+            );
+            assert_eq!(result_cell(&typed, 0, 0, 4, &DEFAULT_THEME), marker("∅"));
+            assert_eq!(result_cell(&typed, 1, 0, 4, &DEFAULT_THEME), marker("''"));
+            assert_eq!(
+                result_cell(&typed, 2, 0, 20, &DEFAULT_THEME),
+                Cell::from("NULL")
+            );
+            assert_eq!(
+                result_cell(&typed, 3, 0, 20, &DEFAULT_THEME),
+                Cell::from(EMPTY_LABEL)
+            );
+            assert_eq!(display_width_at(&typed, 1, 0), Some(EMPTY_LABEL.width()));
+
+            let plain = QueryResult::success(
+                String::new(),
+                vec!["v".into()],
+                vec![vec![String::new()], vec!["NULL".into()]],
+                0,
+                QuerySource::Preview,
+            );
+            assert_eq!(
+                result_cell(&plain, 0, 0, 20, &DEFAULT_THEME),
+                Cell::from("")
+            );
+            assert_eq!(
+                result_cell(&plain, 1, 0, 20, &DEFAULT_THEME),
+                Cell::from("NULL")
+            );
+        }
 
         #[test]
         fn width_limited_display_avoids_materializing_the_full_nul_text() {
             let value = QueryValue::text("a\0bcdef");
 
-            assert_eq!(query_value_display_at_width(&value, 6), "a\\0...");
+            assert_eq!(
+                query_value_cell(&value, 6, &DEFAULT_THEME),
+                Cell::from("a\\0...")
+            );
         }
 
         #[rstest]
