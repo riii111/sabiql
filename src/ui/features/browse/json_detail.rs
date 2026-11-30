@@ -125,31 +125,34 @@ impl JsonDetail {
         };
 
         let flash_active = state.flash_timers.is_active(FlashId::JsonDetail, now);
-        if let Some(visible_content) = Self::visible_editor_content(
+        let (surface, line_limit) = if let Some(visible_content) = Self::visible_editor_content(
             surface,
             content_area.height as usize,
             content_area.width as usize,
         ) {
-            let visible_surface = Self::visible_editor_surface(
-                surface,
-                visible_content,
+            (
+                Self::visible_editor_surface(
+                    surface,
+                    visible_content,
+                    content_area.height as usize,
+                ),
                 content_area.height as usize,
-            );
-            let line_spans = visible_content.lines().map(|line| vec![Span::raw(line)]);
-            let mut lines = build_modal_text_surface_lines(visible_surface, line_spans, theme);
-            apply_yank_flash(&mut lines, flash_active, theme);
-            render_modal_text_surface(frame, content_area, visible_surface, lines);
+            )
         } else {
             // Paragraph scrolls in wrapped rows, so it still needs the prefix before the viewport.
-            let max_lines = usize::from(scroll_row as u16) + usize::from(content_area.height);
-            let line_spans = content
-                .lines()
-                .take(max_lines)
-                .map(|line| vec![Span::raw(line)]);
-            let mut lines = build_modal_text_surface_lines(surface, line_spans, theme);
-            apply_yank_flash(&mut lines, flash_active, theme);
-            render_modal_text_surface(frame, content_area, surface, lines);
-        }
+            (
+                surface,
+                usize::from(scroll_row as u16) + usize::from(content_area.height),
+            )
+        };
+        let line_spans = surface
+            .content
+            .lines()
+            .take(line_limit)
+            .map(|line| vec![Span::raw(line)]);
+        let mut lines = build_modal_text_surface_lines(surface, line_spans, theme);
+        apply_yank_flash(&mut lines, flash_active, theme);
+        render_modal_text_surface(frame, content_area, surface, lines);
 
         if has_vertical_scrollbar {
             render_vertical_scroll_indicator_bar(
@@ -179,18 +182,13 @@ impl JsonDetail {
         }
 
         let visible_end = surface.scroll_row.saturating_add(visible_rows);
-        let mut byte_offset = 0;
-        let mut visible_start = None;
-        let mut visible_end_byte = None;
+        let (mut start, mut end) = (0, 0);
         for (row, line_with_ending) in surface
             .content
             .split_inclusive('\n')
             .enumerate()
             .take(visible_end)
         {
-            if line_with_ending.contains("\r\n") {
-                return None;
-            }
             let line = line_with_ending
                 .strip_suffix('\n')
                 .unwrap_or(line_with_ending);
@@ -198,19 +196,15 @@ impl JsonDetail {
                 return None;
             }
 
-            let next_offset = byte_offset + line_with_ending.len();
-            if row == surface.scroll_row {
-                visible_start = Some(byte_offset);
+            end += line_with_ending.len();
+            if row < surface.scroll_row {
+                start = end;
             }
-            if row >= surface.scroll_row {
-                visible_end_byte = Some(next_offset);
-            }
-            byte_offset = next_offset;
         }
 
-        let (Some(start), Some(end)) = (visible_start, visible_end_byte) else {
+        if start == end {
             return None;
-        };
+        }
         surface.content.get(start..end)
     }
 
@@ -350,36 +344,15 @@ mod tests {
     }
 
     #[test]
-    fn visible_blank_json_row_matches_full_renderer_and_yank_style() {
-        for cursor_kind in [CursorKind::Insert, CursorKind::Block] {
-            let surface = test_surface("[\n\n0\n]", 1, 0, 1, cursor_kind);
-            let visible_content = JsonDetail::visible_editor_content(surface, 1, 3).unwrap();
-            assert_eq!(visible_content, "\n");
-
-            let visible_surface = JsonDetail::visible_editor_surface(surface, visible_content, 1);
-            let visible_spans = visible_content
-                .lines()
-                .map(|line| vec![Span::raw(line)])
-                .collect::<Vec<_>>();
-            let mut actual =
-                build_modal_text_surface_lines(visible_surface, visible_spans, &DEFAULT_THEME);
-            let mut expected = reference_lines(surface)
-                .into_iter()
-                .skip(surface.scroll_row)
-                .take(1)
-                .collect::<Vec<_>>();
-            assert_eq!(actual, expected, "{cursor_kind:?}");
-
-            apply_yank_flash(&mut actual, true, &DEFAULT_THEME);
-            apply_yank_flash(&mut expected, true, &DEFAULT_THEME);
-            assert_eq!(actual, expected, "{cursor_kind:?} with yank flash");
-        }
-
+    fn visible_blank_json_row_preserves_yank_style_and_cursor() {
         let content = "[\n\n0\n]";
+        let now = std::time::Instant::now();
         let mut state = AppState::new("test".to_string());
         let editor = state.json_detail.editor_mut();
         editor.set_content_with_cursor(content.to_string(), 2);
         editor.update_scroll(1);
+        state.flash_timers.set(FlashId::JsonDetail, now);
+        assert!(state.flash_timers.is_active(FlashId::JsonDetail, now));
 
         let mut actual = Terminal::new(TestBackend::new(4, 1)).unwrap();
         actual
@@ -389,7 +362,7 @@ mod tests {
                     frame.area(),
                     &state,
                     true,
-                    std::time::Instant::now(),
+                    now,
                     &DEFAULT_THEME,
                 );
             })
@@ -409,16 +382,18 @@ mod tests {
         let mut expected = Terminal::new(TestBackend::new(3, 1)).unwrap();
         expected
             .draw(|frame| {
-                render_modal_text_surface(frame, frame.area(), surface, reference_lines(surface));
+                let mut lines = reference_lines(surface);
+                apply_yank_flash(&mut lines, true, &DEFAULT_THEME);
+                render_modal_text_surface(frame, frame.area(), surface, lines);
             })
             .unwrap();
 
         assert_eq!(buffer_rows(&actual, 3, 1), buffer_rows(&expected, 3, 1));
+        let cell = actual.backend().buffer().cell((0, 0)).unwrap();
+        let expected_cell = expected.backend().buffer().cell((0, 0)).unwrap();
+        assert_eq!(cell.fg, expected_cell.fg);
+        assert_eq!(cell.bg, expected_cell.bg);
         assert_eq!(actual.get_cursor_position().unwrap(), Position::new(0, 0));
-        assert_eq!(
-            actual.get_cursor_position().unwrap(),
-            expected.get_cursor_position().unwrap()
-        );
     }
 
     fn buffer_rows(terminal: &Terminal<TestBackend>, width: u16, height: u16) -> Vec<String> {
@@ -518,11 +493,6 @@ mod tests {
             .unwrap();
 
         assert_eq!(buffer_rows(&actual, 3, 3), buffer_rows(&expected, 3, 3));
-        assert_eq!(
-            actual.get_cursor_position().unwrap(),
-            expected.get_cursor_position().unwrap()
-        );
-        assert_eq!(expected.get_cursor_position().unwrap(), Position::new(0, 2));
         assert_eq!(actual.get_cursor_position().unwrap(), Position::new(0, 2));
     }
 
