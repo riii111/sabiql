@@ -536,6 +536,7 @@ mod tests {
 
     mod er_output_filename_cache {
         use super::*;
+        use crate::domain::er::er_output_filename;
 
         #[test]
         fn preview_matches_filename_after_selection_and_total_changes() {
@@ -543,7 +544,7 @@ mod tests {
             let selected = vec!["public.accounts".to_string(), "public.events".to_string()];
             state.replace_er_selected_tables(selected.clone());
 
-            let expected_partial = crate::domain::er::er_output_filename(&selected, 3);
+            let expected_partial = er_output_filename(&selected, 3);
             assert_eq!(
                 state.er_preview_output_filename(3),
                 Some(expected_partial.clone())
@@ -563,7 +564,7 @@ mod tests {
             let single = vec!["public.accounts".to_string()];
             assert_eq!(
                 state.er_preview_output_filename(3),
-                Some(crate::domain::er::er_output_filename(&single, 3))
+                Some(er_output_filename(&single, 3))
             );
 
             state.clear_er_selected_tables();
