@@ -124,17 +124,34 @@ impl JsonDetail {
             current_line_style: Style::default().bg(theme.component.editor.current_line_bg),
         };
 
-        // Paragraph scrolls in wrapped rows, so it still needs the prefix before the viewport.
-        let max_lines = usize::from(scroll_row as u16) + usize::from(content_area.height);
-        let line_spans = content
+        let flash_active = state.flash_timers.is_active(FlashId::JsonDetail, now);
+        let (surface, line_limit) = if let Some(visible_content) = Self::visible_editor_content(
+            surface,
+            content_area.height as usize,
+            content_area.width as usize,
+        ) {
+            (
+                Self::visible_editor_surface(
+                    surface,
+                    visible_content,
+                    content_area.height as usize,
+                ),
+                content_area.height as usize,
+            )
+        } else {
+            // Paragraph scrolls in wrapped rows, so it still needs the prefix before the viewport.
+            (
+                surface,
+                usize::from(scroll_row as u16) + usize::from(content_area.height),
+            )
+        };
+        let line_spans = surface
+            .content
             .lines()
-            .take(max_lines)
+            .take(line_limit)
             .map(|line| vec![Span::raw(line)]);
         let mut lines = build_modal_text_surface_lines(surface, line_spans, theme);
-
-        let flash_active = state.flash_timers.is_active(FlashId::JsonDetail, now);
         apply_yank_flash(&mut lines, flash_active, theme);
-
         render_modal_text_surface(frame, content_area, surface, lines);
 
         if has_vertical_scrollbar {
@@ -149,6 +166,73 @@ impl JsonDetail {
                 },
                 theme,
             );
+        }
+    }
+
+    fn visible_editor_content(
+        surface: ModalTextSurface<'_>,
+        visible_rows: usize,
+        visible_width: usize,
+    ) -> Option<&str> {
+        if surface.content.is_empty()
+            || visible_width == 0
+            || surface.scroll_row > u16::MAX as usize
+        {
+            return None;
+        }
+
+        let visible_end = surface.scroll_row.saturating_add(visible_rows);
+        let (mut start, mut end) = (0, 0);
+        for (row, line_with_ending) in surface
+            .content
+            .split_inclusive('\n')
+            .enumerate()
+            .take(visible_end)
+        {
+            let line = line_with_ending
+                .strip_suffix('\n')
+                .unwrap_or(line_with_ending);
+            if line.chars().any(char::is_control) || line.len() > visible_width {
+                return None;
+            }
+
+            end += line_with_ending.len();
+            if row < surface.scroll_row {
+                start = end;
+            }
+        }
+
+        if start == end {
+            return None;
+        }
+        surface.content.get(start..end)
+    }
+
+    fn visible_editor_surface<'a>(
+        surface: ModalTextSurface<'a>,
+        content: &'a str,
+        visible_rows: usize,
+    ) -> ModalTextSurface<'a> {
+        let cursor_visible = (surface.scroll_row..surface.scroll_row.saturating_add(visible_rows))
+            .contains(&surface.cursor_row);
+        ModalTextSurface {
+            content,
+            content_line_count: content.lines().count(),
+            cursor_row: if cursor_visible {
+                surface.cursor_row - surface.scroll_row
+            } else {
+                usize::MAX
+            },
+            cursor_col: surface.cursor_col,
+            scroll_row: 0,
+            cursor_kind: if cursor_visible {
+                surface.cursor_kind
+            } else {
+                CursorKind::Block
+            },
+            empty_placeholder: surface.empty_placeholder,
+            base_style: surface.base_style,
+            current_line_style: surface.current_line_style,
         }
     }
 
@@ -188,6 +272,236 @@ mod tests {
     use crate::theme::DEFAULT_THEME;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::layout::Position;
+    use ratatui::style::Color;
+    use unicode_width::UnicodeWidthStr;
+
+    fn test_surface(
+        content: &str,
+        cursor_row: usize,
+        cursor_col: usize,
+        scroll_row: usize,
+        cursor_kind: CursorKind,
+    ) -> ModalTextSurface<'_> {
+        ModalTextSurface {
+            content,
+            content_line_count: content.lines().count(),
+            cursor_row,
+            cursor_col,
+            scroll_row,
+            cursor_kind,
+            empty_placeholder: " Enter JSON...",
+            base_style: Style::default(),
+            current_line_style: Style::default().bg(Color::Blue),
+        }
+    }
+
+    fn reference_lines(surface: ModalTextSurface<'_>) -> Vec<Line<'static>> {
+        let line_spans: Vec<Vec<Span<'static>>> = surface
+            .content
+            .lines()
+            .map(|line| vec![Span::raw(line.to_owned())])
+            .collect();
+        build_modal_text_surface_lines(surface, line_spans, &DEFAULT_THEME)
+    }
+
+    #[test]
+    fn visible_lines_match_full_renderer_after_scroll_with_cursor() {
+        let surface = test_surface(
+            "one\n世界 e\u{301} 🚀\nthree\nfour",
+            1,
+            3,
+            1,
+            CursorKind::Block,
+        );
+        let expected = reference_lines(surface)
+            .into_iter()
+            .skip(surface.scroll_row)
+            .take(2)
+            .collect::<Vec<_>>();
+
+        let visible_content = JsonDetail::visible_editor_content(surface, 2, 20).unwrap();
+        let local_surface = JsonDetail::visible_editor_surface(surface, visible_content, 2);
+        let actual = reference_lines(local_surface);
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn visible_lines_match_full_renderer_for_trailing_newline_cursor() {
+        let surface = test_surface("one\ntwo\n", 2, 0, 1, CursorKind::Insert);
+        let expected = reference_lines(surface)
+            .into_iter()
+            .skip(surface.scroll_row)
+            .take(2)
+            .collect::<Vec<_>>();
+
+        let visible_content = JsonDetail::visible_editor_content(surface, 2, 12).unwrap();
+        let local_surface = JsonDetail::visible_editor_surface(surface, visible_content, 2);
+        let actual = reference_lines(local_surface);
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn visible_blank_json_row_preserves_yank_style_and_cursor() {
+        let content = "[\n\n0\n]";
+        let now = std::time::Instant::now();
+        let mut state = AppState::new("test".to_string());
+        let editor = state.json_detail.editor_mut();
+        editor.set_content_with_cursor(content.to_string(), 2);
+        editor.update_scroll(1);
+        state.flash_timers.set(FlashId::JsonDetail, now);
+        assert!(state.flash_timers.is_active(FlashId::JsonDetail, now));
+
+        let mut actual = Terminal::new(TestBackend::new(4, 1)).unwrap();
+        actual
+            .draw(|frame| {
+                JsonDetail::render_editor_content(
+                    frame,
+                    frame.area(),
+                    &state,
+                    true,
+                    now,
+                    &DEFAULT_THEME,
+                );
+            })
+            .unwrap();
+
+        let surface = ModalTextSurface {
+            content,
+            content_line_count: content.lines().count(),
+            cursor_row: 1,
+            cursor_col: 0,
+            scroll_row: 1,
+            cursor_kind: CursorKind::Insert,
+            empty_placeholder: " Enter JSON...",
+            base_style: Style::default().fg(DEFAULT_THEME.semantic.text.primary),
+            current_line_style: Style::default().bg(DEFAULT_THEME.component.editor.current_line_bg),
+        };
+        let mut expected = Terminal::new(TestBackend::new(3, 1)).unwrap();
+        expected
+            .draw(|frame| {
+                let mut lines = reference_lines(surface);
+                apply_yank_flash(&mut lines, true, &DEFAULT_THEME);
+                render_modal_text_surface(frame, frame.area(), surface, lines);
+            })
+            .unwrap();
+
+        assert_eq!(buffer_rows(&actual, 3, 1), buffer_rows(&expected, 3, 1));
+        let cell = actual.backend().buffer().cell((0, 0)).unwrap();
+        let expected_cell = expected.backend().buffer().cell((0, 0)).unwrap();
+        assert_eq!(cell.fg, expected_cell.fg);
+        assert_eq!(cell.bg, expected_cell.bg);
+        assert_eq!(actual.get_cursor_position().unwrap(), Position::new(0, 0));
+    }
+
+    fn buffer_rows(terminal: &Terminal<TestBackend>, width: u16, height: u16) -> Vec<String> {
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width).fold(String::new(), |mut row, x| {
+                    row.push_str(buffer[(x, y)].symbol());
+                    row
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wrapped_json_prefix_keeps_ratatui_grapheme_width_after_scroll() {
+        for key in ["ｶﾞ", "لا"] {
+            let content = format!("{{\"{key}\":0,\n\"a\":2,\n\"b\":3\n}}");
+            let first_line = content.lines().next().unwrap();
+            let visible_width = UnicodeWidthStr::width(first_line) as u16;
+            assert!(first_line.len() > visible_width as usize, "{key:?}");
+            let cursor = content[..content.find("\"b\"").unwrap()].chars().count();
+            let mut state = AppState::new("test".to_string());
+            let editor = state.json_detail.editor_mut();
+            editor.set_content_with_cursor(content.clone(), cursor);
+            editor.update_scroll(2);
+            assert_eq!(editor.scroll_row(), 1);
+
+            let terminal_width = visible_width + 1;
+            let mut actual = Terminal::new(TestBackend::new(terminal_width, 2)).unwrap();
+            actual
+                .draw(|frame| {
+                    JsonDetail::render_editor_content(
+                        frame,
+                        frame.area(),
+                        &state,
+                        true,
+                        std::time::Instant::now(),
+                        &DEFAULT_THEME,
+                    );
+                })
+                .unwrap();
+
+            let mut expected = Terminal::new(TestBackend::new(terminal_width, 2)).unwrap();
+            expected
+                .draw(|frame| {
+                    let surface = test_surface(&content, 2, 0, 1, CursorKind::Insert);
+                    render_modal_text_surface(
+                        frame,
+                        Rect::new(0, 0, visible_width, 2),
+                        surface,
+                        reference_lines(surface),
+                    );
+                })
+                .unwrap();
+
+            assert_eq!(
+                buffer_rows(&actual, visible_width, 2),
+                buffer_rows(&expected, visible_width, 2),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn crlf_cursor_position_matches_full_renderer() {
+        let content = "[0,\r\n1]";
+        let cursor = content[..content.find("1]").unwrap()].chars().count();
+        let surface = test_surface(content, 1, 0, 0, CursorKind::Insert);
+        assert!(JsonDetail::visible_editor_content(surface, 3, 3).is_none());
+
+        let mut state = AppState::new("test".to_string());
+        let editor = state.json_detail.editor_mut();
+        editor.set_content_with_cursor(content.to_string(), cursor);
+        editor.update_scroll(3);
+        assert_eq!(editor.cursor_to_position(), (1, 0));
+
+        let mut actual = Terminal::new(TestBackend::new(3, 3)).unwrap();
+        actual
+            .draw(|frame| {
+                JsonDetail::render_editor_content(
+                    frame,
+                    frame.area(),
+                    &state,
+                    true,
+                    std::time::Instant::now(),
+                    &DEFAULT_THEME,
+                );
+            })
+            .unwrap();
+
+        let mut expected = Terminal::new(TestBackend::new(3, 3)).unwrap();
+        expected
+            .draw(|frame| {
+                render_modal_text_surface(frame, frame.area(), surface, reference_lines(surface));
+            })
+            .unwrap();
+
+        assert_eq!(buffer_rows(&actual, 3, 3), buffer_rows(&expected, 3, 3));
+        assert_eq!(actual.get_cursor_position().unwrap(), Position::new(0, 2));
+    }
+
+    #[test]
+    fn control_characters_use_full_renderer() {
+        let surface = test_surface("a\tb\nvisible", 1, 0, 1, CursorKind::Insert);
+
+        assert!(JsonDetail::visible_editor_content(surface, 1, 8).is_none());
+    }
 
     #[test]
     fn scrolled_editor_keeps_wrapped_rows_from_an_earlier_json_line() {
