@@ -428,7 +428,6 @@ impl Runtime {
                 }
             } else {
                 if self.state.render_dirty {
-                    self.state.clear_dirty();
                     self.process_action(Action::Render).await?;
                 }
                 self.state.dismiss_input_error();
@@ -440,7 +439,6 @@ impl Runtime {
         }
 
         if self.state.render_dirty {
-            self.state.clear_dirty();
             self.process_action(Action::Render).await?;
         }
 
