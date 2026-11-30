@@ -57,6 +57,8 @@ impl ErTablePicker {
 
         let output_label = if selected_count == 0 {
             "—".to_string()
+        } else if selected_count == total_count {
+            "er_full.dot".to_string()
         } else {
             let selected_vec: Vec<String> = state.ui.er_selected_tables().iter().cloned().collect();
             er_output_filename(&selected_vec, total_count)
@@ -140,6 +142,7 @@ impl ErTablePicker {
         PickerLayout {
             pane_height: list_area.height,
             filter_visible_width: visible_width,
+            filtered_item_count: Some(filtered.len()),
         }
     }
 }

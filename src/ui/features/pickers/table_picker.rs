@@ -62,6 +62,7 @@ impl TablePicker {
         PickerLayout {
             pane_height: list_area.height,
             filter_visible_width: visible_width,
+            filtered_item_count: Some(filtered_count),
         }
     }
 }

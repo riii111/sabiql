@@ -31,8 +31,7 @@ pub(in crate::update) fn close_modal_er_table_picker(state: &mut AppState) -> Ve
 }
 
 pub(in crate::update) fn er_toggle_selection(state: &mut AppState) -> Vec<Effect> {
-    let filtered = state.er_filtered_tables();
-    if let Some(table) = filtered.get(state.ui.er_picker().selected()) {
+    if let Some(table) = state.er_filtered_table_at(state.ui.er_picker().selected()) {
         let name = table.qualified_name();
         state.ui.toggle_er_selected_table(name);
     }
@@ -40,15 +39,14 @@ pub(in crate::update) fn er_toggle_selection(state: &mut AppState) -> Vec<Effect
 }
 
 pub(in crate::update) fn er_select_all(state: &mut AppState) -> Vec<Effect> {
-    let all_tables: Vec<String> = state
-        .tables()
-        .iter()
-        .map(TableSummary::qualified_name)
-        .collect();
-    if state.ui.er_selected_tables().len() == all_tables.len() {
+    let total_count = state.tables().len();
+    if state.ui.er_selected_tables().len() == total_count {
         state.ui.clear_er_selected_tables();
     } else {
-        state.ui.replace_er_selected_tables(all_tables);
+        let tables = state.session.tables();
+        state
+            .ui
+            .replace_er_selected_tables(tables.iter().map(TableSummary::qualified_name));
     }
     vec![]
 }

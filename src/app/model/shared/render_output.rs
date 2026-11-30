@@ -110,6 +110,7 @@ pub struct PickerLayouts {
 pub struct PickerLayout {
     pub pane_height: u16,
     pub filter_visible_width: usize,
+    pub filtered_item_count: Option<usize>,
 }
 
 #[derive(Default)]

@@ -38,7 +38,6 @@ use crate::model::sqlite::diagnostics::SqliteDiagnosticsState;
 use crate::model::table_detail_cache::TableDetailCache;
 use crate::model::table_prefetch::TablePrefetchState;
 use crate::policy::preview_cell_text::CellPresentationPolicy;
-use crate::policy::table_kind::max_explorer_table_label_width;
 use crate::policy::write::inline_cell_edit::supports_inline_edit;
 use crate::policy::write::write_guardrails::{
     PreviewWriteability, preview_writeability_for_result,
@@ -221,10 +220,9 @@ impl AppState {
             .set_explorer_pane_height(layout.explorer.pane_height);
         self.ui.explorer_content_width = layout.explorer.content_width;
         if self.ui.explorer_horizontal_offset != 0 {
-            let max_name_width = max_explorer_table_label_width(
-                self.tables(),
-                self.session.active_database_type_or_default(),
-            );
+            let max_name_width = self
+                .session
+                .max_explorer_label_width(self.session.active_database_type_or_default());
             let max_offset = scroll_max_offset(max_name_width, self.ui.explorer_content_width);
             self.ui.explorer_horizontal_offset = self.ui.explorer_horizontal_offset.min(max_offset);
         }
@@ -266,12 +264,18 @@ impl AppState {
             self.ui
                 .table_picker_mut()
                 .set_filter_visible_width(table.filter_visible_width);
+            if let Some(count) = table.filtered_item_count {
+                self.ui.table_picker_mut().set_filtered_item_count(count);
+            }
         }
         if let Some(er) = layouts.er {
             self.ui.er_picker_mut().set_pane_height(er.pane_height);
             self.ui
                 .er_picker_mut()
                 .set_filter_visible_width(er.filter_visible_width);
+            if let Some(count) = er.filtered_item_count {
+                self.ui.er_picker_mut().set_filtered_item_count(count);
+            }
         }
         if let Some(query_history) = layouts.query_history {
             self.query_history_picker
@@ -368,6 +372,26 @@ impl AppState {
                 .filter(|t| t.qualified_name_lower().contains(&filter_lower))
                 .collect()
         })
+    }
+
+    pub fn filtered_table_at(&self, index: usize) -> Option<&TableSummary> {
+        self.filtered_table_at_filter(self.ui.table_picker().filter_input().content(), index)
+    }
+
+    pub fn er_filtered_table_at(&self, index: usize) -> Option<&TableSummary> {
+        self.filtered_table_at_filter(self.ui.er_picker().filter_input().content(), index)
+    }
+
+    fn filtered_table_at_filter<'a>(
+        &'a self,
+        filter: &str,
+        index: usize,
+    ) -> Option<&'a TableSummary> {
+        let filter_lower = filter.to_lowercase();
+        self.tables()
+            .iter()
+            .filter(|table| table.qualified_name_lower().contains(&filter_lower))
+            .nth(index)
     }
 
     // --- Connection state getters ---
@@ -1218,6 +1242,11 @@ mod tests {
 
             assert_eq!(filtered.len(), 1);
             assert_eq!(filtered[0].name, "users");
+            assert_eq!(
+                state.filtered_table_at(0).map(|table| table.name.as_str()),
+                Some("users")
+            );
+            assert!(state.filtered_table_at(1).is_none());
         }
 
         #[test]
