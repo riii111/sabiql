@@ -3,13 +3,16 @@ use std::time::Instant;
 use crate::model::app_state::AppState;
 use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::motion::ScrolledPane;
-use crate::update::action::{Action, ScrollAmount, ScrollTarget};
+use crate::update::action::{Action, ScrollAmount, ScrollDirection, ScrollTarget};
 
 /// What was on screen before an action, so transitions start from it.
 pub(super) struct MotionProbe {
     focused_pane: FocusedPane,
     shows_overlay: bool,
     scroll_before: Option<(ScrolledPane, usize)>,
+    column_before: usize,
+    horizontal_scroll: bool,
+    result_generation: u64,
 }
 
 impl MotionProbe {
@@ -17,6 +20,16 @@ impl MotionProbe {
         Self {
             focused_pane: state.ui.focused_pane(),
             shows_overlay: state.input_mode().shows_overlay(),
+            column_before: state.result_interaction.horizontal_offset(),
+            horizontal_scroll: matches!(
+                action,
+                Action::Scroll {
+                    target: ScrollTarget::Result,
+                    direction: ScrollDirection::Left | ScrollDirection::Right,
+                    amount: ScrollAmount::Line,
+                }
+            ),
+            result_generation: state.query.result_generation(),
             scroll_before: animated_scroll_pane(state, action)
                 .map(|pane| (pane, scroll_offset(state, pane))),
         }
@@ -42,6 +55,20 @@ impl MotionProbe {
             && (scroll_offset(state, pane) != target || !is_animatable(state, pane))
         {
             state.motion.cancel_scroll();
+        }
+        let column = state.result_interaction.horizontal_offset();
+        if self.result_generation != state.query.result_generation()
+            || !is_animatable(state, ScrolledPane::Result)
+        {
+            state.motion.cancel_column_scroll();
+        } else if column != self.column_before {
+            if self.horizontal_scroll {
+                state
+                    .motion
+                    .begin_column_scroll(self.column_before, column, now);
+            } else {
+                state.motion.cancel_column_scroll();
+            }
         }
         if let Some((pane, before)) = self.scroll_before {
             let after = scroll_offset(state, pane);
@@ -101,7 +128,6 @@ mod tests {
 
     use crate::domain::{QueryResult, QuerySource};
     use crate::model::shared::input_mode::InputMode;
-    use crate::update::action::ScrollDirection;
     use crate::update::reducer::reduce;
 
     fn motion_state() -> AppState {
@@ -390,13 +416,48 @@ mod tests {
             amount: ScrollAmount::Line,
         };
 
+        state.ui.result_viewport_plan.max_offset = 1;
         reduce(&mut state, right, drawn_at);
+
+        assert_eq!(state.result_interaction.horizontal_offset(), 1);
+        assert!(state.motion.result_column_position(1, drawn_at) < 1.0);
 
         assert_eq!(state.result_interaction.scroll_offset(), target);
         assert_eq!(
             state.motion.scroll_target(),
             Some((ScrolledPane::Result, target))
         );
+    }
+
+    #[test]
+    fn selecting_a_cell_during_horizontal_scroll_settles_on_its_column() {
+        let mut state = motion_state();
+        state.ui.result_viewport_plan.max_offset = 1;
+        state
+            .query
+            .set_current_result(Arc::new(QueryResult::success(
+                String::new(),
+                vec!["a".into(), "b".into()],
+                vec![vec!["1".into(), "2".into()]],
+                0,
+                QuerySource::Preview,
+            )));
+        let start = Instant::now();
+        reduce(
+            &mut state,
+            Action::Scroll {
+                target: ScrollTarget::Result,
+                direction: ScrollDirection::Right,
+                amount: ScrollAmount::Line,
+            },
+            start,
+        );
+        assert!(state.motion.next_frame(start).is_some());
+
+        let midway = start + Duration::from_millis(30);
+        reduce(&mut state, Action::ResultActivateCell, midway);
+        assert_eq!(state.result_interaction.selection().cell(), Some(1));
+        assert!(state.motion.next_frame(midway).is_none());
     }
 
     #[test]

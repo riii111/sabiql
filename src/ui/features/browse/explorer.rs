@@ -171,7 +171,7 @@ impl Explorer {
                     frame,
                     area,
                     HorizontalScrollParams {
-                        position: h_offset,
+                        position: h_offset as f64,
                         viewport_size: content_width,
                         total_items: max_name_width,
                         label: "x",

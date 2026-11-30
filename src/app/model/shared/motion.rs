@@ -1,8 +1,10 @@
+use std::f64::consts::FRAC_PI_2;
 use std::time::{Duration, Instant};
 
 use super::focused_pane::FocusedPane;
 
 const SCROLL_DURATION: Duration = Duration::from_millis(140);
+const COLUMN_SCROLL_DURATION: Duration = Duration::from_millis(170);
 const FOCUS_DURATION: Duration = Duration::from_millis(160);
 const MODAL_DURATION: Duration = Duration::from_millis(140);
 const MODAL_CLOSE_DURATION: Duration = Duration::from_millis(100);
@@ -39,10 +41,13 @@ impl Tween {
         now < self.ends_at()
     }
 
-    fn eased_progress(self, now: Instant) -> f32 {
+    fn linear_progress(self, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.started_at);
-        let linear = (elapsed.as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0);
-        ease_out_cubic(linear)
+        (elapsed.as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0)
+    }
+
+    fn eased_progress(self, now: Instant) -> f32 {
+        ease_out_cubic(self.linear_progress(now))
     }
 }
 
@@ -68,6 +73,13 @@ impl ScrollTween {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct ColumnTween {
+    from: f64,
+    to: usize,
+    tween: Tween,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct FocusTween {
     from: FocusedPane,
     to: FocusedPane,
@@ -86,6 +98,7 @@ pub struct MotionState {
     enabled: bool,
     last_frame: Option<Instant>,
     scroll: Option<ScrollTween>,
+    result_columns: Option<ColumnTween>,
     focus: Option<FocusTween>,
     modal: Option<Tween>,
     modal_close: Option<Tween>,
@@ -130,6 +143,35 @@ impl MotionState {
             }
             _ => actual,
         }
+    }
+
+    /// Fractional column positions let the renderer slide even a single wide column.
+    pub fn result_column_position(&self, actual: usize, now: Instant) -> f64 {
+        if let Some(scroll) = self.result_columns
+            && scroll.to == actual
+            && scroll.tween.is_active(now)
+        {
+            let linear = f64::from(scroll.tween.linear_progress(now));
+            // A sine ease-out keeps the first frame gentle even when a column spans many cells.
+            let progress = (linear * FRAC_PI_2).sin();
+            return (actual as f64 - scroll.from).mul_add(progress, scroll.from);
+        }
+        actual as f64
+    }
+
+    pub(crate) fn begin_column_scroll(&mut self, before: usize, after: usize, now: Instant) {
+        if self.enabled && before != after {
+            let from = self.result_column_position(before, now);
+            self.result_columns = Some(ColumnTween {
+                from,
+                to: after,
+                tween: Tween::new(now, COLUMN_SCROLL_DURATION),
+            });
+        }
+    }
+
+    pub(crate) fn cancel_column_scroll(&mut self) {
+        self.result_columns = None;
     }
 
     pub fn begin_focus(&mut self, from: FocusedPane, to: FocusedPane, now: Instant) {
@@ -182,6 +224,7 @@ impl MotionState {
     pub fn next_frame(&self, now: Instant) -> Option<Instant> {
         [
             self.scroll.map(|scroll| scroll.tween),
+            self.result_columns.map(|scroll| scroll.tween),
             self.focus.map(|focus| focus.tween),
             self.modal,
             self.modal_close,

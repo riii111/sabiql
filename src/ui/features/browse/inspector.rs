@@ -508,7 +508,7 @@ impl Inspector {
             frame,
             area,
             HorizontalScrollParams {
-                position: clamped_offset,
+                position: clamped_offset as f64,
                 viewport_size: plan.indicator_viewport_size(),
                 total_items: headers.len(),
                 label: "col",

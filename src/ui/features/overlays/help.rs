@@ -100,7 +100,7 @@ impl HelpOverlay {
                 frame,
                 document_area,
                 HorizontalScrollParams {
-                    position: horizontal_offset,
+                    position: horizontal_offset as f64,
                     viewport_size: viewport_width,
                     total_items: content_width,
                     label: "x",

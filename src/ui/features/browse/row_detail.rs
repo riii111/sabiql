@@ -87,7 +87,7 @@ impl RowDetail {
                 frame,
                 inner,
                 HorizontalScrollParams {
-                    position: horizontal_offset,
+                    position: horizontal_offset as f64,
                     viewport_size: viewport.content_area.width as usize,
                     total_items: content_width,
                     label: "x",
