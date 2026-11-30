@@ -268,7 +268,17 @@ jobs:
         with:
           tool: cargo-audit
       - run: bash ./scripts/assert_self_update_backend.sh
-      - run: cargo audit
+      # Cargo.lock includes self_update's optional signature dependencies even when disabled.
+      # Remove this exception when the dependency chain supports a fixed curve25519-dalek.
+      - name: Ensure the ignored dependency is not built
+        shell: bash
+        run: |
+          dependents=$(cargo tree --locked --workspace --all-features --target all -i curve25519-dalek)
+          if [[ -n "$dependents" ]]; then
+            echo "$dependents"
+            exit 1
+          fi
+      - run: cargo audit --ignore RUSTSEC-2026-0620
 
   machete:
     name: Unused Dependencies
