@@ -7,7 +7,7 @@ use super::help::HelpState;
 use super::inspector_tab::InspectorTab;
 use super::key_sequence::KeySequenceState;
 use super::picker::PickerState;
-use super::render_output::PaneAreas;
+use super::render_output::{PaneArea, PaneAreas};
 use super::theme_id::ThemeId;
 use super::viewport::{ColumnWidthsCache, ViewportPlan};
 use unicode_width::UnicodeWidthStr;
@@ -165,6 +165,7 @@ pub struct UiState {
     pending_er_picker: bool,
 
     pub inspector_tab: InspectorTab,
+    pub(crate) inspector_tab_areas: Vec<(InspectorTab, PaneArea)>,
     pub inspector_scroll_offset: usize,
     pub inspector_horizontal_offset: usize,
     pub inspector_viewport_plan: ViewportPlan,

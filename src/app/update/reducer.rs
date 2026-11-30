@@ -250,6 +250,17 @@ pub(in crate::update) fn route(state: &mut AppState, action: Action, now: Instan
         } => {
             browse::metadata::prefetch::table_details_cached(state, endpoint, run_id, outcome, now)
         }
+        Action::OpenInspectorTab(tab) => {
+            if state
+                .session
+                .active_engine_feature_profile()
+                .supports_inspector_tab(tab)
+            {
+                state.focus_pane(FocusedPane::Inspector);
+                state.ui.inspector_tab = tab;
+            }
+            vec![]
+        }
         Action::InspectorNextTab => {
             browse::navigation::inspector::cycle_inspector_tab(state, ListMotion::Next)
         }

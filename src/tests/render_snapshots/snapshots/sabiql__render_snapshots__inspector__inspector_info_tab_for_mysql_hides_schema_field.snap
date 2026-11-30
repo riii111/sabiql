@@ -3,7 +3,7 @@ source: src/tests/render_snapshots/inspector.rs
 expression: output
 ---
 ⌂ test_project ▸ My test_db ▸ -                                                                                                                       connected | app
-┌ [1] Explorer ─────────────────────────┐[Info] [Cols] [Idx] [FK] [Trig] [DDL]
+┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   Triggers   DDL
 │▸ ▦ users                              │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │  ▦ posts                              ││Comment: User accounts                                                                                                    │
 │  ▦ comments                           ││Rows:    ~100                                                                                                             │

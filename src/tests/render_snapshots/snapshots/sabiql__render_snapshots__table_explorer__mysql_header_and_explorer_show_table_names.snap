@@ -3,7 +3,7 @@ source: src/tests/render_snapshots/table_explorer.rs
 expression: output
 ---
 ⌂ test_project ▸ My app ▸ ▦ users                                                                                                                   connected | mysql
-┌ [1] Explorer ─────────────────────────┐[Info] [Cols] [Idx] [FK] [Trig] [DDL]                                                                                       
+┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   Triggers   DDL                                                                   
 │▸ ▦ users                              │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │  ▦ audit_log                          ││Comment: (none)                                                                                                           │
 │                                       ││Rows:    (none)                                                                                                           │
