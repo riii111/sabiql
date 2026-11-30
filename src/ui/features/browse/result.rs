@@ -431,8 +431,8 @@ fn format_row_count(row_count: usize) -> String {
     }
 }
 
-const NULL_LABEL: &str = "〈NULL〉";
-const EMPTY_LABEL: &str = "〈empty〉";
+const NULL_LABEL: &str = "SQL NULL";
+const EMPTY_LABEL: &str = "empty string";
 
 fn result_cell(
     result: &QueryResult,
@@ -460,7 +460,7 @@ fn query_value_cell(value: &QueryValue, max_width: usize, theme: &ThemePalette) 
         } else {
             compact
         };
-        Cell::from(text).fg(theme.semantic.text.secondary).italic()
+        Cell::from(text).fg(theme.semantic.text.secondary)
     };
     match value {
         QueryValue::Null => placeholder(NULL_LABEL, "∅"),
@@ -867,18 +867,14 @@ mod tests {
                 0,
                 QuerySource::Preview,
             );
-            let marker = |label| {
-                Cell::from(label)
-                    .fg(DEFAULT_THEME.semantic.text.secondary)
-                    .italic()
-            };
+            let marker = |label| Cell::from(label).fg(DEFAULT_THEME.semantic.text.secondary);
             assert_eq!(
                 result_cell(&typed, 0, 0, 20, &DEFAULT_THEME),
-                marker(NULL_LABEL)
+                marker("SQL NULL")
             );
             assert_eq!(
                 result_cell(&typed, 1, 0, 20, &DEFAULT_THEME),
-                marker(EMPTY_LABEL)
+                marker("empty string")
             );
             assert_eq!(result_cell(&typed, 0, 0, 4, &DEFAULT_THEME), marker("∅"));
             assert_eq!(result_cell(&typed, 1, 0, 4, &DEFAULT_THEME), marker("\"\""));
