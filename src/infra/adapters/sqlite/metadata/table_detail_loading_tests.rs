@@ -81,6 +81,7 @@ async fn completion_metadata_uses_one_sqlite_process() {
 async fn completion_batch_loads_only_exact_main_tables_in_name_order() {
     let (_dir, dsn) = test_support::make_sqlite_db(
         r"
+            CREATE TABLE json_each(value TEXT);
             CREATE TABLE a_orgs(id INTEGER PRIMARY KEY);
             CREATE TABLE z_users(
                 id INTEGER PRIMARY KEY,

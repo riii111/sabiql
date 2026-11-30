@@ -103,7 +103,7 @@ pub(in crate::adapters::sqlite) fn table_signatures_query_for_tables(
         WHERE tl.schema = 'main'
           AND tl.type IN ('table', 'virtual')
           AND tl.name NOT LIKE 'sqlite_%'
-          AND tl.name COLLATE BINARY IN (SELECT value FROM json_each({table_names}))
+          AND tl.name COLLATE BINARY IN (SELECT value FROM temp.json_each({table_names}))
         ORDER BY tl.name
         "
     )
@@ -301,7 +301,7 @@ mod tests {
             ]);
 
             assert!(query.contains(
-                r#"tl.name COLLATE BINARY IN (SELECT value FROM json_each('["MixedCase","user''s table","line\nfeed","line\r\nfeed"]'))"#
+                r#"tl.name COLLATE BINARY IN (SELECT value FROM temp.json_each('["MixedCase","user''s table","line\nfeed","line\r\nfeed"]'))"#
             ));
             assert!(!query.contains('\r'));
             assert!(query.contains("ORDER BY tl.name"));
