@@ -736,6 +736,35 @@ mod tests {
         }
 
         #[test]
+        fn horizontal_scroll_reaches_the_last_column_when_total_width_exceeds_u16() {
+            let mut state = AppState::new("test".to_string());
+            let columns: Vec<_> = (0..327).map(|i| format!("field_{i:03}")).collect();
+            // Including padding and separators, the row needs 65,558 cells (22 after u16 wrap).
+            let mut row = vec!["x".repeat(198); columns.len()];
+            row[326] = "z".repeat(30);
+            state
+                .query
+                .set_current_result(Arc::new(QueryResult::success(
+                    String::new(),
+                    columns,
+                    vec![row],
+                    0,
+                    QuerySource::Adhoc,
+                )));
+
+            let now = Instant::now();
+            let (first, _) = draw_layout(&mut state, 36, now);
+            assert!(first.iter().any(|line| line.contains("field_000")));
+            assert!(!first.iter().any(|line| line.contains("field_326")));
+            for _ in 0..327 {
+                scroll(&mut state, ScrollAmount::Line, ScrollDirection::Right, now);
+            }
+            let (last, _) = draw_layout(&mut state, 36, now);
+            assert!(last.iter().any(|line| line.contains("field_326")));
+            assert!(last.iter().any(|line| line.contains("zzzzz")));
+        }
+
+        #[test]
         fn focus_and_terminal_resize_fill_the_expanded_result_pane() {
             let now = Instant::now();
             for focus in [true, false] {
