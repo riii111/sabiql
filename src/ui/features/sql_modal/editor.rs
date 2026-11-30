@@ -61,6 +61,7 @@ pub(super) fn render_editor(
     };
     let surface = ModalTextSurface {
         content,
+        content_line_count: state.sql_modal.editor().content_line_count(),
         cursor_row,
         cursor_col,
         scroll_row: state.sql_modal.editor().scroll_row(),

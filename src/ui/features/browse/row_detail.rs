@@ -60,24 +60,16 @@ impl RowDetail {
             .skip(scroll_offset)
             .take(viewport.content_area.height as usize)
             .map(|line| {
-                if line.starts_with("  ") {
-                    Line::from(Span::styled(
-                        line.to_string(),
-                        Style::default().fg(theme.semantic.text.primary),
-                    ))
+                let style = if line.starts_with("  ") {
+                    Style::default().fg(theme.semantic.text.primary)
                 } else if line.is_empty() {
-                    Line::from(Span::styled(
-                        line.to_string(),
-                        Style::default().fg(theme.semantic.text.secondary),
-                    ))
+                    Style::default().fg(theme.semantic.text.secondary)
                 } else {
-                    Line::from(Span::styled(
-                        line.to_string(),
-                        Style::default()
-                            .fg(theme.semantic.text.accent)
-                            .add_modifier(Modifier::BOLD),
-                    ))
-                }
+                    Style::default()
+                        .fg(theme.semantic.text.accent)
+                        .add_modifier(Modifier::BOLD)
+                };
+                Line::from(Span::styled(line, style))
             })
             .collect();
 

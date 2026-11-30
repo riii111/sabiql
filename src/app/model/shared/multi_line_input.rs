@@ -50,6 +50,12 @@ impl MultiLineInputState {
         self.inner.content()
     }
 
+    /// Number of lines yielded by `content().lines()`, excluding the empty editor row at EOF.
+    pub fn content_line_count(&self) -> usize {
+        self.line_spans().len()
+            - usize::from(self.content().is_empty() || self.content().ends_with('\n'))
+    }
+
     pub fn cursor(&self) -> usize {
         self.inner.cursor()
     }
@@ -391,6 +397,17 @@ mod tests {
 
     fn ml(content: &str, cursor: usize) -> MultiLineInputState {
         MultiLineInputState::new(content, cursor)
+    }
+
+    #[test]
+    fn content_line_count_tracks_edits_and_final_line_endings() {
+        let mut input = ml("", 0);
+        for addition in ["", "日", "\r\n", "\n", "x", "\r"] {
+            input.insert_str(addition);
+            assert_eq!(input.content_line_count(), input.content().lines().count());
+        }
+        input.clear();
+        assert_eq!(input.content_line_count(), 0);
     }
 
     mod cursor_to_position {

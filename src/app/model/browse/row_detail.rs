@@ -48,6 +48,7 @@ impl RowDetailState {
             line_count += 1;
             content_width = content_width.max(UnicodeWidthStr::width(line));
         }
+
         Self {
             display_text,
             json_text,
@@ -250,6 +251,11 @@ mod tests {
         state.scroll_right_by(usize::MAX, 5);
 
         assert_eq!(state.horizontal_offset(), 3);
+        assert_eq!(state.line_count(), 3);
+
+        state.close();
+        assert_eq!(state.line_count(), 1);
+        assert_eq!(state.content_width(), 1);
     }
 
     #[test]
@@ -296,6 +302,9 @@ mod tests {
                 QueryValue::Blob(vec![0xAB, 0xCD]),
             ],
         );
+
+        assert_eq!(state.line_count(), 8);
+        assert_eq!(state.content_width(), "  BLOB (2 bytes) AB CD".len());
 
         assert_eq!(
             state.json_for_yank(),
