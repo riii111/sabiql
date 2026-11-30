@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -10,6 +11,7 @@ use super::picker::PickerState;
 use super::render_output::{ModalTab, PaneArea, PaneAreas};
 use super::theme_id::ThemeId;
 use super::viewport::{ColumnWidthsCache, ViewportPlan};
+use crate::domain::er::er_output_filename_from_ordered_set;
 use unicode_width::UnicodeWidthStr;
 
 pub use super::picker::clamp_scroll_offset;
@@ -162,6 +164,7 @@ pub struct UiState {
 
     er_picker: PickerState,
     er_selected_tables: BTreeSet<String>,
+    er_output_filename_cache: RefCell<Option<(usize, String)>>,
     pending_er_picker: bool,
 
     pub inspector_tab: InspectorTab,
@@ -277,17 +280,48 @@ impl UiState {
     }
 
     pub fn clear_er_selected_tables(&mut self) {
-        self.er_selected_tables.clear();
+        if !self.er_selected_tables.is_empty() {
+            self.er_selected_tables.clear();
+            self.invalidate_er_output_filename();
+        }
     }
 
     pub fn toggle_er_selected_table(&mut self, table: String) {
         if !self.er_selected_tables.remove(&table) {
             self.er_selected_tables.insert(table);
         }
+        self.invalidate_er_output_filename();
     }
 
     pub fn replace_er_selected_tables(&mut self, tables: impl IntoIterator<Item = String>) {
-        self.er_selected_tables = tables.into_iter().collect();
+        let tables = tables.into_iter().collect();
+        if self.er_selected_tables != tables {
+            self.er_selected_tables = tables;
+            self.invalidate_er_output_filename();
+        }
+    }
+
+    pub fn er_preview_output_filename(&self, total_count: usize) -> Option<String> {
+        if self.er_selected_tables.is_empty() {
+            return None;
+        }
+
+        {
+            let cache = self.er_output_filename_cache.borrow();
+            if let Some((cached_total, filename)) = cache.as_ref()
+                && *cached_total == total_count
+            {
+                return Some(filename.clone());
+            }
+        }
+
+        let filename = er_output_filename_from_ordered_set(&self.er_selected_tables, total_count);
+        *self.er_output_filename_cache.borrow_mut() = Some((total_count, filename.clone()));
+        Some(filename)
+    }
+
+    fn invalidate_er_output_filename(&mut self) {
+        self.er_output_filename_cache.get_mut().take();
     }
 
     pub fn set_explorer_pane_height(&mut self, height: u16) {
@@ -409,7 +443,7 @@ impl UiState {
     }
 
     pub fn reset_er_picker_request(&mut self) {
-        self.er_selected_tables.clear();
+        self.clear_er_selected_tables();
         self.pending_er_picker = false;
     }
 }
@@ -499,6 +533,54 @@ pub fn explorer_content_width_from_inner_width(inner_width: u16) -> usize {
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    mod er_output_filename_cache {
+        use super::*;
+
+        #[test]
+        fn preview_matches_filename_after_selection_and_total_changes() {
+            let mut state = UiState::default();
+            let selected = vec!["public.accounts".to_string(), "public.events".to_string()];
+            state.replace_er_selected_tables(selected.clone());
+
+            let expected_partial = crate::domain::er::er_output_filename(&selected, 3);
+            assert_eq!(
+                state.er_preview_output_filename(3),
+                Some(expected_partial.clone())
+            );
+            assert_eq!(
+                state.er_preview_output_filename(3),
+                Some(expected_partial.clone())
+            );
+
+            assert_eq!(
+                state.er_preview_output_filename(2),
+                Some("er_full.dot".to_string())
+            );
+            assert_eq!(state.er_preview_output_filename(3), Some(expected_partial));
+
+            state.toggle_er_selected_table("public.events".to_string());
+            let single = vec!["public.accounts".to_string()];
+            assert_eq!(
+                state.er_preview_output_filename(3),
+                Some(crate::domain::er::er_output_filename(&single, 3))
+            );
+
+            state.clear_er_selected_tables();
+            assert_eq!(state.er_preview_output_filename(3), None);
+        }
+
+        #[test]
+        fn reset_er_picker_request_clears_preview_cache() {
+            let mut state = UiState::default();
+            state.replace_er_selected_tables(["public.accounts".to_string()]);
+            assert!(state.er_preview_output_filename(2).is_some());
+
+            state.reset_er_picker_request();
+
+            assert_eq!(state.er_preview_output_filename(2), None);
+        }
+    }
 
     mod constructors {
         use super::*;

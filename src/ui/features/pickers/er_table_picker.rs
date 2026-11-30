@@ -8,7 +8,6 @@ use ratatui::widgets::{ListItem, Paragraph};
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::render_output::PickerLayout;
 use crate::app::policy::table_kind::{table_display_name, table_key_display_name};
-use crate::domain::er::er_output_filename;
 use crate::primitives::atoms::Icon;
 use crate::primitives::utils::list_window::visible_table_rows;
 use crate::theme::ThemePalette;
@@ -55,14 +54,10 @@ impl ErTablePicker {
             )
         };
 
-        let output_label = if selected_count == 0 {
-            "—".to_string()
-        } else if selected_count == total_count {
-            "er_full.dot".to_string()
-        } else {
-            let selected_vec: Vec<String> = state.ui.er_selected_tables().iter().cloned().collect();
-            er_output_filename(&selected_vec, total_count)
-        };
+        let output_label = state
+            .ui
+            .er_preview_output_filename(total_count)
+            .unwrap_or_else(|| "—".to_string());
         let ((preview_area, list_area), visible_width) = render_picker(
             frame,
             state,

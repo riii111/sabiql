@@ -359,28 +359,23 @@ impl AppState {
     }
 
     pub fn filtered_tables(&self) -> Vec<&TableSummary> {
-        let filter_lower = self
-            .ui
-            .table_picker()
-            .filter_input()
-            .content()
-            .to_lowercase();
-        self.session.metadata().map_or_default(|m| {
-            m.table_summaries
-                .iter()
-                .filter(|t| t.qualified_name_lower().contains(&filter_lower))
-                .collect()
-        })
+        self.matching_tables(self.ui.table_picker().filter_input().content())
+            .collect()
+    }
+
+    pub fn filtered_table_count(&self) -> usize {
+        self.matching_tables(self.ui.table_picker().filter_input().content())
+            .count()
     }
 
     pub fn er_filtered_tables(&self) -> Vec<&TableSummary> {
-        let filter_lower = self.ui.er_picker().filter_input().content().to_lowercase();
-        self.session.metadata().map_or_default(|m| {
-            m.table_summaries
-                .iter()
-                .filter(|t| t.qualified_name_lower().contains(&filter_lower))
-                .collect()
-        })
+        self.matching_tables(self.ui.er_picker().filter_input().content())
+            .collect()
+    }
+
+    pub fn er_filtered_table_count(&self) -> usize {
+        self.matching_tables(self.ui.er_picker().filter_input().content())
+            .count()
     }
 
     pub fn filtered_table_at(&self, index: usize) -> Option<&TableSummary> {
@@ -396,11 +391,14 @@ impl AppState {
         filter: &str,
         index: usize,
     ) -> Option<&'a TableSummary> {
+        self.matching_tables(filter).nth(index)
+    }
+
+    fn matching_tables(&self, filter: &str) -> impl Iterator<Item = &TableSummary> {
         let filter_lower = filter.to_lowercase();
         self.tables()
             .iter()
-            .filter(|table| table.qualified_name_lower().contains(&filter_lower))
-            .nth(index)
+            .filter(move |table| table.qualified_name_lower().contains(&filter_lower))
     }
 
     // --- Connection state getters ---
@@ -1252,11 +1250,27 @@ mod tests {
 
             assert_eq!(filtered.len(), 1);
             assert_eq!(filtered[0].name, "users");
+            assert_eq!(state.filtered_table_count(), filtered.len());
             assert_eq!(
                 state.filtered_table_at(0).map(|table| table.name.as_str()),
                 Some("users")
             );
             assert!(state.filtered_table_at(1).is_none());
+        }
+
+        #[test]
+        fn er_filter_count_matches_filtered_tables() {
+            let mut state = make_state();
+            state.session.set_metadata(Some(make_metadata(vec![
+                TableSummary::new("public".to_string(), "users".to_string(), Some(100)),
+                TableSummary::new("public".to_string(), "posts".to_string(), Some(50)),
+            ])));
+            state.ui.er_picker_mut().insert_filter_str("user");
+
+            assert_eq!(
+                state.er_filtered_table_count(),
+                state.er_filtered_tables().len()
+            );
         }
 
         #[test]

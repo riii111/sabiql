@@ -556,8 +556,7 @@ impl BrowseSession {
     fn restore_from_cache(&mut self, cache: &ConnectionCache, query: &mut QueryExecution) {
         query.reset_for_context_change();
         query.restore_pagination(cache.pagination.clone());
-        self.metadata.clone_from(&cache.metadata);
-        self.refresh_explorer_label_widths();
+        self.set_metadata(cache.metadata.clone());
         self.effective_user.clone_from(&cache.effective_user);
         self.selected_table_key
             .clone_from(&cache.selected_table_key);
@@ -595,8 +594,7 @@ impl BrowseSession {
     // Caller must also call `result_interaction.reset_view()` and restore UI state.
     pub fn reset(&mut self, query: &mut QueryExecution) {
         query.reset_for_context_change();
-        self.metadata = None;
-        self.explorer_label_widths = [0; 3];
+        self.set_metadata(None);
         self.table_detail_state = TableDetailState::NotSelected;
         self.selected_table_key = None;
         self.selection_generation = 0;
@@ -810,8 +808,7 @@ mod test_support {
         pub(crate) fn mark_probe_connected(&mut self) {
             self.connection_state = ConnectionState::Connected;
             self.metadata_state = MetadataState::NotLoaded;
-            self.metadata = None;
-            self.explorer_label_widths = [0; 3];
+            self.set_metadata(None);
             self.metadata_run.clear_active();
             self.metadata_detail_generation = None;
             self.effective_user = None;
@@ -1720,6 +1717,13 @@ mod tests {
             new_session.restore_from_cache(&cache, &mut query);
 
             assert_eq!(new_session.database_name(), Some("cached_db"));
+            assert_eq!(
+                new_session.max_explorer_label_width(DatabaseType::PostgreSQL),
+                compute_max_explorer_table_label_width(
+                    &new_session.metadata().unwrap().table_summaries,
+                    DatabaseType::PostgreSQL,
+                )
+            );
         }
 
         #[test]
