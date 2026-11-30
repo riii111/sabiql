@@ -7,6 +7,8 @@ use unicode_width::UnicodeWidthStr;
 pub struct RowDetailState {
     display_text: String,
     json_text: String,
+    line_count: usize,
+    content_width: usize,
     scroll_offset: ScrollOffset,
     horizontal_offset: ScrollOffset,
     active: bool,
@@ -22,13 +24,7 @@ impl RowDetailState {
         ))
         .unwrap_or_else(|_| "{}".to_string());
 
-        Self {
-            display_text,
-            json_text,
-            scroll_offset: ScrollOffset::default(),
-            horizontal_offset: ScrollOffset::default(),
-            active: true,
-        }
+        Self::from_text(display_text, json_text)
     }
 
     pub fn open_with_values(columns: &[String], values: &[QueryValue]) -> Self {
@@ -40,12 +36,24 @@ impl RowDetailState {
         let json_text =
             serde_json::to_string_pretty(&row_json(columns, values.iter().map(sqlite_json_value)))
                 .unwrap_or_else(|_| "{}".to_string());
+        Self::from_text(display_text, json_text)
+    }
+
+    fn from_text(display_text: String, json_text: String) -> Self {
+        let mut line_count = 0;
+        let mut content_width = 0;
+        for line in display_text.lines() {
+            line_count += 1;
+            content_width = content_width.max(UnicodeWidthStr::width(line));
+        }
+
         Self {
             display_text,
             json_text,
-            scroll_offset: ScrollOffset::default(),
-            horizontal_offset: ScrollOffset::default(),
+            line_count,
+            content_width,
             active: true,
+            ..Self::default()
         }
     }
 
@@ -123,16 +131,11 @@ impl RowDetailState {
     }
 
     pub fn line_count(&self) -> usize {
-        self.display_text.lines().count().max(1)
+        self.line_count.max(1)
     }
 
     pub fn content_width(&self) -> usize {
-        self.display_text
-            .lines()
-            .map(UnicodeWidthStr::width)
-            .max()
-            .unwrap_or(1)
-            .max(1)
+        self.content_width.max(1)
     }
 
     pub fn content_for_yank(&self) -> String {
@@ -249,6 +252,11 @@ mod tests {
         state.scroll_right_by(usize::MAX, 5);
 
         assert_eq!(state.horizontal_offset(), 3);
+        assert_eq!(state.line_count(), 3);
+
+        state.close();
+        assert_eq!(state.line_count(), 1);
+        assert_eq!(state.content_width(), 1);
     }
 
     #[test]
@@ -295,6 +303,9 @@ mod tests {
                 QueryValue::Blob(vec![0xAB, 0xCD]),
             ],
         );
+
+        assert_eq!(state.line_count(), 8);
+        assert_eq!(state.content_width(), "  BLOB (2 bytes) AB CD".len());
 
         assert_eq!(
             state.json_for_yank(),
