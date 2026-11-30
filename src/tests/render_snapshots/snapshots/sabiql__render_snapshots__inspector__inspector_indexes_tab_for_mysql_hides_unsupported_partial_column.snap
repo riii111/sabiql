@@ -3,7 +3,7 @@ source: src/tests/render_snapshots/inspector.rs
 expression: output
 ---
 ⌂ test_project ▸ My test_db ▸ -                                                                                                                       connected | app
-┌ [1] Explorer ─────────────────────────┐[Info] [Cols] [Idx] [FK] [Trig] [DDL]
+┌ [1] Explorer ─────────────────────────┐ Info   Columns  [Indexes]  Foreign keys   Triggers   DDL
 │▸ ▦ users                              │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │  ▦ posts                              ││Name                    Columns        Type    Unique   Detail                                                            │
 │  ▦ comments                           ││idx_users_email_lower   lower(email)   btree            CREATE INDEX idx_users_email_lower ON users ((lower(`email`)))    │

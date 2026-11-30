@@ -9,6 +9,7 @@ use crate::model::app_state::AppState;
 use crate::model::shared::flash_timer::FlashId;
 use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::input_mode::InputMode;
+use crate::model::shared::inspector_tab::InspectorTab;
 use crate::model::shared::key_sequence::Prefix;
 use crate::policy::FeatureRequirement;
 use crate::ports::outbound::clipboard::ClipboardError;
@@ -471,6 +472,7 @@ pub enum Action {
         run_id: u64,
         outcome: Result<Vec<Table>, DbOperationError>,
     },
+    OpenInspectorTab(InspectorTab),
     InspectorNextTab,
     InspectorPrevTab,
 
