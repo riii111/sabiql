@@ -176,6 +176,13 @@ impl AppState {
         self.render_dirty = false;
     }
 
+    pub fn dismiss_input_error(&mut self) {
+        if self.messages.last_error().is_some() {
+            self.messages.clear_error();
+            self.mark_dirty();
+        }
+    }
+
     pub fn clear_expired_timers(&mut self, now: Instant) {
         self.messages.clear_expired_at(now);
         self.query.clear_expired_highlight(now);

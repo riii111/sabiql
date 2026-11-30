@@ -91,7 +91,8 @@ impl JsonDetail {
     ) {
         let editor = state.json_detail.editor();
         let content = editor.content();
-        let total_lines = content.lines().count().max(1);
+        let content_line_count = editor.content_line_count();
+        let total_lines = content_line_count.max(1);
         let has_vertical_scrollbar = total_lines > area.height as usize;
         let content_area = Rect {
             x: area.x,
@@ -109,6 +110,7 @@ impl JsonDetail {
         };
         let surface = ModalTextSurface {
             content,
+            content_line_count,
             cursor_row,
             cursor_col,
             scroll_row,
@@ -122,10 +124,12 @@ impl JsonDetail {
             current_line_style: Style::default().bg(theme.component.editor.current_line_bg),
         };
 
-        let line_spans: Vec<Vec<Span<'static>>> = content
+        // Paragraph scrolls in wrapped rows, so it still needs the prefix before the viewport.
+        let max_lines = usize::from(scroll_row as u16) + usize::from(content_area.height);
+        let line_spans = content
             .lines()
-            .map(|line| vec![Span::raw(line.to_owned())])
-            .collect();
+            .take(max_lines)
+            .map(|line| vec![Span::raw(line)]);
         let mut lines = build_modal_text_surface_lines(surface, line_spans, theme);
 
         let flash_active = state.flash_timers.is_active(FlashId::JsonDetail, now);
@@ -175,5 +179,41 @@ impl JsonDetail {
 
     fn render_search(frame: &mut Frame, area: Rect, state: &AppState, theme: &ThemePalette) {
         render_detail_search(frame, area, state.json_detail.search(), theme);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::DEFAULT_THEME;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    #[test]
+    fn scrolled_editor_keeps_wrapped_rows_from_an_earlier_json_line() {
+        let content =
+            "[\n  \"aaaa bbbb cccc dddd\",\n  \"second\",\n  \"third\",\n  \"fourth\"\n]\n";
+        let mut state = AppState::new("test".to_string());
+        let editor = state.json_detail.editor_mut();
+        editor.set_content_with_cursor(content.to_string(), content.find("fourth").unwrap());
+        editor.update_scroll(3);
+        assert_eq!(editor.scroll_row(), 2);
+
+        let mut terminal = Terminal::new(TestBackend::new(12, 3)).unwrap();
+        terminal
+            .draw(|frame| {
+                JsonDetail::render_editor_content(
+                    frame,
+                    frame.area(),
+                    &state,
+                    true,
+                    std::time::Instant::now(),
+                    &DEFAULT_THEME,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let first_row: String = (0..12).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert!(first_row.contains("bbbb"), "{first_row}");
     }
 }

@@ -192,7 +192,7 @@ mod tests {
     use crate::domain::QuerySource;
     use crate::model::shared::key_sequence::Prefix;
     use crate::update::action::{Action, ScrollTarget, ScrollToCursorTarget};
-    use crate::update::reducer::route;
+    use crate::update::reducer::{reduce, route};
     use std::time::Instant;
 
     fn state_with_result_rows(rows: usize, pane_height: u16) -> AppState {
@@ -209,6 +209,46 @@ mod tests {
                 QuerySource::Preview,
             )));
         state
+    }
+
+    #[test]
+    fn scroll_at_a_boundary_only_redraws_when_something_visible_changes() {
+        let mut state = state_with_result_rows(100, 25);
+        let scroll = |direction| Action::Scroll {
+            target: ScrollTarget::Result,
+            direction,
+            amount: ScrollAmount::Line,
+        };
+        let now = Instant::now();
+        state.clear_dirty();
+        reduce(&mut state, scroll(ScrollDirection::Up), now);
+        reduce(&mut state, scroll(ScrollDirection::Left), now);
+        assert!(!state.render_dirty);
+
+        reduce(&mut state, scroll(ScrollDirection::Down), now);
+        assert!(state.render_dirty);
+        state.clear_dirty();
+        state.ui.result_viewport_plan.max_offset = 1;
+        reduce(&mut state, scroll(ScrollDirection::Right), now);
+        assert!(state.render_dirty);
+        state.clear_dirty();
+        reduce(&mut state, scroll(ScrollDirection::Right), now);
+        assert!(!state.render_dirty);
+
+        state.result_interaction.activate_cell(0, 0);
+        reduce(&mut state, Action::ResultCellLeft, now);
+        assert!(!state.render_dirty);
+        state.result_interaction.start_yank_operator();
+        reduce(&mut state, Action::ResultCellLeft, now);
+        assert!(state.render_dirty);
+        assert!(!state.result_interaction.is_yank_operator_pending());
+
+        state.clear_dirty();
+        state.messages.set_error("previous error".into());
+        state.dismiss_input_error();
+        reduce(&mut state, Action::ResultCellLeft, now);
+        assert!(state.render_dirty);
+        assert!(state.messages.last_error().is_none());
     }
 
     mod page_scroll {
