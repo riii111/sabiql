@@ -606,7 +606,10 @@ impl Action {
     }
 
     pub fn is_scroll(&self) -> bool {
-        matches!(self, Self::Scroll { .. })
+        matches!(
+            self,
+            Self::Scroll { .. } | Self::ResultCellLeft | Self::ResultCellRight
+        )
     }
 
     pub fn feature_requirement(&self) -> FeatureRequirement {
@@ -783,6 +786,8 @@ mod tests {
             amount: ScrollAmount::Line,
         };
         assert!(action.is_scroll());
+        assert!(Action::ResultCellLeft.is_scroll());
+        assert!(Action::ResultCellRight.is_scroll());
     }
 
     #[rstest]

@@ -17,6 +17,7 @@ use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::input_mode::InputMode;
 use crate::model::shared::key_sequence::KeySequenceState;
 use crate::model::shared::text_input::TextEdit;
+use crate::model::shared::ui_state::ResultSelection;
 use crate::model::sql_editor::modal::sql_modal_visible_rows;
 use crate::policy::FeaturePolicy;
 use crate::update::action::{Action, ListMotion};
@@ -34,21 +35,42 @@ pub fn reduce(state: &mut AppState, action: Action, now: Instant) -> Vec<Effect>
 }
 
 fn reduce_without_motion(state: &mut AppState, action: Action, now: Instant) -> Vec<Effect> {
+    use crate::update::action::ScrollTarget;
+
     let feature_policy = FeaturePolicy::new(&state.session.active_engine_feature_profile());
     if !feature_policy.is_enabled(action.feature_requirement_for_state(state)) {
         return vec![];
     }
 
-    // Mark dirty for all state-changing actions (except None and Render)
-    let should_mark_dirty = !matches!(action, Action::None | Action::Render);
-
+    // Result navigation can hit a boundary without moving the viewport or selection.
+    let scroll_before = match action {
+        Action::Scroll {
+            target: ScrollTarget::Result,
+            ..
+        }
+        | Action::ResultCellLeft
+        | Action::ResultCellRight => Some(result_navigation_state(state)),
+        _ => None,
+    };
+    let can_change_display = !matches!(action, Action::None | Action::Render);
     let effects = dispatch_enabled_action(state, action, now);
-
-    if should_mark_dirty {
+    if can_change_display
+        && scroll_before.is_none_or(|before| before != result_navigation_state(state))
+    {
         state.mark_dirty();
     }
 
     effects
+}
+
+fn result_navigation_state(state: &AppState) -> (usize, usize, ResultSelection, bool) {
+    let result = &state.result_interaction;
+    (
+        result.scroll_offset(),
+        result.horizontal_offset(),
+        result.selection().clone(),
+        result.is_yank_operator_pending() || result.is_delete_operator_pending(),
+    )
 }
 
 fn dispatch_enabled_action(state: &mut AppState, action: Action, now: Instant) -> Vec<Effect> {
