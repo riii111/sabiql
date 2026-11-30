@@ -773,7 +773,10 @@ mod tests {
             assert_eq!(column_x(&first), column_x(&initial));
             let midway = start + Duration::from_millis(32);
             let (middle, _) = draw_layout(&mut state, 36, midway);
-            assert!((usize::from(area.x + 2)..column_x(&initial)).contains(&column_x(&middle)));
+            // Two frames in, a single keypress should still have most of the column to travel.
+            let step_width = column_x(&initial) - usize::from(area.x + 1);
+            let moved = column_x(&initial) - column_x(&middle);
+            assert!(moved > 0 && moved * 2 < step_width);
 
             scroll(
                 &mut state,

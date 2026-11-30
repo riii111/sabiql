@@ -1,3 +1,4 @@
+use std::f64::consts::FRAC_PI_2;
 use std::time::{Duration, Instant};
 
 use super::focused_pane::FocusedPane;
@@ -39,10 +40,13 @@ impl Tween {
         now < self.ends_at()
     }
 
-    fn eased_progress(self, now: Instant) -> f32 {
+    fn linear_progress(self, now: Instant) -> f32 {
         let elapsed = now.saturating_duration_since(self.started_at);
-        let linear = (elapsed.as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0);
-        ease_out_cubic(linear)
+        (elapsed.as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0)
+    }
+
+    fn eased_progress(self, now: Instant) -> f32 {
+        ease_out_cubic(self.linear_progress(now))
     }
 }
 
@@ -146,7 +150,9 @@ impl MotionState {
             && scroll.to == actual
             && scroll.tween.is_active(now)
         {
-            let progress = f64::from(scroll.tween.eased_progress(now));
+            let linear = f64::from(scroll.tween.linear_progress(now));
+            // A sine ease-out spreads a wide column's travel over more of the 140 ms.
+            let progress = (linear * FRAC_PI_2).sin();
             return (actual as f64 - scroll.from).mul_add(progress, scroll.from);
         }
         actual as f64
