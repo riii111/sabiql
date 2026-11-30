@@ -294,7 +294,7 @@ fn cell_edit_cursor_position_tracks_head_middle_and_tail() {
     let content = format!("{}界{}", "a".repeat(100), "z".repeat(100));
     for (cursor, expected_symbol) in [(0, "a"), (100, "界"), (201, " ")] {
         let mut state = table_detail_loaded_state();
-        let mut terminal = create_test_terminal();
+        let mut terminal = create_test_terminal_sized(100, TEST_HEIGHT);
 
         with_current_result(&mut state);
         state.focus_pane(FocusedPane::Result);
