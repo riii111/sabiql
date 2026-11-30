@@ -222,6 +222,16 @@ impl AppState {
                 .min(layout.inspector.viewport_plan.max_offset);
             self.ui.inspector_viewport_plan = layout.inspector.viewport_plan;
         }
+        if self.ui.result_viewport_plan.available_width
+            != layout.result.viewport_plan.available_width
+        {
+            self.motion.cancel_column_scroll();
+        }
+        if layout.pane_areas.result.is_some() {
+            let max_offset = layout.result.viewport_plan.max_offset;
+            let offset = self.result_interaction.horizontal_offset().min(max_offset);
+            self.result_interaction.set_horizontal_offset(offset);
+        }
         self.ui.result_viewport_plan = layout.result.viewport_plan;
         self.ui.result_widths_cache = layout.result.widths_cache;
         self.ui

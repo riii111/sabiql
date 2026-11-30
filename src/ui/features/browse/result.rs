@@ -1,4 +1,5 @@
-use crate::app::model::shared::text_input::input_viewport;
+mod columns;
+
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -10,16 +11,18 @@ use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use self::columns::{GridColumn, visible_columns};
 use crate::primitives::atoms::{panel_block_highlight, text_cursor_spans};
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::focused_pane::FocusedPane;
 use crate::app::model::shared::input_mode::InputMode;
 use crate::app::model::shared::motion::ScrolledPane;
+use crate::app::model::shared::text_input::input_viewport;
 use crate::app::model::shared::ui_state::{RESULT_INNER_OVERHEAD, ResultSelection, YankFlash};
 use crate::app::model::shared::viewport::{
-    ColumnWidthConfig, ColumnWidthsCache, MAX_COL_WIDTH, SelectionContext, ViewportPlan,
-    max_scroll_offset, select_viewport_columns, widths_fingerprint,
+    ColumnWidthConfig, ColumnWidthsCache, MAX_COL_WIDTH, ViewportPlan, max_scroll_offset,
+    widths_fingerprint,
 };
 use crate::domain::{QueryResult, QuerySource, QueryValue};
 use crate::primitives::utils::text_utils::{
@@ -39,7 +42,7 @@ struct EditingCellView<'a> {
 
 struct ResultTableParams<'a> {
     scroll_offset: usize,
-    horizontal_offset: usize,
+    column_position: f64,
     stored_plan: &'a ViewportPlan,
     stored_cache: &'a ColumnWidthsCache,
     result_generation: u64,
@@ -79,10 +82,8 @@ impl ResultPane {
                 Self::render_empty(frame, area, block, theme);
                 default_result()
             } else {
-                let visible = block
-                    .inner(area)
-                    .height
-                    .saturating_sub(RESULT_INNER_OVERHEAD) as usize;
+                let inner = block.inner(area);
+                let visible = inner.height.saturating_sub(RESULT_INNER_OVERHEAD) as usize;
                 let actual_offset = state.result_interaction.scroll_offset();
                 let max_offset = max_scroll_offset(result.data_row_count(), visible);
                 let scroll_offset = if visible == state.result_visible_rows() {
@@ -92,6 +93,13 @@ impl ResultPane {
                 } else {
                     actual_offset.min(max_offset)
                 };
+                let horizontal_offset = state.result_interaction.horizontal_offset();
+                let column_position =
+                    if inner.width == state.ui.result_viewport_plan.available_width {
+                        state.motion.result_column_position(horizontal_offset, now)
+                    } else {
+                        horizontal_offset as f64
+                    };
                 let cell_edit = state.result_interaction.cell_edit();
                 let editing_cell = cell_edit.is_active().then(|| EditingCellView {
                     row: cell_edit.row().unwrap_or_default(),
@@ -107,7 +115,7 @@ impl ResultPane {
                     block,
                     ResultTableParams {
                         scroll_offset,
-                        horizontal_offset: state.result_interaction.horizontal_offset(),
+                        column_position,
                         stored_plan: &state.ui.result_viewport_plan,
                         stored_cache: &state.ui.result_widths_cache,
                         result_generation: state.query.result_generation(),
@@ -192,7 +200,7 @@ impl ResultPane {
     ) -> (ViewportPlan, ColumnWidthsCache) {
         let ResultTableParams {
             scroll_offset,
-            horizontal_offset,
+            column_position,
             stored_plan,
             stored_cache,
             result_generation,
@@ -240,32 +248,25 @@ impl ResultPane {
             )
         };
 
-        let clamped_offset = horizontal_offset.min(plan.max_offset);
+        let column_position = column_position.min(plan.max_offset as f64);
 
         let config = ColumnWidthConfig {
             ideal_widths,
             min_widths,
         };
-        let ctx = SelectionContext {
-            horizontal_offset: clamped_offset,
-            available_width: inner.width,
-            fixed_count: plan.column_count,
-            max_offset: plan.max_offset,
-        };
-        let (viewport_indices, viewport_widths) = select_viewport_columns(&config, &ctx);
-
-        if viewport_indices.is_empty() {
+        let columns = visible_columns(&config, &plan, column_position);
+        if columns.is_empty() {
             return (plan, widths_cache);
         }
 
-        let widths: Vec<Constraint> = viewport_widths
+        let widths: Vec<Constraint> = columns
             .iter()
-            .map(|&w| Constraint::Length(w))
+            .map(|col| Constraint::Length(col.width))
             .collect();
 
-        let header = Row::new(viewport_indices.iter().map(|&idx| {
-            let col_name = result.columns.get(idx).map_or("", String::as_str);
-            Cell::from(col_name)
+        let header = Row::new(columns.iter().map(|col| {
+            let col_name = result.columns.get(col.index).map_or("", String::as_str);
+            col.cell(col_name)
         }))
         .style(
             Style::default()
@@ -308,13 +309,12 @@ impl ResultPane {
                     None
                 };
 
-                let cells: Vec<Cell> = viewport_indices
+                let cells: Vec<Cell> = columns
                     .iter()
-                    .zip(viewport_widths.iter())
-                    .map(|(&orig_idx, &col_width)| {
+                    .map(|&column| {
                         let is_editing_cell = editing_cell
                             .as_ref()
-                            .is_some_and(|e| e.row == abs_row_idx && e.col == orig_idx);
+                            .is_some_and(|e| e.row == abs_row_idx && e.col == column.index);
                         let mut cell;
                         if let Some(e) = &editing_cell
                             && is_editing_cell
@@ -323,7 +323,7 @@ impl ResultPane {
                                 let line = cell_edit_line_with_cursor(
                                     e.draft,
                                     e.cursor,
-                                    col_width as usize,
+                                    usize::from(column.width),
                                     theme,
                                 );
                                 cell = Cell::from(line).style(
@@ -332,7 +332,7 @@ impl ResultPane {
                                         .fg(theme.component.table.cell_edit_fg),
                                 );
                             } else {
-                                let display = truncate_cell(e.draft, col_width as usize);
+                                let display = truncate_cell(e.draft, usize::from(column.width));
                                 cell = Cell::from(display).style(
                                     Style::default()
                                         .bg(theme.component.table.result_cell_active_bg)
@@ -340,22 +340,16 @@ impl ResultPane {
                                 );
                             }
                         } else {
-                            cell = result_cell(
-                                result,
-                                abs_row_idx,
-                                orig_idx,
-                                col_width as usize,
-                                theme,
-                            );
+                            cell = result_cell(result, abs_row_idx, column, theme);
                         }
                         if !is_editing_cell {
-                            if is_row_flash || flash_scope == Some(Some(orig_idx)) {
+                            if is_row_flash || flash_scope == Some(Some(column.index)) {
                                 cell = cell
                                     .fg(theme.component.feedback.yank_flash_fg)
                                     .bg(theme.component.feedback.yank_flash_bg);
                             } else if is_staged_for_delete {
                                 cell = cell.fg(theme.component.table.staged_delete_fg);
-                            } else if is_active_row && active_cell == Some(orig_idx) {
+                            } else if is_active_row && active_cell == Some(column.index) {
                                 cell = cell.bg(theme.component.table.result_cell_active_bg);
                             }
                         }
@@ -401,7 +395,7 @@ impl ResultPane {
             frame,
             inner,
             HorizontalScrollParams {
-                position: clamped_offset,
+                position: column_position,
                 viewport_size: plan.indicator_viewport_size(),
                 total_items: total_cols,
                 label: "col",
@@ -437,38 +431,38 @@ const EMPTY_LABEL: &str = "(empty)";
 fn result_cell(
     result: &QueryResult,
     row: usize,
-    col: usize,
-    max_width: usize,
+    column: GridColumn,
     theme: &ThemePalette,
 ) -> Cell<'static> {
     if !result.has_typed_values() {
-        let text = result
-            .display_value_ref_at(row, col)
-            .map(|value| truncate_display_text(value.as_ref(), false, max_width));
-        return Cell::from(text.unwrap_or_default());
+        let text = result.display_value_ref_at(row, column.index).map(|value| {
+            truncate_display_text(value.as_ref(), false, usize::from(column.content_width))
+        });
+        return column.cell(text.unwrap_or_default());
     }
-    let Some(value) = result.value_at(row, col) else {
+    let Some(value) = result.value_at(row, column.index) else {
         return Cell::default();
     };
-    query_value_cell(value, max_width, theme)
+    query_value_cell(value, column, theme)
 }
 
-fn query_value_cell(value: &QueryValue, max_width: usize, theme: &ThemePalette) -> Cell<'static> {
+fn query_value_cell(value: &QueryValue, column: GridColumn, theme: &ThemePalette) -> Cell<'static> {
+    let max_width = usize::from(column.content_width);
     let placeholder = |label: &'static str, compact| {
         let text = if label.width() <= max_width {
             label
         } else {
             compact
         };
-        Cell::from(text).fg(theme.semantic.text.secondary).italic()
+        column.cell(text).fg(theme.semantic.text.secondary).italic()
     };
     match value {
         QueryValue::Null => placeholder(NULL_LABEL, "∅"),
         QueryValue::Text(text) if text.is_empty() => placeholder(EMPTY_LABEL, "''"),
         QueryValue::Text(value) | QueryValue::SqlLiteral(value) => {
-            Cell::from(truncate_display_text(value, true, max_width))
+            column.cell(truncate_display_text(value, true, max_width))
         }
-        QueryValue::Blob(_) => Cell::from(blob_display_value_at_width(value, max_width)),
+        QueryValue::Blob(_) => column.cell(blob_display_value_at_width(value, max_width)),
     }
 }
 
@@ -743,6 +737,67 @@ mod tests {
         }
 
         #[test]
+        fn horizontal_scroll_slides_headers_and_values_together_and_reverses_in_place() {
+            let mut state = AppState::new("test".into());
+            let columns = (0..12).map(|i| format!("field_{i:02}")).collect();
+            let row = (0..12).map(|i| format!("value_{i:02}_abcdef")).collect();
+            state
+                .query
+                .set_current_result(Arc::new(QueryResult::success(
+                    String::new(),
+                    columns,
+                    vec![row],
+                    0,
+                    QuerySource::Adhoc,
+                )));
+            state.motion.enable();
+            let start = Instant::now();
+            let (initial, area) = draw_layout(&mut state, 36, start);
+            let column_x = |lines: &[String]| {
+                let x = |y: u16, text| {
+                    let line = &lines[usize::from(y)];
+                    line[..line.find(text).unwrap()].width()
+                };
+                let header = x(area.y + 1, "field_01");
+                assert_eq!(header, x(area.y + 2, "value_01"));
+                header
+            };
+
+            scroll(
+                &mut state,
+                ScrollAmount::Line,
+                ScrollDirection::Right,
+                start,
+            );
+            let (first, _) = draw_layout(&mut state, 36, start);
+            assert_eq!(column_x(&first), column_x(&initial));
+            let midway = start + Duration::from_millis(32);
+            let (middle, _) = draw_layout(&mut state, 36, midway);
+            assert!((usize::from(area.x + 2)..column_x(&initial)).contains(&column_x(&middle)));
+
+            scroll(
+                &mut state,
+                ScrollAmount::Line,
+                ScrollDirection::Left,
+                midway,
+            );
+            let (reversed, _) = draw_layout(&mut state, 36, midway);
+            assert_eq!(middle, reversed);
+            let (back, _) = draw_layout(&mut state, 36, midway + Duration::from_secs(1));
+            assert_eq!(back, initial);
+
+            let later = midway + Duration::from_secs(2);
+            scroll(
+                &mut state,
+                ScrollAmount::Line,
+                ScrollDirection::Right,
+                later,
+            );
+            let (settled, _) = draw_layout(&mut state, 36, later + Duration::from_secs(1));
+            assert_eq!(column_x(&settled), usize::from(area.x + 1));
+        }
+
+        #[test]
         fn horizontal_scroll_reaches_the_last_column_when_total_width_exceeds_u16() {
             let mut state = AppState::new("test".to_string());
             let columns: Vec<_> = (0..327).map(|i| format!("field_{i:03}")).collect();
@@ -896,27 +951,29 @@ mod tests {
                 0,
                 QuerySource::Preview,
             );
+            let wide = GridColumn::new(0, 20);
+            let narrow = GridColumn::new(0, 4);
             let marker = |label| {
                 Cell::from(label)
                     .fg(DEFAULT_THEME.semantic.text.secondary)
                     .italic()
             };
             assert_eq!(
-                result_cell(&typed, 0, 0, 20, &DEFAULT_THEME),
+                result_cell(&typed, 0, wide, &DEFAULT_THEME),
                 marker("(null)")
             );
             assert_eq!(
-                result_cell(&typed, 1, 0, 20, &DEFAULT_THEME),
+                result_cell(&typed, 1, wide, &DEFAULT_THEME),
                 marker("(empty)")
             );
-            assert_eq!(result_cell(&typed, 0, 0, 4, &DEFAULT_THEME), marker("∅"));
-            assert_eq!(result_cell(&typed, 1, 0, 4, &DEFAULT_THEME), marker("''"));
+            assert_eq!(result_cell(&typed, 0, narrow, &DEFAULT_THEME), marker("∅"));
+            assert_eq!(result_cell(&typed, 1, narrow, &DEFAULT_THEME), marker("''"));
             assert_eq!(
-                result_cell(&typed, 2, 0, 20, &DEFAULT_THEME),
+                result_cell(&typed, 2, wide, &DEFAULT_THEME),
                 Cell::from("NULL")
             );
             assert_eq!(
-                result_cell(&typed, 3, 0, 20, &DEFAULT_THEME),
+                result_cell(&typed, 3, wide, &DEFAULT_THEME),
                 Cell::from(EMPTY_LABEL)
             );
             assert_eq!(display_width_at(&typed, 1, 0), Some(EMPTY_LABEL.width()));
@@ -928,12 +985,9 @@ mod tests {
                 0,
                 QuerySource::Preview,
             );
+            assert_eq!(result_cell(&plain, 0, wide, &DEFAULT_THEME), Cell::from(""));
             assert_eq!(
-                result_cell(&plain, 0, 0, 20, &DEFAULT_THEME),
-                Cell::from("")
-            );
-            assert_eq!(
-                result_cell(&plain, 1, 0, 20, &DEFAULT_THEME),
+                result_cell(&plain, 1, wide, &DEFAULT_THEME),
                 Cell::from("NULL")
             );
         }
@@ -943,7 +997,7 @@ mod tests {
             let value = QueryValue::text("a\0bcdef");
 
             assert_eq!(
-                query_value_cell(&value, 6, &DEFAULT_THEME),
+                query_value_cell(&value, GridColumn::new(0, 6), &DEFAULT_THEME),
                 Cell::from("a\\0...")
             );
         }

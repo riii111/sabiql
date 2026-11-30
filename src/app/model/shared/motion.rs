@@ -68,6 +68,13 @@ impl ScrollTween {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct ColumnTween {
+    from: f64,
+    to: usize,
+    tween: Tween,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct FocusTween {
     from: FocusedPane,
     to: FocusedPane,
@@ -86,6 +93,7 @@ pub struct MotionState {
     enabled: bool,
     last_frame: Option<Instant>,
     scroll: Option<ScrollTween>,
+    result_columns: Option<ColumnTween>,
     focus: Option<FocusTween>,
     modal: Option<Tween>,
     modal_close: Option<Tween>,
@@ -130,6 +138,33 @@ impl MotionState {
             }
             _ => actual,
         }
+    }
+
+    /// Fractional column positions let the renderer slide even a single wide column.
+    pub fn result_column_position(&self, actual: usize, now: Instant) -> f64 {
+        if let Some(scroll) = self.result_columns
+            && scroll.to == actual
+            && scroll.tween.is_active(now)
+        {
+            let progress = f64::from(scroll.tween.eased_progress(now));
+            return (actual as f64 - scroll.from).mul_add(progress, scroll.from);
+        }
+        actual as f64
+    }
+
+    pub(crate) fn begin_column_scroll(&mut self, before: usize, after: usize, now: Instant) {
+        if self.enabled && before != after {
+            let from = self.result_column_position(before, now);
+            self.result_columns = Some(ColumnTween {
+                from,
+                to: after,
+                tween: Tween::new(now, SCROLL_DURATION),
+            });
+        }
+    }
+
+    pub(crate) fn cancel_column_scroll(&mut self) {
+        self.result_columns = None;
     }
 
     pub fn begin_focus(&mut self, from: FocusedPane, to: FocusedPane, now: Instant) {
@@ -182,6 +217,7 @@ impl MotionState {
     pub fn next_frame(&self, now: Instant) -> Option<Instant> {
         [
             self.scroll.map(|scroll| scroll.tween),
+            self.result_columns.map(|scroll| scroll.tween),
             self.focus.map(|focus| focus.tween),
             self.modal,
             self.modal_close,
