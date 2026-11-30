@@ -125,7 +125,7 @@ impl CellDetail {
             })
             .unwrap_or_else(|| {
                 // Ratatui wraps an entire logical line at once, so retain adjacent rows for repeated scrolls.
-                let height = area.height.saturating_mul(3);
+                let height = page_height(detail.content(), area, scroll);
                 let padding = (height - area.height) / 2;
                 let first_row = scroll.saturating_sub(usize::from(padding));
                 let bounds = Rect::new(0, 0, area.width, height);
@@ -182,6 +182,25 @@ impl CellDetail {
     fn render_search(frame: &mut Frame, area: Rect, state: &AppState, theme: &ThemePalette) {
         render_detail_search(frame, area, state.cell_detail.search(), theme);
     }
+}
+
+fn page_height(content: &str, area: Rect, scroll: usize) -> u16 {
+    let height = area.height.saturating_mul(3);
+    let visible_end = scroll + usize::from(area.height);
+    let mut latest_start = 0usize;
+    // A long logical line can cost more to wrap than the whole viewport. Only prefetch it
+    // if even the upper bound on preceding wrapped rows places its start before the visible end.
+    for line in content.split('\n').take(scroll + usize::from(height)) {
+        if line.len() > usize::from(area.width) {
+            if latest_start >= visible_end {
+                return area.height;
+            }
+            latest_start = latest_start.saturating_add(line.len());
+        } else {
+            latest_start += 1;
+        }
+    }
+    height
 }
 
 fn content_lines<'a>(state: &'a AppState, max_lines: usize, theme: &ThemePalette) -> Vec<Line<'a>> {
@@ -362,6 +381,14 @@ mod tests {
         terminal.backend().assert_buffer_lines(
             ["     ", "last ", "final"].map(|text| Line::styled(text, text_style)),
         );
+    }
+
+    #[test]
+    fn page_prefetch_waits_until_a_long_line_is_visible() {
+        let content = format!("{}{}", "short\n".repeat(30), "x".repeat(10_000));
+        let area = Rect::new(0, 0, 90, 24);
+        assert_eq!(page_height(&content, area, 6), 24);
+        assert_eq!(page_height(&content, area, 7), 72);
     }
 
     #[test]
