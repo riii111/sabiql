@@ -83,14 +83,17 @@ impl CellDetail {
         now: std::time::Instant,
         theme: &ThemePalette,
     ) {
-        let mut lines = content_lines(state, theme);
+        let scroll = state.cell_detail.scroll_offset() as u16;
+        // Paragraph scrolls in wrapped rows. Keep the prefix it needs to resolve that offset.
+        let max_lines = usize::from(scroll) + usize::from(area.height);
+        let mut lines = content_lines(state, max_lines, theme);
         let flash_active = state.flash_timers.is_active(FlashId::CellDetail, now);
         apply_yank_flash(&mut lines, flash_active, theme);
 
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: false })
-                .scroll((state.cell_detail.scroll_offset() as u16, 0))
+                .scroll((scroll, 0))
                 .style(Style::default().fg(theme.semantic.text.primary)),
             area,
         );
@@ -123,7 +126,7 @@ impl CellDetail {
     }
 }
 
-fn content_lines(state: &AppState, theme: &ThemePalette) -> Vec<Line<'static>> {
+fn content_lines<'a>(state: &'a AppState, max_lines: usize, theme: &ThemePalette) -> Vec<Line<'a>> {
     let content = state.cell_detail.content();
     if content.is_empty() {
         return vec![Line::from(Span::styled(
@@ -138,11 +141,12 @@ fn content_lines(state: &AppState, theme: &ThemePalette) -> Vec<Line<'static>> {
         .matches()
         .get(state.cell_detail.search().current_match())
         .copied();
-    let query = state.cell_detail.search().input().content().to_string();
+    let query = state.cell_detail.search().input().content();
     let mut char_offset = 0;
 
     content
         .split('\n')
+        .take(max_lines)
         .map(|line| {
             let line_len = line.chars().count();
             let line_start = char_offset;
@@ -151,9 +155,9 @@ fn content_lines(state: &AppState, theme: &ThemePalette) -> Vec<Line<'static>> {
 
             match current_match {
                 Some(pos) if !query.is_empty() && pos >= line_start && pos < line_end => {
-                    highlighted_line(line, pos - line_start, &query, theme)
+                    highlighted_line(line, pos - line_start, query, theme)
                 }
-                _ => Line::from(Span::raw(line.to_string())),
+                _ => Line::from(Span::raw(line)),
             }
         })
         .collect()
@@ -212,6 +216,48 @@ fn folded_match_len(line: &str, match_start: usize, query: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolling_across_a_wrapped_line_keeps_the_bottom_row_visible() {
+        use std::time::Instant;
+
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        use crate::app::model::shared::detail_view::ReadOnlyDetailState;
+        use crate::app::update::action::{ScrollAmount, ScrollDirection};
+        use crate::theme::DEFAULT_THEME;
+
+        let mut state = AppState::new("test".into());
+        let text = "1234567890\nabc\n\nlast\nfinal\nafter";
+        state.cell_detail =
+            ReadOnlyDetailState::open(0, 0, "body".into(), text.into(), text.into());
+        state.cell_detail.set_viewport_metrics(3, 5);
+        state
+            .cell_detail
+            .scroll(ScrollDirection::Down, ScrollAmount::FullPage);
+
+        let mut terminal = Terminal::new(TestBackend::new(5, 3)).unwrap();
+        terminal
+            .draw(|frame| {
+                CellDetail::render_content(
+                    frame,
+                    frame.area(),
+                    &state,
+                    Instant::now(),
+                    &DEFAULT_THEME,
+                );
+            })
+            .unwrap();
+        let lines: Vec<String> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks_exact(5)
+            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+            .collect();
+        assert_eq!(lines, ["     ", "last ", "final"]);
+    }
 
     #[test]
     fn folded_match_len_keeps_sharp_s_to_one_original_char() {
