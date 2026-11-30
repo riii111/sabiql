@@ -128,6 +128,97 @@ async fn completion_batch_loads_only_exact_main_tables_in_name_order() {
 }
 
 #[tokio::test]
+async fn completion_batch_preserves_each_table_kind_info() {
+    let (_dir, dsn) = test_support::make_sqlite_db(
+        r"
+            CREATE TABLE regular_rows(id INTEGER PRIMARY KEY, value TEXT);
+            CREATE TABLE strict_rows(id INTEGER PRIMARY KEY, value TEXT) STRICT;
+            CREATE TABLE without_rowid_rows(id TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
+            CREATE VIRTUAL TABLE notes_fts USING fts5(body);
+            ",
+    );
+    let adapter = SqliteAdapter::new();
+
+    let details = adapter
+        .fetch_table_columns_and_fks_batch(
+            &dsn,
+            &[
+                ("main".to_string(), "without_rowid_rows".to_string()),
+                ("main".to_string(), "notes_fts".to_string()),
+                ("main".to_string(), "strict_rows".to_string()),
+                ("main".to_string(), "regular_rows".to_string()),
+            ],
+        )
+        .await
+        .unwrap();
+    let table = |name: &str| {
+        details
+            .iter()
+            .find(|detail| detail.name == name)
+            .unwrap_or_else(|| panic!("missing table {name}"))
+    };
+
+    assert_eq!(table("regular_rows").kind_info.kind, TableKind::Table);
+    assert!(!table("regular_rows").kind_info.is_strict);
+    assert!(!table("regular_rows").kind_info.without_rowid);
+    assert_eq!(table("strict_rows").kind_info.kind, TableKind::Table);
+    assert!(table("strict_rows").kind_info.is_strict);
+    assert_eq!(table("without_rowid_rows").kind_info.kind, TableKind::Table);
+    assert!(table("without_rowid_rows").kind_info.without_rowid);
+    assert_eq!(table("notes_fts").kind_info.kind, TableKind::Virtual);
+    assert_eq!(
+        table("notes_fts").kind_info.virtual_module.as_deref(),
+        Some("fts5")
+    );
+}
+
+#[tokio::test]
+async fn completion_batch_distinguishes_lf_and_crlf_table_names() {
+    let lf_name = "line\nfeed";
+    let crlf_name = "line\r\nfeed";
+    let setup = format!(
+        "CREATE TABLE \"{lf_name}\" (lf_column TEXT); CREATE TABLE \"{crlf_name}\" (crlf_column TEXT);"
+    );
+    let (_dir, dsn) = test_support::make_sqlite_db(&setup);
+    let adapter = SqliteAdapter::new();
+
+    let details = adapter
+        .fetch_table_columns_and_fks_batch(
+            &dsn,
+            &[
+                ("main".to_string(), crlf_name.to_string()),
+                ("main".to_string(), lf_name.to_string()),
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(details.len(), 2);
+    let lf = details
+        .iter()
+        .find(|detail| detail.name == lf_name)
+        .unwrap();
+    let crlf = details
+        .iter()
+        .find(|detail| detail.name == crlf_name)
+        .unwrap();
+    assert_eq!(
+        lf.columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>(),
+        ["lf_column"]
+    );
+    assert_eq!(
+        crlf.columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>(),
+        ["crlf_column"]
+    );
+}
+
+#[tokio::test]
 async fn completion_batch_skips_empty_and_non_main_requests() {
     let (_dir, dsn) = test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
     let (adapter, process_counter) = SqliteAdapter::with_process_counter(&dsn);

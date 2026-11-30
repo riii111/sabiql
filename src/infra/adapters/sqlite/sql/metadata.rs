@@ -94,7 +94,7 @@ pub(in crate::adapters::sqlite) fn table_signatures_query_for_tables(
 ) -> String {
     let table_names = table_names
         .iter()
-        .map(|name| Sqlite.quote_text(name))
+        .map(|name| format!("CAST({} AS TEXT)", Sqlite.blob_literal(name.as_bytes())))
         .collect::<Vec<_>>()
         .join(", ");
     let payload = table_metadata_json("tl.name", "NULL", true);
@@ -160,10 +160,10 @@ fn table_metadata_json(table_expr: &str, row_count: &str, include_full_detail: b
 fn table_kind_json(table_expr: &str) -> String {
     format!(
         r"json((
-            SELECT json_object('type', tl.type, 'wr', tl.wr, 'strict', tl.strict, 'sql', m.sql)
-            FROM pragma_table_list() AS tl
-            LEFT JOIN sqlite_master AS m ON m.type IN ('table', 'view') AND m.name = tl.name
-            WHERE tl.schema = 'main' AND tl.name = {table_expr} COLLATE NOCASE LIMIT 1
+            SELECT json_object('type', kind_tl.type, 'wr', kind_tl.wr, 'strict', kind_tl.strict, 'sql', kind_m.sql)
+            FROM pragma_table_list() AS kind_tl
+            LEFT JOIN sqlite_master AS kind_m ON kind_m.type IN ('table', 'view') AND kind_m.name = kind_tl.name
+            WHERE kind_tl.schema = 'main' AND kind_tl.name = {table_expr} COLLATE NOCASE LIMIT 1
         ))"
     )
 }
@@ -294,10 +294,19 @@ mod tests {
         }
 
         #[test]
-        fn signatures_query_for_tables_escapes_and_orders_requested_names() {
-            let query = table_signatures_query_for_tables(&["MixedCase", "user's table"]);
+        fn signatures_query_for_tables_encodes_names_and_orders_results() {
+            let query = table_signatures_query_for_tables(&[
+                "MixedCase",
+                "user's table",
+                "line\nfeed",
+                "line\r\nfeed",
+            ]);
 
-            assert!(query.contains("tl.name COLLATE BINARY IN ('MixedCase', 'user''s table')"));
+            assert!(query.contains(
+                "tl.name COLLATE BINARY IN (CAST(X'4D6978656443617365' AS TEXT), CAST(X'757365722773207461626C65' AS TEXT), CAST(X'6C696E650A66656564' AS TEXT), CAST(X'6C696E650D0A66656564' AS TEXT))"
+            ));
+            assert!(!query.contains("user's table"));
+            assert!(!query.contains('\r'));
             assert!(query.contains("ORDER BY tl.name"));
             assert!(query.contains("pragma_table_xinfo(tl.name)"));
             assert!(query.contains("pragma_index_list(tl.name)"));
