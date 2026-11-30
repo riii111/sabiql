@@ -3,7 +3,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, ListItem, ListState, Paragraph, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -185,8 +185,9 @@ impl QueryHistoryPicker {
             frame,
             list_area,
             items,
-            Some(selected_idx),
-            scroll_offset,
+            ListState::default()
+                .with_selected(Some(selected_idx))
+                .with_offset(scroll_offset),
             theme,
         );
         PickerLayout {

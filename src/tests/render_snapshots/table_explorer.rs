@@ -190,6 +190,28 @@ fn mysql_header_and_explorer_show_table_names() {
 }
 
 #[test]
+fn shrinking_explorer_keeps_the_selected_table_highlighted() {
+    let mut state = create_test_state();
+    let mut metadata = DatabaseMetadata::new("catalog".into());
+    metadata.table_summaries = (0..100)
+        .map(|i| TableSummary::new("public".into(), format!("table_{i}"), None))
+        .collect();
+    state.session.mark_connected(Arc::new(metadata));
+    state.ui.set_explorer_pane_height(40);
+    state.ui.set_explorer_selection(Some(70));
+
+    let mut terminal = create_test_terminal_sized(120, 16);
+    let output = render_to_string(&mut terminal, &mut state);
+
+    assert!(
+        output
+            .lines()
+            .any(|line| line.contains("▸") && line.contains("public.table_70"))
+    );
+    assert!(output.contains("public.table_69"));
+}
+
+#[test]
 fn view_icon_stays_visible_when_scrolling_a_wide_name_to_its_end() {
     use sabiql_app::model::shared::settings::IconMode;
 
