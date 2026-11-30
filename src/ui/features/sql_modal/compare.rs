@@ -28,22 +28,10 @@ pub(super) fn render(
     let (left, right) = state.explain.compare_slots();
     let scroll_offset = state.explain.compare_scroll_offset();
 
-    let line_counts = compare_line_counts(left, right, area.width);
-    let max_scroll = line_counts.total.saturating_sub(area.height as usize);
-    let visible_start = scroll_offset.min(max_scroll);
-    let visible_end = visible_start
-        .saturating_add(area.height as usize)
-        .min(line_counts.total);
-    let mut lines = build_visible_lines(
-        left,
-        right,
-        area.width,
-        visible_start..visible_end,
-        line_counts,
-        theme,
-    );
-
-    if line_counts.total == 0 {
+    let layout = build_compare_line_layout(left, right, area.width, theme);
+    let visible_range = visible_line_range(scroll_offset, layout.total, area.height.into());
+    let mut lines = build_visible_lines(left, right, visible_range, &layout, theme);
+    if layout.total == 0 {
         let explain_key = sql_view_hints(
             HintSurface::ExplainPlaceholder,
             &KeyContext::from_state(state),
@@ -74,76 +62,89 @@ pub(super) fn render(
     area.height
 }
 
-#[derive(Debug, Clone, Copy)]
-struct CompareLineCounts {
+struct CompareLineLayout {
     wide: bool,
+    width: u16,
     left_plan: usize,
     right_plan: usize,
     total: usize,
+    verdict: Vec<HeaderLine>,
+    wide_slot_headers: Vec<HeaderLine>,
+    left_slot_headers: Vec<HeaderLine>,
+    right_slot_headers: Vec<HeaderLine>,
 }
 
-fn compare_line_counts(
+struct HeaderLine {
+    line: Line<'static>,
+    can_flash: bool,
+}
+
+fn build_compare_line_layout(
     left: Option<&CompareSlot>,
     right: Option<&CompareSlot>,
     width: u16,
-) -> CompareLineCounts {
+    theme: &ThemePalette,
+) -> CompareLineLayout {
     let left_plan = left.map_or(0, |slot| slot.plan.raw_text.lines().count());
     let right_plan = right.map_or(0, |slot| slot.plan.raw_text.lines().count());
-    let verdict_lines = match (left, right) {
-        (Some(left), Some(right)) => {
-            let reason_count = explain_plan::compare_plans(&left.plan, &right.plan)
-                .reasons
-                .len();
-            5 + reason_count + usize::from(reason_count > 0)
-        }
-        _ => 0,
-    };
     let wide = width >= 60;
-    if wide {
-        let plan_lines = left_plan.max(right_plan);
-        CompareLineCounts {
-            wide,
-            left_plan,
-            right_plan,
-            total: 3 + verdict_lines + plan_lines,
-        }
+    let verdict = match (left, right) {
+        (Some(left), Some(right)) => build_verdict_header(left, right, width, theme),
+        _ => Vec::new(),
+    };
+
+    let (wide_slot_headers, left_slot_headers, right_slot_headers, total) = if wide {
+        let headers = build_wide_slot_headers(left, right, width, theme);
+        let total = verdict.len() + headers.len() + left_plan.max(right_plan);
+        (headers, Vec::new(), Vec::new(), total)
     } else {
-        CompareLineCounts {
-            wide,
-            left_plan,
-            right_plan,
-            total: verdict_lines
-                + stacked_slot_line_count(left, left_plan)
-                + 1
-                + stacked_slot_line_count(right, right_plan),
-        }
+        let left_headers = build_stacked_slot_header(left, " Previous", theme);
+        let right_headers = build_stacked_slot_header(right, " Latest", theme);
+        let total =
+            verdict.len() + left_headers.len() + left_plan + 1 + right_headers.len() + right_plan;
+        (Vec::new(), left_headers, right_headers, total)
+    };
+
+    CompareLineLayout {
+        wide,
+        width,
+        left_plan,
+        right_plan,
+        total,
+        verdict,
+        wide_slot_headers,
+        left_slot_headers,
+        right_slot_headers,
     }
 }
 
-fn stacked_slot_line_count(slot: Option<&CompareSlot>, plan_lines: usize) -> usize {
-    if slot.is_some() { 2 + plan_lines } else { 2 }
+fn visible_line_range(scroll_offset: usize, total: usize, height: usize) -> Range<usize> {
+    let start = scroll_offset.min(total.saturating_sub(height));
+    start..start.saturating_add(height).min(total)
 }
 
 fn build_visible_lines(
     left: Option<&CompareSlot>,
     right: Option<&CompareSlot>,
-    width: u16,
     visible_range: Range<usize>,
-    line_counts: CompareLineCounts,
+    layout: &CompareLineLayout,
     theme: &ThemePalette,
 ) -> VisibleLines {
     let mut lines = VisibleLines::new(visible_range);
-
-    if let (Some(left), Some(right)) = (left, right) {
-        render_verdict_section(&mut lines, left, right, width, theme);
-    }
-    if line_counts.wide {
-        render_slot_columns(&mut lines, left, right, width, line_counts, theme);
+    push_header_lines(&mut lines, &layout.verdict);
+    if layout.wide {
+        render_slot_columns(&mut lines, left, right, layout, theme);
     } else {
-        render_slot_stacked(&mut lines, left, right, line_counts, theme);
+        render_slot_stacked(&mut lines, left, right, layout, theme);
     }
 
     lines
+}
+
+fn push_header_lines(lines: &mut VisibleLines, headers: &[HeaderLine]) {
+    for header in headers {
+        lines.push_header(header);
+    }
 }
 
 struct VisibleLines {
@@ -167,6 +168,14 @@ impl VisibleLines {
         if self.range.contains(&self.position) {
             self.lines.push(line);
             self.flash_mask.push(can_flash);
+        }
+        self.position = self.position.saturating_add(1);
+    }
+
+    fn push_header(&mut self, header: &HeaderLine) {
+        if self.range.contains(&self.position) {
+            self.lines.push(header.line.clone());
+            self.flash_mask.push(header.can_flash);
         }
         self.position = self.position.saturating_add(1);
     }
@@ -204,20 +213,14 @@ fn push_content(lines: &mut VisibleLines, line: Line<'static>) {
     lines.push(line, true);
 }
 
-// UI chrome — never flash
-fn push_chrome(lines: &mut VisibleLines, line: Line<'static>) {
-    lines.push(line, false);
-}
-
 // ── Verdict (only when both slots are populated) ─────────────────────────────
 
-fn render_verdict_section(
-    lines: &mut VisibleLines,
+fn build_verdict_header(
     left: &CompareSlot,
     right: &CompareSlot,
     width: u16,
     theme: &ThemePalette,
-) {
+) -> Vec<HeaderLine> {
     let result = explain_plan::compare_plans(&left.plan, &right.plan);
 
     let (verdict_label, verdict_style) = match result.verdict {
@@ -247,153 +250,159 @@ fn render_verdict_section(
         ),
     };
 
-    push_empty(lines);
-    push_content(
-        lines,
-        Line::from(Span::styled(format!(" {verdict_label}"), verdict_style)),
-    );
-    push_empty(lines);
+    let mut headers = vec![
+        HeaderLine {
+            line: Line::raw(""),
+            can_flash: false,
+        },
+        HeaderLine {
+            line: Line::from(Span::styled(format!(" {verdict_label}"), verdict_style)),
+            can_flash: true,
+        },
+        HeaderLine {
+            line: Line::raw(""),
+            can_flash: false,
+        },
+    ];
 
-    for reason in &result.reasons {
-        push_content(
-            lines,
-            Line::from(vec![
-                Span::styled(
-                    "  \u{2022} ",
-                    Style::default().fg(theme.semantic.text.muted),
-                ),
-                Span::styled(
-                    reason.clone(),
-                    Style::default().fg(theme.semantic.text.primary),
-                ),
-            ]),
-        );
-    }
-    if !result.reasons.is_empty() {
-        push_empty(lines);
+    let has_reasons = !result.reasons.is_empty();
+    headers.extend(result.reasons.into_iter().map(|reason| HeaderLine {
+        line: Line::from(vec![
+            Span::styled(
+                "  \u{2022} ",
+                Style::default().fg(theme.semantic.text.muted),
+            ),
+            Span::styled(reason, Style::default().fg(theme.semantic.text.primary)),
+        ]),
+        can_flash: true,
+    }));
+    if has_reasons {
+        headers.push(HeaderLine {
+            line: Line::raw(""),
+            can_flash: false,
+        });
     }
 
     let sep = "\u{2500}".repeat(width.saturating_sub(2) as usize);
-    push_chrome(
-        lines,
-        Line::styled(format!(" {sep}"), theme.modal_border_style()),
-    );
-    push_empty(lines);
+    headers.push(HeaderLine {
+        line: Line::styled(format!(" {sep}"), theme.modal_border_style()),
+        can_flash: false,
+    });
+    headers.push(HeaderLine {
+        line: Line::raw(""),
+        can_flash: false,
+    });
+    headers
 }
 
 // ── Side-by-side slot columns (shared across all states) ─────────────────────
 
-fn render_slot_columns(
-    lines: &mut VisibleLines,
+fn build_wide_slot_headers(
     left: Option<&CompareSlot>,
     right: Option<&CompareSlot>,
     total_width: u16,
-    line_counts: CompareLineCounts,
     theme: &ThemePalette,
-) {
+) -> Vec<HeaderLine> {
     let half = (total_width.saturating_sub(3) / 2) as usize;
     let sep = Span::styled(" \u{2502} ", theme.modal_border_style());
-
     let active_header = Style::default()
         .fg(theme.semantic.text.accent)
         .add_modifier(Modifier::BOLD);
     let empty_header = Style::default()
         .fg(theme.semantic.text.dim)
         .add_modifier(Modifier::BOLD);
-
-    let left_label = match left {
-        Some(s) => format!(" {}", s.source.label()),
-        None => " Previous".to_string(),
-    };
-    let right_label = match right {
-        Some(s) => format!(" {}", s.source.label()),
-        None => " Latest".to_string(),
-    };
-
-    push_chrome(
-        lines,
-        Line::from(vec![
-            Span::styled(
-                pad_or_truncate(&left_label, half),
-                if left.is_some() {
-                    active_header
-                } else {
-                    empty_header
-                },
-            ),
-            sep.clone(),
-            Span::styled(
-                pad_or_truncate(&right_label, half),
-                if right.is_some() {
-                    active_header
-                } else {
-                    empty_header
-                },
-            ),
-        ]),
+    let left_label = left.map_or_else(
+        || " Previous".to_string(),
+        |s| format!(" {}", s.source.label()),
     );
-
+    let right_label = right.map_or_else(
+        || " Latest".to_string(),
+        |s| format!(" {}", s.source.label()),
+    );
     let detail_style = Style::default().fg(theme.semantic.text.muted);
     let placeholder_style = Style::default().fg(theme.semantic.text.placeholder);
-
-    let left_detail = slot_detail_text(left);
-    let right_detail = slot_detail_text(right);
-
-    push_chrome(
-        lines,
-        Line::from(vec![
-            Span::styled(
-                pad_or_truncate(&left_detail, half),
-                if left.is_some() {
-                    detail_style
-                } else {
-                    placeholder_style
-                },
-            ),
-            sep.clone(),
-            Span::styled(
-                pad_or_truncate(&right_detail, half),
-                if right.is_some() {
-                    detail_style
-                } else {
-                    placeholder_style
-                },
-            ),
-        ]),
-    );
-
     let thin_sep = "\u{2500}".repeat(half.saturating_sub(1));
-    push_chrome(
-        lines,
-        Line::from(vec![
-            Span::styled(
-                format!(" {thin_sep}"),
-                Style::default().fg(theme.semantic.text.dim),
-            ),
-            sep.clone(),
-            Span::styled(
-                format!(" {thin_sep}"),
-                Style::default().fg(theme.semantic.text.dim),
-            ),
-        ]),
-    );
-
     let dim_style = Style::default().fg(theme.semantic.text.dim);
 
-    let left_text = left.map(|slot| slot.plan.raw_text.as_str());
-    let right_text = right.map(|slot| slot.plan.raw_text.as_str());
-    let max = line_counts.left_plan.max(line_counts.right_plan);
-    let visible_plan = lines.visible_subrange(max);
+    vec![
+        HeaderLine {
+            line: Line::from(vec![
+                Span::styled(
+                    pad_or_truncate(&left_label, half),
+                    if left.is_some() {
+                        active_header
+                    } else {
+                        empty_header
+                    },
+                ),
+                sep.clone(),
+                Span::styled(
+                    pad_or_truncate(&right_label, half),
+                    if right.is_some() {
+                        active_header
+                    } else {
+                        empty_header
+                    },
+                ),
+            ]),
+            can_flash: false,
+        },
+        HeaderLine {
+            line: Line::from(vec![
+                Span::styled(
+                    pad_or_truncate(&slot_detail_text(left), half),
+                    if left.is_some() {
+                        detail_style
+                    } else {
+                        placeholder_style
+                    },
+                ),
+                sep.clone(),
+                Span::styled(
+                    pad_or_truncate(&slot_detail_text(right), half),
+                    if right.is_some() {
+                        detail_style
+                    } else {
+                        placeholder_style
+                    },
+                ),
+            ]),
+            can_flash: false,
+        },
+        HeaderLine {
+            line: Line::from(vec![
+                Span::styled(format!(" {thin_sep}"), dim_style),
+                sep,
+                Span::styled(format!(" {thin_sep}"), dim_style),
+            ]),
+            can_flash: false,
+        },
+    ]
+}
+
+fn render_slot_columns(
+    lines: &mut VisibleLines,
+    left: Option<&CompareSlot>,
+    right: Option<&CompareSlot>,
+    layout: &CompareLineLayout,
+    theme: &ThemePalette,
+) {
+    let half = (layout.width.saturating_sub(3) / 2) as usize;
+    let sep = Span::styled(" \u{2502} ", theme.modal_border_style());
+    push_header_lines(lines, &layout.wide_slot_headers);
+
+    let total_plan_lines = layout.left_plan.max(layout.right_plan);
+    let visible_plan = lines.visible_subrange(total_plan_lines);
     lines.skip(visible_plan.start);
     let mut left_lines: Option<std::iter::Skip<Lines<'_>>> =
-        left_text.map(|text| text.lines().skip(visible_plan.start));
+        left.map(|slot| slot.plan.raw_text.lines().skip(visible_plan.start));
     let mut right_lines: Option<std::iter::Skip<Lines<'_>>> =
-        right_text.map(|text| text.lines().skip(visible_plan.start));
+        right.map(|slot| slot.plan.raw_text.lines().skip(visible_plan.start));
+    let dim_style = Style::default().fg(theme.semantic.text.dim);
 
     for _ in visible_plan.clone() {
         let l = left_lines.as_mut().and_then(Iterator::next).unwrap_or("");
         let r = right_lines.as_mut().and_then(Iterator::next).unwrap_or("");
-
         let mut row_spans = vec![Span::styled(" ".to_string(), dim_style)];
         row_spans.extend(super::plan_highlight::highlight_truncated(
             l,
@@ -409,65 +418,68 @@ fn render_slot_columns(
         ));
         push_content(lines, Line::from(row_spans));
     }
-    lines.skip(max.saturating_sub(visible_plan.end));
+    lines.skip(total_plan_lines.saturating_sub(visible_plan.end));
 }
 
 // ── Stacked layout (narrow terminals) ────────────────────────────────────────
 
-fn render_slot_stacked(
-    lines: &mut VisibleLines,
-    left: Option<&CompareSlot>,
-    right: Option<&CompareSlot>,
-    line_counts: CompareLineCounts,
+fn build_stacked_slot_header(
+    slot: Option<&CompareSlot>,
+    empty_label: &str,
     theme: &ThemePalette,
-) {
+) -> Vec<HeaderLine> {
     let header_style = Style::default()
         .fg(theme.semantic.text.accent)
         .add_modifier(Modifier::BOLD);
     let badge_style = Style::default().fg(theme.semantic.text.muted);
-
-    render_stacked_slot(
-        lines,
-        left,
-        line_counts.left_plan,
-        " Previous",
-        header_style,
-        badge_style,
-        theme,
-    );
-    push_empty(lines);
-    render_stacked_slot(
-        lines,
-        right,
-        line_counts.right_plan,
-        " Latest",
-        header_style,
-        badge_style,
-        theme,
-    );
+    if let Some(slot) = slot {
+        vec![
+            HeaderLine {
+                line: Line::from(Span::styled(
+                    format!(" {}", slot.source.label()),
+                    header_style,
+                )),
+                can_flash: false,
+            },
+            HeaderLine {
+                line: Line::from(Span::styled(slot_detail_text(Some(slot)), badge_style)),
+                can_flash: false,
+            },
+        ]
+    } else {
+        vec![
+            HeaderLine {
+                line: Line::from(Span::styled(
+                    empty_label.to_string(),
+                    Style::default()
+                        .fg(theme.semantic.text.dim)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                can_flash: false,
+            },
+            HeaderLine {
+                line: Line::from(Span::styled(
+                    "  Run EXPLAIN again to compare",
+                    Style::default().fg(theme.semantic.text.placeholder),
+                )),
+                can_flash: false,
+            },
+        ]
+    }
 }
 
 fn render_stacked_slot(
     lines: &mut VisibleLines,
     slot: Option<&CompareSlot>,
     plan_line_count: usize,
-    empty_label: &str,
-    active_style: Style,
-    badge_style: Style,
+    headers: &[HeaderLine],
     theme: &ThemePalette,
 ) {
-    if let Some(s) = slot {
-        push_chrome(
-            lines,
-            Line::from(Span::styled(format!(" {}", s.source.label()), active_style)),
-        );
-        push_chrome(
-            lines,
-            Line::from(Span::styled(slot_detail_text(Some(s)), badge_style)),
-        );
+    push_header_lines(lines, headers);
+    if let Some(slot) = slot {
         let visible_plan = lines.visible_subrange(plan_line_count);
         lines.skip(visible_plan.start);
-        for line in s
+        for line in slot
             .plan
             .raw_text
             .lines()
@@ -480,24 +492,31 @@ fn render_stacked_slot(
             );
         }
         lines.skip(plan_line_count.saturating_sub(visible_plan.end));
-    } else {
-        push_chrome(
-            lines,
-            Line::from(Span::styled(
-                empty_label.to_string(),
-                Style::default()
-                    .fg(theme.semantic.text.dim)
-                    .add_modifier(Modifier::BOLD),
-            )),
-        );
-        push_chrome(
-            lines,
-            Line::from(Span::styled(
-                "  Run EXPLAIN again to compare",
-                Style::default().fg(theme.semantic.text.placeholder),
-            )),
-        );
     }
+}
+
+fn render_slot_stacked(
+    lines: &mut VisibleLines,
+    left: Option<&CompareSlot>,
+    right: Option<&CompareSlot>,
+    layout: &CompareLineLayout,
+    theme: &ThemePalette,
+) {
+    render_stacked_slot(
+        lines,
+        left,
+        layout.left_plan,
+        &layout.left_slot_headers,
+        theme,
+    );
+    push_empty(lines);
+    render_stacked_slot(
+        lines,
+        right,
+        layout.right_plan,
+        &layout.right_slot_headers,
+        theme,
+    );
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -662,13 +681,13 @@ mod tests {
             "Index Scan using users_pkey on users  (cost=0.00..5.00 rows=1 width=32)",
         );
 
-        let line_counts = compare_line_counts(Some(&left), Some(&right), 50);
+        let layout = build_compare_line_layout(Some(&left), Some(&right), 50, &DEFAULT_THEME);
         let mut lines = VisibleLines::new(0..usize::MAX);
         render_slot_stacked(
             &mut lines,
             Some(&left),
             Some(&right),
-            line_counts,
+            &layout,
             &DEFAULT_THEME,
         );
         let (lines, flash_mask) = lines.into_parts();
@@ -700,9 +719,9 @@ mod tests {
 
     #[test]
     fn stacked_compare_empty_slot_never_marks_flashable_rows() {
-        let line_counts = compare_line_counts(None, None, 50);
+        let layout = build_compare_line_layout(None, None, 50, &DEFAULT_THEME);
         let mut lines = VisibleLines::new(0..usize::MAX);
-        render_slot_stacked(&mut lines, None, None, line_counts, &DEFAULT_THEME);
+        render_slot_stacked(&mut lines, None, None, &layout, &DEFAULT_THEME);
         let (lines, flash_mask) = lines.into_parts();
 
         assert_eq!(lines.len(), flash_mask.len());
@@ -730,42 +749,40 @@ mod tests {
 
         for (width, left, right) in cases {
             let height = 8;
-            let line_counts = compare_line_counts(left.as_ref(), right.as_ref(), width);
+            let layout =
+                build_compare_line_layout(left.as_ref(), right.as_ref(), width, &DEFAULT_THEME);
             let full = build_visible_lines(
                 left.as_ref(),
                 right.as_ref(),
-                width,
                 0..usize::MAX,
-                line_counts,
+                &layout,
                 &DEFAULT_THEME,
             );
-            assert_eq!(full.position, line_counts.total, "width={width}");
+            assert_eq!(full.position, layout.total, "width={width}");
             let (full_lines, full_mask) = full.into_parts();
-            let max_scroll = line_counts.total.saturating_sub(usize::from(height));
+            let max_scroll = layout.total.saturating_sub(usize::from(height));
 
-            for requested_scroll in [0, line_counts.total / 2, max_scroll, max_scroll + 3] {
-                let visible_start = requested_scroll.min(max_scroll);
-                let visible_end = visible_start
-                    .saturating_add(usize::from(height))
-                    .min(line_counts.total);
+            for requested_scroll in [0, layout.total / 2, max_scroll, max_scroll + 3] {
+                let visible_range =
+                    visible_line_range(requested_scroll, layout.total, usize::from(height));
                 let optimized = build_visible_lines(
                     left.as_ref(),
                     right.as_ref(),
-                    width,
-                    visible_start..visible_end,
-                    line_counts,
+                    visible_range.clone(),
+                    &layout,
                     &DEFAULT_THEME,
                 );
-                assert_eq!(optimized.position, line_counts.total, "width={width}");
+                assert_eq!(optimized.position, layout.total, "width={width}");
                 let (optimized_lines, optimized_mask) = optimized.into_parts();
-                let expected_lines = full_lines.iter().skip(visible_start).cloned().collect();
-                let expected_mask = full_mask.iter().skip(visible_start).copied().collect();
+                let expected_start = requested_scroll.min(max_scroll);
+                let expected_lines = full_lines.iter().skip(expected_start).cloned().collect();
+                let expected_mask = full_mask.iter().skip(expected_start).copied().collect();
 
                 assert_eq!(
                     render_buffer(optimized_lines, optimized_mask, width, height),
                     render_buffer(expected_lines, expected_mask, width, height),
-                    "width={width} scroll={requested_scroll} total={}",
-                    line_counts.total,
+                    "width={width} scroll={requested_scroll} visible={visible_range:?} total={}",
+                    layout.total,
                 );
             }
         }
