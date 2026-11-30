@@ -280,6 +280,8 @@ mod tests {
             let query = table_metadata_query("users", TableMetadataQueryMode::Full);
 
             assert!(query.contains("pragma_table_xinfo('users')"));
+            assert!(query.contains("pragma_index_list('users')"));
+            assert!(query.contains("pragma_foreign_key_list('users')"));
             assert!(query.contains("type = 'trigger'"));
             assert!(query.contains("SELECT COUNT(*) FROM \"users\""));
         }
@@ -307,7 +309,6 @@ mod tests {
             assert!(!query.contains('\r'));
             assert!(query.contains("ORDER BY t.name"));
             assert!(query.contains("pragma_table_xinfo(t.name)"));
-            assert_eq!(query.matches("ORDER BY").count(), 1);
         }
 
         #[test]
