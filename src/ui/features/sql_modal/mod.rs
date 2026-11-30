@@ -13,7 +13,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::engine_feature_profile::EngineFeatureProfile;
-use crate::app::model::shared::render_output::{ExplainScrollLimit, ModalTab, PaneArea};
+use crate::app::model::shared::render_output::{ExplainLayout, ModalTab, PaneArea};
 use crate::app::model::sql_editor::modal::{SQL_MODAL_HEIGHT_PERCENT, SqlModalStatus, SqlModalTab};
 use crate::app::policy::write::sql_risk::AcknowledgeReason;
 use crate::app::update::input::keymap::{
@@ -39,7 +39,7 @@ impl SqlModal {
         now: Instant,
         theme: &ThemePalette,
         hits: &mut Vec<(ModalTab, PaneArea)>,
-    ) -> Option<ExplainScrollLimit> {
+    ) -> Option<ExplainLayout> {
         let is_confirming = matches!(
             state.sql_modal.status(),
             SqlModalStatus::ConfirmingHigh { .. } | SqlModalStatus::ConfirmingRisk { .. }
@@ -170,13 +170,13 @@ impl SqlModal {
                 completion::render_completion_popup(frame, inner, main_area, state, theme);
             }
         } else if active_tab == SqlModalTab::Plan {
-            let max = explain::render(frame, main_area, state, now, theme);
+            let viewport = explain::render(frame, main_area, state, now, theme);
             status::render_status(frame, status_area, state, theme);
-            return max.map(ExplainScrollLimit::Plan);
+            return viewport.map(ExplainLayout::Plan);
         } else {
-            let max = compare::render(frame, main_area, state, now, theme);
+            let viewport = compare::render(frame, main_area, state, now, theme);
             status::render_status(frame, status_area, state, theme);
-            return Some(ExplainScrollLimit::Compare(max));
+            return Some(ExplainLayout::Compare(viewport));
         }
 
         None

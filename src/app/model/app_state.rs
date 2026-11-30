@@ -26,7 +26,7 @@ use crate::model::shared::message::MessageState;
 use crate::model::shared::modal::ModalState;
 use crate::model::shared::motion::{MotionState, ScrolledPane};
 use crate::model::shared::render_output::{
-    BrowseLayout, DetailLayout, ExplainScrollLimit, InputLayout, OverlayLayout, PickerLayouts,
+    BrowseLayout, DetailLayout, ExplainLayout, InputLayout, OverlayLayout, PickerLayouts,
     RenderOutput,
 };
 use crate::model::shared::settings::SettingsState;
@@ -318,9 +318,9 @@ impl AppState {
             layout.confirm_preview.content_height,
             layout.confirm_preview.scroll,
         );
-        match layout.explain_scroll_limit {
-            Some(ExplainScrollLimit::Plan(max)) => self.explain.set_plan_scroll_limit(max),
-            Some(ExplainScrollLimit::Compare(max)) => self.explain.set_compare_scroll_limit(max),
+        match layout.explain_layout {
+            Some(ExplainLayout::Plan(viewport)) => self.explain.set_plan_viewport(viewport),
+            Some(ExplainLayout::Compare(viewport)) => self.explain.set_compare_viewport(viewport),
             None => {}
         }
         if let (Some(content), Some(viewport)) = (
@@ -566,8 +566,9 @@ mod tests {
         ConnectionErrorInfo, test_support as connection_error_test_support,
     };
     use crate::model::er_state::ErStatus;
+    use crate::model::explain_context::ExplainLineLayout;
     use crate::model::shared::render_output::{
-        ConfirmPreviewLayout, InspectorLayout, RowDetailLayout,
+        ConfirmPreviewLayout, ExplainViewport, InspectorLayout, RowDetailLayout,
     };
     use crate::model::shared::viewport::ViewportPlan;
     use crate::update::action::Action;
@@ -1188,7 +1189,10 @@ mod tests {
             let mut state = make_state();
             let output = RenderOutput {
                 overlays: OverlayLayout {
-                    explain_scroll_limit: Some(ExplainScrollLimit::Compare(12)),
+                    explain_layout: Some(ExplainLayout::Compare(ExplainViewport {
+                        layout: ExplainLineLayout::new(40, [22]),
+                        max_scroll: 12,
+                    })),
                     ..OverlayLayout::default()
                 },
                 ..RenderOutput::default()

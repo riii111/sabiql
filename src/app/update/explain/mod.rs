@@ -1319,8 +1319,9 @@ mod tests {
 
     mod scroll {
         use super::*;
+        use crate::model::explain_context::ExplainLineLayout;
         use crate::model::shared::render_output::{
-            ExplainScrollLimit, OverlayLayout, RenderOutput,
+            ExplainLayout, ExplainViewport, OverlayLayout, RenderOutput,
         };
 
         #[test]
@@ -1411,7 +1412,10 @@ mod tests {
             let max = 18;
             state.apply_render_output(RenderOutput {
                 overlays: OverlayLayout {
-                    explain_scroll_limit: Some(ExplainScrollLimit::Plan(max)),
+                    explain_layout: Some(ExplainLayout::Plan(ExplainViewport {
+                        layout: ExplainLineLayout::new(40, [max + 10]),
+                        max_scroll: max,
+                    })),
                     ..OverlayLayout::default()
                 },
                 ..RenderOutput::default()

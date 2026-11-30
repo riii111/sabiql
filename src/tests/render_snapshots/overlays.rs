@@ -1125,11 +1125,12 @@ fn stacked_comparison_scrolls_to_the_last_row_of_the_latest_plan() {
 }
 
 #[test]
-fn stacked_comparison_can_read_the_end_of_a_wrapped_final_line() {
+fn stacked_comparison_reaches_the_end_of_each_wrapped_line() {
     let mut state = create_test_state();
     state.modal.set_mode(InputMode::SqlModal);
     state.sql_modal.set_active_tab(SqlModalTab::Compare);
-    let plan = format!("first row\n{}LAST_TOKEN", "word ".repeat(120));
+    let words = "word ".repeat(120);
+    let plan = format!("{words}MIDDLE_END\n{words}LAST_TOKEN");
     state.explain.set_plan(
         plan,
         DatabaseType::PostgreSQL,
@@ -1139,9 +1140,16 @@ fn stacked_comparison_can_read_the_end_of_a_wrapped_final_line() {
     );
     let mut terminal = create_test_terminal_sized(50, 24);
     render_modal_to_string(&mut terminal, &mut state);
+    let mut saw_middle_end = false;
     for _ in 0..100 {
         scroll_compare(&mut state, ScrollDirection::Down);
+        let screen = render_modal_to_string(&mut terminal, &mut state);
+        saw_middle_end |= screen.contains("MIDDLE_END");
+        if screen.contains("LAST_TOKEN") {
+            break;
+        }
     }
+    assert!(saw_middle_end, "skipped the end of the first wrapped line");
     let bottom = render_modal_to_string(&mut terminal, &mut state);
     assert!(bottom.contains("LAST_TOKEN"), "{bottom}");
 }

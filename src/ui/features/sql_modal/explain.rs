@@ -7,7 +7,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::app::model::app_state::AppState;
+use crate::app::model::explain_context::ExplainLineLayout;
 use crate::app::model::shared::flash_timer::FlashId;
+use crate::app::model::shared::render_output::ExplainViewport;
 use crate::app::model::shared::text_input::TextInputState;
 use crate::app::model::sql_editor::modal::{HIGH_RISK_INPUT_VISIBLE_WIDTH, SqlModalStatus};
 use crate::app::policy::write::sql_risk::AcknowledgeReason;
@@ -19,7 +21,7 @@ use crate::domain::sqlite_sql::SQLITE_EXPLAIN_QUERY_PLAN_PREFIX;
 use crate::primitives::atoms::{apply_yank_flash, text_cursor_spans};
 use crate::theme::ThemePalette;
 
-use super::scroll::{line_scroll_position, max_line_scroll};
+use super::scroll::{measure_line, render_lines};
 
 pub(super) fn render(
     frame: &mut Frame,
@@ -27,7 +29,7 @@ pub(super) fn render(
     state: &AppState,
     now: Instant,
     theme: &ThemePalette,
-) -> Option<usize> {
+) -> Option<ExplainViewport> {
     let feature_policy = FeaturePolicy::new(&state.session.active_engine_feature_profile());
     if !feature_policy.is_enabled(FeatureRequirement::Explain) {
         let placeholder = Line::from(Span::styled(
@@ -154,11 +156,25 @@ fn render_body<'a>(
     text: &'a str,
     flash: Option<&ThemePalette>,
     build_line: impl Fn(&'a str) -> Line<'a>,
-) -> usize {
-    let count = state.explain.line_count();
-    let max_scroll = max_line_scroll(count, area, text.lines().rev().map(&build_line));
+) -> ExplainViewport {
+    let layout = state
+        .explain
+        .plan_line_layout(area.width)
+        .cloned()
+        .unwrap_or_else(|| {
+            let heights = text.lines().map(|line| {
+                // Neither highlighting nor Ratatui's display cells can exceed the raw byte length.
+                if area.width > 0 && line.len() <= usize::from(area.width) {
+                    1
+                } else {
+                    measure_line(build_line(line), area.width)
+                }
+            });
+            ExplainLineLayout::new(area.width, heights)
+        });
+    let max_scroll = layout.max_scroll(area.height);
     let offset = state.explain.scroll_offset().min(max_scroll);
-    let (start, wrapped_offset) = line_scroll_position(offset, count);
+    let (start, wrapped_offset) = layout.position(offset);
     let mut lines: Vec<_> = text
         .lines()
         .skip(start)
@@ -168,13 +184,8 @@ fn render_body<'a>(
     if let Some(theme) = flash {
         apply_yank_flash(&mut lines, true, theme);
     }
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((wrapped_offset, 0)),
-        area,
-    );
-    max_scroll
+    render_lines(frame, area, lines, wrapped_offset);
+    ExplainViewport { layout, max_scroll }
 }
 
 pub(super) fn format_actual_metrics(plan: Option<&ExplainPlan>) -> String {

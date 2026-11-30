@@ -1,4 +1,5 @@
 use super::settings::SettingsSection;
+use crate::model::explain_context::ExplainLineLayout;
 use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::inspector_tab::InspectorTab;
 use crate::model::shared::viewport::{ColumnWidthsCache, ViewportPlan};
@@ -138,16 +139,22 @@ pub enum ModalTab {
     Sql(SqlModalTab),
 }
 
-pub enum ExplainScrollLimit {
-    Plan(usize),
-    Compare(usize),
+#[derive(Debug, Clone)]
+pub struct ExplainViewport {
+    pub layout: ExplainLineLayout,
+    pub max_scroll: usize,
+}
+
+pub enum ExplainLayout {
+    Plan(ExplainViewport),
+    Compare(ExplainViewport),
 }
 
 #[derive(Default)]
 pub struct OverlayLayout {
     pub tab_areas: Vec<(ModalTab, PaneArea)>,
     pub confirm_preview: ConfirmPreviewLayout,
-    pub explain_scroll_limit: Option<ExplainScrollLimit>,
+    pub explain_layout: Option<ExplainLayout>,
     pub sqlite_diagnostics_content_line_count: Option<usize>,
     pub sqlite_diagnostics_viewport_height: Option<usize>,
 }

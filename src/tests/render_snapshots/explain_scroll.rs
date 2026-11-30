@@ -86,3 +86,62 @@ fn a_long_query_leaves_a_plan_row_visible_in_a_small_terminal() {
     let bottom = render_modal_to_string(&mut terminal, &mut state);
     assert!(bottom.contains("final node"), "{bottom}");
 }
+
+#[test]
+fn plan_scroll_shows_the_middle_of_a_wrapped_intermediate_node() {
+    assert_wrapped_middle_visible(false);
+}
+
+#[test]
+fn error_scroll_shows_the_middle_of_a_wrapped_intermediate_message() {
+    assert_wrapped_middle_visible(true);
+}
+
+fn assert_wrapped_middle_visible(error: bool) {
+    let mut state = create_test_state();
+    state.modal.set_mode(InputMode::SqlModal);
+    state.sql_modal.set_active_tab(SqlModalTab::Plan);
+    let text = format!(
+        "first row\n{} MIDPOINT {}\nlast row",
+        "before ".repeat(180),
+        "afterx ".repeat(180)
+    );
+    if error {
+        state.explain.set_error(text);
+    } else {
+        state
+            .explain
+            .set_plan(text, DatabaseType::PostgreSQL, false, 0, "SELECT 1");
+    }
+    let mut terminal = create_test_terminal_sized(50, 24);
+    let top = render_modal_to_string(&mut terminal, &mut state);
+    assert!(top.contains("first row"), "{top}");
+    assert!(!top.contains("MIDPOINT"), "{top}");
+
+    let limit = state.explain.plan_max_scroll(24);
+    scroll_down(&mut state, limit / 2);
+    let middle = render_modal_to_string(&mut terminal, &mut state);
+    assert!(middle.contains("MIDPOINT"), "{middle}");
+
+    scroll_down(&mut state, limit - limit / 2);
+    let bottom = render_modal_to_string(&mut terminal, &mut state);
+    assert!(bottom.contains("last row"), "{bottom}");
+}
+
+#[test]
+fn plan_scroll_reaches_logical_lines_beyond_u16_offsets() {
+    let mut state = create_test_state();
+    state.modal.set_mode(InputMode::SqlModal);
+    state.sql_modal.set_active_tab(SqlModalTab::Plan);
+    state
+        .explain
+        .set_error(format!("{}last message", "context\n".repeat(65_560)));
+    let mut terminal = create_test_terminal_sized(50, 24);
+    render_modal_to_string(&mut terminal, &mut state);
+
+    let limit = state.explain.plan_max_scroll(24);
+    assert!(u16::try_from(limit).is_err());
+    scroll_down(&mut state, limit);
+    let bottom = render_modal_to_string(&mut terminal, &mut state);
+    assert!(bottom.contains("last message"), "{bottom}");
+}
