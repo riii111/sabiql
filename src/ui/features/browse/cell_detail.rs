@@ -1,14 +1,12 @@
 use std::sync::Arc;
 
 use ratatui::Frame;
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget, Wrap};
 use unicode_casefold::UnicodeCaseFold;
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::detail_view::{DetailContentState, DetailDisplayMode};
@@ -189,34 +187,52 @@ impl CellDetail {
 fn page_height(content: &str, area: Rect, scroll: usize) -> u16 {
     let height = area.height.saturating_mul(3);
     let visible_end = scroll + usize::from(area.height);
-    let page_end = scroll + usize::from(height);
+    let page_end =
+        scroll.saturating_sub(usize::from((height - area.height) / 2)) + usize::from(height);
     let width = usize::from(area.width);
     let page_cells = usize::from(height) * width;
-    let mut latest_start = 0usize;
-    for (index, line) in content.split('\n').take(page_end).enumerate() {
-        if line.len() > page_cells {
+    let mut row = 0;
+    let lines = content.split('\n').take(page_end);
+    let Some((last_long, _)) = lines
+        .clone()
+        .enumerate()
+        .filter(|(_, line)| line.len() > page_cells)
+        .last()
+    else {
+        return height;
+    };
+    for (index, line) in lines.enumerate() {
+        if line.len() > page_cells && row >= visible_end {
             // WordWrapper consumes a whole logical line even if only one more screen row is needed.
-            if latest_start >= visible_end {
-                return area.height;
-            }
-            // If this visible line fills the remaining page, later lines cannot delay its redraw.
-            let needed = (page_end - index) * width;
+            return area.height;
+        }
+        if index == last_long {
+            break;
+        }
+        if line.len() <= width {
+            row += 1;
+        } else {
+            let needed = (page_end - row) * width;
             if line.len() >= needed && fills_wrapped_cells(line, width, needed) {
                 break;
             }
+            row += Paragraph::new(line)
+                .wrap(Wrap { trim: false })
+                .line_count(area.width);
         }
-        latest_start =
-            latest_start.saturating_add(if line.len() <= width { 1 } else { line.len() });
+        if row >= page_end {
+            break;
+        }
     }
     height
 }
 
 fn fills_wrapped_cells(line: &str, width: usize, needed: usize) -> bool {
     let mut cells = 0;
-    for grapheme in line.graphemes(true) {
-        let size = UnicodeWidthStr::width(grapheme);
+    for grapheme in Span::raw(line).styled_graphemes(Style::default()) {
+        let size = usize::from(grapheme.symbol.cell_width());
         // Word wrapping can discard whitespace and symbols wider than an entire row.
-        if size <= width && !grapheme.chars().all(char::is_whitespace) {
+        if size <= width && !grapheme.is_whitespace() {
             cells += size;
             if cells >= needed {
                 return true;
@@ -414,6 +430,8 @@ mod tests {
         assert_eq!(page_height(&content, area, 7), 72);
         let consecutive = format!("{}\n{}", "x".repeat(10_000), "y".repeat(10_000));
         assert_eq!(page_height(&consecutive, area, 1), 72);
+        let control = format!("{}\n{}", "\x1b[31mX\x1b[0m".repeat(650), "y".repeat(10_000));
+        assert_eq!(page_height(&control, area, 0), 24);
     }
 
     #[test]
