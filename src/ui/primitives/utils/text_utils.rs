@@ -6,7 +6,12 @@ pub(crate) fn calculate_header_min_widths<S: AsRef<str>>(headers: &[S]) -> Vec<u
 
     headers
         .iter()
-        .map(|h| (UnicodeWidthStr::width(h.as_ref()) as u16 + PADDING).max(MIN_COL_WIDTH))
+        .map(|h| {
+            u16::try_from(UnicodeWidthStr::width(h.as_ref()))
+                .unwrap_or(u16::MAX)
+                .saturating_add(PADDING)
+                .max(MIN_COL_WIDTH)
+        })
         .collect()
 }
 
@@ -114,6 +119,16 @@ mod tests {
         let widths = calculate_header_min_widths(&headers);
         // 2 chars × 2 cells + padding
         assert_eq!(widths, vec![6]);
+    }
+
+    #[test]
+    fn header_width_saturates_when_a_long_alias_or_its_padding_exceeds_u16() {
+        for width in [usize::from(u16::MAX) - 1, usize::from(u16::MAX) + 1] {
+            assert_eq!(
+                calculate_header_min_widths(&["x".repeat(width)]),
+                [u16::MAX]
+            );
+        }
     }
 
     mod truncate_to_width_tests {

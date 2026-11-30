@@ -24,7 +24,7 @@ fn cap_wide_columns<'a>(
     let (num, den) = MAX_WIDE_COLUMN_PANE_SHARE;
     let cap = (u32::from(available_width) * num / den) as u16;
 
-    if total_width_with_separators(ideal_widths) <= available_width
+    if total_width_with_separators(ideal_widths) <= u64::from(available_width)
         || !ideal_widths.iter().any(|&w| w > cap)
     {
         return Cow::Borrowed(ideal_widths);
@@ -58,23 +58,22 @@ pub struct SelectionContext {
     pub max_offset: usize,
 }
 
-fn total_width_with_separators(widths: &[u16]) -> u16 {
-    let sum: u16 = widths.iter().sum();
-    let separators = if widths.len() > 1 {
-        (widths.len() - 1) as u16
-    } else {
-        0
-    };
-    sum + separators
+fn total_width_with_separators(widths: &[u16]) -> u64 {
+    let cells: u64 = widths.iter().map(|&width| u64::from(width)).sum();
+    cells + widths.len().saturating_sub(1) as u64
+}
+
+fn remaining_width(widths: &[u16], available_width: u16) -> u16 {
+    u64::from(available_width).saturating_sub(total_width_with_separators(widths)) as u16
 }
 
 fn shrink_columns(
     widths: &mut [u16],
     min_widths: &[u16],
     indices: &[usize],
-    mut excess: u16,
+    mut excess: u64,
     from_left: bool,
-) -> u16 {
+) -> u64 {
     let len = widths.len();
     if len == 0 {
         return excess;
@@ -88,9 +87,9 @@ fn shrink_columns(
             let col_idx = indices[viewport_idx];
             let min_w = min_widths.get(col_idx).copied().unwrap_or(MIN_COL_WIDTH);
             let shrinkable = widths[viewport_idx].saturating_sub(min_w);
-            let shrink = shrinkable.min(excess);
+            let shrink = u64::from(shrinkable).min(excess) as u16;
             widths[viewport_idx] -= shrink;
-            excess -= shrink;
+            excess -= u64::from(shrink);
         }
     } else {
         for viewport_idx in (0..len).rev() {
@@ -100,9 +99,9 @@ fn shrink_columns(
             let col_idx = indices[viewport_idx];
             let min_w = min_widths.get(col_idx).copied().unwrap_or(MIN_COL_WIDTH);
             let shrinkable = widths[viewport_idx].saturating_sub(min_w);
-            let shrink = shrinkable.min(excess);
+            let shrink = u64::from(shrinkable).min(excess) as u16;
             widths[viewport_idx] -= shrink;
-            excess -= shrink;
+            excess -= u64::from(shrink);
         }
     }
 
@@ -110,16 +109,7 @@ fn shrink_columns(
 }
 
 fn apply_slack_to_rightmost(widths: &mut [u16], available_width: u16) {
-    if widths.is_empty() {
-        return;
-    }
-
-    let current_total = total_width_with_separators(widths);
-    if current_total >= available_width {
-        return;
-    }
-
-    let slack = available_width - current_total;
+    let slack = remaining_width(widths, available_width);
     if let Some(rightmost) = widths.last_mut() {
         *rightmost += slack;
     }
@@ -140,13 +130,12 @@ fn try_add_bonus_column(
         return false;
     }
 
-    let current_total = total_width_with_separators(widths);
-    let slack = available_width.saturating_sub(current_total);
+    let slack = remaining_width(widths, available_width);
 
     let next_ideal_width = config.ideal_widths[next_idx];
-    let needed = next_ideal_width + 1; // +1 for separator
 
-    if slack >= needed {
+    // Leave one cell for the separator.
+    if next_ideal_width < slack {
         indices.push(next_idx);
         widths.push(next_ideal_width);
         return true;
@@ -172,8 +161,7 @@ fn try_add_partial_column(
         return;
     }
 
-    let current_total = total_width_with_separators(widths);
-    let remaining = available_width.saturating_sub(current_total + 1); // +1 for separator
+    let remaining = remaining_width(widths, available_width).saturating_sub(1); // separator
     let min_w = config
         .min_widths
         .get(next_idx)
@@ -203,8 +191,7 @@ fn try_prepend_partial_column(
     }
     let prev_idx = leftmost_idx - 1;
 
-    let current_total = total_width_with_separators(widths);
-    let remaining = available_width.saturating_sub(current_total + 1); // +1 for separator
+    let remaining = remaining_width(widths, available_width).saturating_sub(1); // separator
     let min_w = config
         .min_widths
         .get(prev_idx)
@@ -259,8 +246,8 @@ fn select_fixed_columns(
 
     let total_needed = total_width_with_separators(&widths);
 
-    if total_needed > ctx.available_width {
-        let excess = total_needed - ctx.available_width;
+    if total_needed > u64::from(ctx.available_width) {
+        let excess = total_needed - u64::from(ctx.available_width);
         let at_right_edge = ctx.horizontal_offset >= ctx.max_offset && ctx.max_offset > 0;
 
         let mut remaining = shrink_columns(
@@ -283,7 +270,7 @@ fn select_fixed_columns(
                 }
 
                 let new_total = total_width_with_separators(&widths);
-                remaining = new_total.saturating_sub(ctx.available_width);
+                remaining = new_total.saturating_sub(u64::from(ctx.available_width));
                 if remaining > 0 {
                     remaining =
                         shrink_columns(&mut widths, config.min_widths, &indices, remaining, true);
@@ -311,21 +298,24 @@ fn select_fixed_columns(
 // A single column always counts as fitting (it renders truncated); squeezing
 // every column to its header width instead would disable scrolling entirely.
 pub fn calculate_viewport_column_count(ideal_widths: &[u16], available_width: u16) -> usize {
-    if ideal_widths.is_empty() {
-        return 0;
-    }
-
-    for n in (2..=ideal_widths.len()).rev() {
-        let all_windows_fit = (0..=ideal_widths.len() - n).all(|start| {
-            let window = &ideal_widths[start..start + n];
-            total_width_with_separators(window) <= available_width
-        });
-        if all_windows_fit {
-            return n;
+    // Count a trailing separator for every column and allow one extra cell.
+    let budget = u32::from(available_width) + 1;
+    let mut cells = 0;
+    let mut first = 0;
+    let mut count = ideal_widths.len();
+    for (last, &width) in ideal_widths.iter().enumerate() {
+        cells += u32::from(width) + 1;
+        while cells > budget {
+            // This window is too wide, so at most one fewer column fits everywhere.
+            count = count.min(last - first);
+            if count <= 1 {
+                return 1;
+            }
+            cells -= u32::from(ideal_widths[first]) + 1;
+            first += 1;
         }
     }
-
-    1
+    count
 }
 
 // Order-sensitive: max_offset depends on suffix widths, so reordered columns
@@ -391,9 +381,15 @@ pub fn calculate_max_offset(
     available_width: u16,
 ) -> usize {
     let count_based = ideal_widths.len().saturating_sub(viewport_column_count);
-    (0..=count_based)
-        .find(|&offset| total_width_with_separators(&ideal_widths[offset..]) <= available_width)
-        .unwrap_or(count_based)
+    let budget = u32::from(available_width) + 1;
+    let mut cells = 0;
+    for (index, &width) in ideal_widths.iter().enumerate().rev() {
+        cells += u32::from(width) + 1;
+        if cells > budget {
+            return (index + 1).min(count_based);
+        }
+    }
+    0
 }
 
 pub fn calculate_next_column_offset(current_offset: usize, max_offset: usize) -> usize {
@@ -462,6 +458,22 @@ mod tests {
         fn multiple_columns_includes_separators() {
             // 10 + 20 + 30 + 2 separators = 62
             assert_eq!(total_width_with_separators(&[10, 20, 30]), 62);
+        }
+
+        #[test]
+        fn maximum_width_pane_fits_exactly_one_maximum_width_column() {
+            let widths = [u16::MAX, u16::MAX];
+            let plan = ViewportPlan::calculate(&widths, &widths, u16::MAX);
+            assert_eq!(plan.column_count, 1);
+            assert_eq!(plan.max_offset, 1);
+            for offset in 0..=1 {
+                let (indices, visible) = select_viewport_columns(
+                    &config(&widths, &widths),
+                    &ctx(offset, u16::MAX, plan.column_count, plan.max_offset),
+                );
+                assert_eq!(indices, [offset]);
+                assert_eq!(visible, [u16::MAX]);
+            }
         }
     }
 
