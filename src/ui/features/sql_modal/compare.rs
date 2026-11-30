@@ -738,13 +738,9 @@ mod tests {
             (165, None, None),
             (165, None, Some(postgres_right.clone())),
             (165, Some(postgres_left.clone()), None),
-            (
-                165,
-                Some(postgres_left.clone()),
-                Some(postgres_right.clone()),
-            ),
+            (165, Some(postgres_left), Some(postgres_right)),
             (50, None, Some(mysql_right.clone())),
-            (50, Some(mysql_left.clone()), Some(mysql_right.clone())),
+            (50, Some(mysql_left), Some(mysql_right)),
         ];
 
         for (width, left, right) in cases {
