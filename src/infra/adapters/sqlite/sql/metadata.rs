@@ -89,19 +89,24 @@ pub(in crate::adapters::sqlite) fn table_metadata_query(
     )
 }
 
-pub(in crate::adapters::sqlite) fn table_signatures_query() -> String {
-    let payload = table_metadata_json("t.name", "NULL", true);
+pub(in crate::adapters::sqlite) fn table_signatures_query_for_tables(
+    table_names: &[&str],
+) -> String {
+    let table_names = table_names
+        .iter()
+        .map(|name| Sqlite.quote_text(name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let payload = table_metadata_json("tl.name", "NULL", true);
     format!(
         r"
-        SELECT t.name, {payload} AS payload
-        FROM (
-            SELECT tl.name
-            FROM pragma_table_list() AS tl
-            WHERE tl.schema = 'main'
-              AND tl.type IN ('table', 'virtual')
-              AND tl.name NOT LIKE 'sqlite_%'
-            ORDER BY tl.name
-        ) AS t
+        SELECT tl.name, {payload} AS payload
+        FROM pragma_table_list() AS tl
+        WHERE tl.schema = 'main'
+          AND tl.type IN ('table', 'virtual')
+          AND tl.name NOT LIKE 'sqlite_%'
+          AND tl.name COLLATE BINARY IN ({table_names})
+        ORDER BY tl.name
         "
     )
 }
@@ -289,13 +294,14 @@ mod tests {
         }
 
         #[test]
-        fn signatures_query_batches_all_tables() {
-            let query = table_signatures_query();
+        fn signatures_query_for_tables_escapes_and_orders_requested_names() {
+            let query = table_signatures_query_for_tables(&["MixedCase", "user's table"]);
 
-            assert!(query.contains("SELECT t.name"));
-            assert!(query.contains("pragma_table_xinfo(t.name)"));
-            assert!(query.contains("pragma_index_list(t.name)"));
-            assert!(query.contains("pragma_foreign_key_list(t.name)"));
+            assert!(query.contains("tl.name COLLATE BINARY IN ('MixedCase', 'user''s table')"));
+            assert!(query.contains("ORDER BY tl.name"));
+            assert!(query.contains("pragma_table_xinfo(tl.name)"));
+            assert!(query.contains("pragma_index_list(tl.name)"));
+            assert!(query.contains("pragma_foreign_key_list(tl.name)"));
         }
 
         #[test]

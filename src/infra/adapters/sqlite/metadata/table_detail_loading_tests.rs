@@ -78,6 +78,75 @@ async fn completion_metadata_uses_one_sqlite_process() {
 }
 
 #[tokio::test]
+async fn completion_batch_loads_only_exact_main_tables_in_name_order() {
+    let (_dir, dsn) = test_support::make_sqlite_db(
+        r"
+            CREATE TABLE a_orgs(id INTEGER PRIMARY KEY);
+            CREATE TABLE z_users(
+                id INTEGER PRIMARY KEY,
+                org_id INTEGER REFERENCES a_orgs(id)
+            );
+            CREATE UNIQUE INDEX idx_z_users_org_id ON z_users(org_id);
+            CREATE TRIGGER z_users_audit AFTER INSERT ON z_users BEGIN SELECT 1; END;
+            CREATE TABLE MixedCase(id INTEGER PRIMARY KEY);
+            ",
+    );
+    let adapter = SqliteAdapter::new();
+
+    let details = adapter
+        .fetch_table_columns_and_fks_batch(
+            &dsn,
+            &[
+                ("main".to_string(), "z_users".to_string()),
+                ("main".to_string(), "a_orgs".to_string()),
+                ("main".to_string(), "mixedcase".to_string()),
+                ("main".to_string(), "missing".to_string()),
+                ("other".to_string(), "a_orgs".to_string()),
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        details
+            .iter()
+            .map(|table| table.name.as_str())
+            .collect::<Vec<_>>(),
+        ["a_orgs", "z_users"]
+    );
+    let users = &details[1];
+    assert!(users.row_count_estimate.is_none());
+    assert_eq!(users.foreign_keys.len(), 1);
+    assert!(
+        users
+            .indexes
+            .iter()
+            .any(|index| index.name == "idx_z_users_org_id")
+    );
+    assert_eq!(users.triggers.len(), 1);
+    assert!(users.source_ddl().is_some());
+}
+
+#[tokio::test]
+async fn completion_batch_skips_empty_and_non_main_requests() {
+    let (_dir, dsn) = test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
+    let (adapter, process_counter) = SqliteAdapter::with_process_counter(&dsn);
+
+    let empty = adapter
+        .fetch_table_columns_and_fks_batch(&dsn, &[])
+        .await
+        .unwrap();
+    let non_main = adapter
+        .fetch_table_columns_and_fks_batch(&dsn, &[("other".to_string(), "users".to_string())])
+        .await
+        .unwrap();
+
+    assert!(empty.is_empty());
+    assert!(non_main.is_empty());
+    assert_eq!(process_counter.count(), 0);
+}
+
+#[tokio::test]
 async fn non_main_schema_returns_object_missing() {
     let (_dir, dsn) = test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
     let adapter = SqliteAdapter::new();

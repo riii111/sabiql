@@ -53,10 +53,19 @@ impl SqliteAdapter {
         config: &SqliteConnectionConfig,
         tables: &[(String, String)],
     ) -> Result<Vec<Table>, DbOperationError> {
-        let requested: std::collections::HashSet<_> = tables.iter().collect();
-        let rows = self.fetch_table_signature_rows(config.path()).await?;
+        let mut requested: Vec<_> = tables
+            .iter()
+            .filter_map(|(schema, table)| (schema == MAIN_SCHEMA).then_some(table.as_str()))
+            .collect();
+        requested.sort_unstable();
+        requested.dedup();
+        if requested.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = self
+            .fetch_table_signature_rows_for_tables(config.path(), &requested)
+            .await?;
         rows.into_iter()
-            .filter(|row| requested.contains(&(MAIN_SCHEMA.to_string(), row.name.clone())))
             .map(|RawNamedTableMetadata { name, metadata }| {
                 table_from_metadata(&name, TableDetailMode::Signature, metadata)
             })
