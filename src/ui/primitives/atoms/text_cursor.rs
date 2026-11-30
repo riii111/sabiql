@@ -108,12 +108,12 @@ pub(crate) fn text_cursor_spans_with_kind(
     }
 }
 
-pub(crate) fn insert_cursor_span_with_kind(
-    spans: Vec<Span<'static>>,
+pub(crate) fn insert_cursor_span_with_kind<'a>(
+    spans: Vec<Span<'a>>,
     cursor_col: usize,
     kind: CursorKind,
     theme: &ThemePalette,
-) -> Vec<Span<'static>> {
+) -> Vec<Span<'a>> {
     let cursor_style = cursor_style_for(kind, theme);
     let mut output = Vec::new();
     let mut remaining = cursor_col;
@@ -221,6 +221,7 @@ pub(crate) fn set_terminal_cursor(
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ModalTextSurface<'a> {
     pub(crate) content: &'a str,
+    pub(crate) content_line_count: usize,
     pub(crate) cursor_row: usize,
     pub(crate) cursor_col: usize,
     pub(crate) scroll_row: usize,
@@ -230,11 +231,11 @@ pub(crate) struct ModalTextSurface<'a> {
     pub(crate) current_line_style: Style,
 }
 
-pub(crate) fn build_modal_text_surface_lines(
+pub(crate) fn build_modal_text_surface_lines<'a>(
     surface: ModalTextSurface<'_>,
-    mut line_spans: Vec<Vec<Span<'static>>>,
+    line_spans: impl IntoIterator<Item = Vec<Span<'a>>>,
     theme: &ThemePalette,
-) -> Vec<Line<'static>> {
+) -> Vec<Line<'a>> {
     let placeholder_span = placeholder_span(surface.cursor_kind, theme);
 
     let mut lines = if surface.content.is_empty() {
@@ -249,17 +250,17 @@ pub(crate) fn build_modal_text_surface_lines(
             .style(surface.current_line_style),
         ]
     } else {
-        if let Some(line) = line_spans.get_mut(surface.cursor_row) {
-            let spans = std::mem::take(line);
-            *line =
-                insert_cursor_span_with_kind(spans, surface.cursor_col, surface.cursor_kind, theme);
-        }
-
         line_spans
             .into_iter()
             .enumerate()
             .map(|(row, spans)| {
                 if row == surface.cursor_row {
+                    let spans = insert_cursor_span_with_kind(
+                        spans,
+                        surface.cursor_col,
+                        surface.cursor_kind,
+                        theme,
+                    );
                     Line::from(spans).style(surface.current_line_style)
                 } else {
                     Line::from(spans)
@@ -268,7 +269,7 @@ pub(crate) fn build_modal_text_surface_lines(
             .collect()
     };
 
-    if surface.content.ends_with('\n') && surface.cursor_row == surface.content.lines().count() {
+    if surface.content.ends_with('\n') && surface.cursor_row == surface.content_line_count {
         lines.push(Line::from(vec![placeholder_span]).style(surface.current_line_style));
     }
 
@@ -279,7 +280,7 @@ pub(crate) fn render_modal_text_surface(
     frame: &mut Frame,
     area: Rect,
     surface: ModalTextSurface<'_>,
-    lines: Vec<Line<'static>>,
+    lines: Vec<Line<'_>>,
 ) {
     frame.render_widget(
         Paragraph::new(lines)
