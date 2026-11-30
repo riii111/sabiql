@@ -461,4 +461,45 @@ mod tests {
 
         assert_eq!(state.cell_detail.search().matches(), &[2, 8]);
     }
+
+    #[test]
+    fn next_search_match_scrolls_cell_detail_to_match() {
+        let mut state = state_with_cell("text", "a\nneedle\nz\nneedle");
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.cell_detail.set_viewport_metrics(1, 4);
+        route(
+            &mut state,
+            Action::DetailSearch {
+                target: DetailTarget::CellDetail,
+                step: SearchStep::Enter,
+            },
+            Instant::now(),
+        );
+
+        for ch in "needle".chars() {
+            edit_text(
+                &mut state,
+                &Action::TextInput {
+                    target: InputTarget::CellDetailSearch,
+                    ch,
+                },
+                Instant::now(),
+            );
+        }
+
+        assert_eq!(state.cell_detail.search().matches(), &[2, 11]);
+        for step in [SearchStep::Submit, SearchStep::Next] {
+            route(
+                &mut state,
+                Action::DetailSearch {
+                    target: DetailTarget::CellDetail,
+                    step,
+                },
+                Instant::now(),
+            );
+        }
+
+        assert_eq!(state.cell_detail.search().current_match(), 1);
+        assert_eq!(state.cell_detail.scroll_offset(), 4);
+    }
 }

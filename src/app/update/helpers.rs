@@ -361,13 +361,12 @@ fn folded_byte_offset_after_original_match(
     let folded_match_end = folded_match_start + folded_match_len;
     let last_matched_original =
         original_char_offset_for_folded_byte(offset_map, folded_match_end.saturating_sub(1));
+    // Folded expansions repeat original offsets, so skip the whole matched source span at once.
+    let next_original = offset_map
+        .partition_point(|(_, original_offset)| *original_offset <= last_matched_original);
     offset_map
-        .iter()
-        .find_map(|(byte_offset, original_offset)| {
-            (*byte_offset >= folded_match_end && *original_offset > last_matched_original)
-                .then_some(*byte_offset)
-        })
-        .unwrap_or(folded_match_end)
+        .get(next_original)
+        .map_or(folded_match_end, |(byte_offset, _)| *byte_offset)
 }
 
 fn text_input_content(state: &ConnectionSetupState, field: ConnectionField) -> &str {
@@ -1189,6 +1188,13 @@ mod tests {
             let matches = find_text_matches("theme theme", "theme");
 
             assert_eq!(matches, vec![0, 6]);
+        }
+
+        #[test]
+        fn text_matches_keep_adjacent_matches_without_overlapping() {
+            let matches = find_text_matches("aaaa", "aa");
+
+            assert_eq!(matches, vec![0, 2]);
         }
     }
 }
