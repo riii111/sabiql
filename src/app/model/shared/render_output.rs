@@ -1,5 +1,7 @@
+use super::settings::SettingsSection;
 use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::viewport::{ColumnWidthsCache, ViewportPlan};
+use crate::model::sql_editor::modal::SqlModalTab;
 
 #[derive(Clone, Copy)]
 pub struct CellDetailViewport {
@@ -128,8 +130,15 @@ pub struct RowDetailLayout {
     pub visible_columns: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModalTab {
+    Settings(SettingsSection),
+    Sql(SqlModalTab),
+}
+
 #[derive(Default)]
 pub struct OverlayLayout {
+    pub tab_areas: Vec<(ModalTab, PaneArea)>,
     pub confirm_preview: ConfirmPreviewLayout,
     pub explain_compare_viewport_height: Option<u16>,
     pub sqlite_diagnostics_content_line_count: Option<usize>,

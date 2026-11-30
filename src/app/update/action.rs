@@ -10,6 +10,7 @@ use crate::model::shared::flash_timer::FlashId;
 use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::input_mode::InputMode;
 use crate::model::shared::key_sequence::Prefix;
+use crate::model::shared::render_output::ModalTab;
 use crate::policy::FeatureRequirement;
 use crate::ports::outbound::clipboard::ClipboardError;
 use crate::ports::outbound::{AppSettings, DbOperationError};
@@ -444,6 +445,7 @@ pub enum Action {
     // Settings
     SettingsSelectNext,
     SettingsSelectPrevious,
+    SelectModalTab(ModalTab),
     SettingsNextSection,
     SettingsPreviousSection,
     SettingsApply,
