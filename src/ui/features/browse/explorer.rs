@@ -1,7 +1,7 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::widgets::{List, ListItem, ListState};
+use ratatui::widgets::{List, ListItem};
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::focused_pane::FocusedPane;
@@ -12,6 +12,7 @@ use crate::app::policy::table_kind::{explorer_table_label, max_explorer_table_la
 use crate::app::update::input::keymap::{BrowseShortcut, KeyContext, browse_shortcut};
 use crate::domain::MetadataState;
 use crate::primitives::atoms::Icon;
+use crate::primitives::utils::list_window::visible_table_rows;
 use crate::primitives::utils::text_utils::truncate_with_offset;
 use crate::theme::ThemePalette;
 
@@ -61,9 +62,14 @@ impl Explorer {
         let max_offset = scroll_max_offset(max_name_width, content_width);
         let h_offset = state.ui.explorer_horizontal_offset.min(max_offset);
 
+        let (visible, mut list_state) = visible_table_rows(
+            if has_cached_data { state.tables() } else { &[] },
+            area.height,
+            state.ui.explorer_selected(),
+            state.ui.explorer_scroll_offset,
+        );
         let items: Vec<ListItem> = if has_cached_data {
-            state
-                .tables()
+            visible
                 .iter()
                 .map(|summary| {
                     let name = explorer_table_label(
@@ -131,14 +137,6 @@ impl Explorer {
             .highlight_style(theme.picker_selected_style())
             .highlight_symbol("▸ ");
 
-        let selected = if has_cached_data {
-            Some(state.ui.explorer_selected())
-        } else {
-            None
-        };
-        let mut list_state = ListState::default()
-            .with_selected(selected)
-            .with_offset(state.ui.explorer_scroll_offset);
         frame.render_stateful_widget(list, area, &mut list_state);
 
         // Render scrollbars

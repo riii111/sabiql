@@ -2,7 +2,7 @@ use super::{PickerModal, render_picker, render_picker_list};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::Style;
-use ratatui::widgets::ListItem;
+use ratatui::widgets::{ListItem, ListState};
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::render_output::PickerLayout;
@@ -42,8 +42,9 @@ impl CommandPalette {
             frame,
             list_area,
             items,
-            Some(picker.selected()),
-            picker.scroll_offset(),
+            ListState::default()
+                .with_selected(Some(picker.selected()))
+                .with_offset(picker.scroll_offset()),
             theme,
         );
 
