@@ -61,8 +61,8 @@ pub(crate) fn text_cursor_spans_with_kind(
         return vec![];
     }
 
-    let total = content.chars().count();
-    let text_width = if matches!(kind, CursorKind::Block) && cursor >= total {
+    let block_at_end = matches!(kind, CursorKind::Block) && content.chars().nth(cursor).is_none();
+    let text_width = if block_at_end {
         visible_width.saturating_sub(1)
     } else {
         visible_width
@@ -73,7 +73,7 @@ pub(crate) fn text_cursor_spans_with_kind(
     for grapheme in content.graphemes(true) {
         let start = char_index;
         char_index += grapheme.chars().count();
-        if char_index <= viewport_offset.min(total) {
+        if char_index <= viewport_offset {
             continue;
         }
         let next = used.saturating_add(UnicodeWidthStr::width(grapheme));
@@ -86,7 +86,7 @@ pub(crate) fn text_cursor_spans_with_kind(
     let cursor_style = cursor_style_for(kind, theme);
     let text = |slice: &[(usize, usize, &str)]| slice.iter().map(|g| g.2).collect::<String>();
     match kind {
-        CursorKind::Block if cursor >= total => vec![
+        CursorKind::Block if block_at_end => vec![
             Span::raw(text(&visible)),
             Span::styled(kind.glyph(), cursor_style),
         ],

@@ -1,4 +1,4 @@
-use crate::app::model::shared::text_input::input_viewport_offset;
+use crate::app::model::shared::text_input::input_viewport;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -608,8 +608,14 @@ fn cell_edit_line_with_cursor(
     max_width: usize,
     theme: &ThemePalette,
 ) -> Line<'static> {
-    let start = input_viewport_offset(text, cursor, 0, max_width, true);
-    Line::from(text_cursor_spans(text, cursor, start, max_width, theme))
+    let (start, visible) = input_viewport(text, cursor, 0, max_width, true);
+    Line::from(text_cursor_spans(
+        visible,
+        cursor - start,
+        0,
+        max_width,
+        theme,
+    ))
 }
 
 fn truncate_cell(s: &str, max_width: usize) -> String {
