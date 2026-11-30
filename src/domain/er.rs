@@ -1,5 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 
 use crate::Table;
@@ -23,25 +23,49 @@ pub fn er_output_filename(selected: &[String], total: usize) -> String {
     if selected.is_empty() || selected.len() == total {
         "er_full.dot".to_string()
     } else if selected.len() == 1 {
-        let safe: String = selected[0]
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        format!("er_partial_{safe}.dot")
+        partial_er_output_filename(&selected[0])
     } else {
         let mut sorted: Vec<&String> = selected.iter().collect();
         sorted.sort();
-        let mut hasher = DefaultHasher::new();
-        sorted.hash(&mut hasher);
-        let hash = format!("{:016x}", hasher.finish());
-        format!("er_partial_multi_{}_{}.dot", selected.len(), &hash[..8])
+        multi_er_output_filename(sorted.len(), sorted)
     }
+}
+
+pub fn er_output_filename_from_ordered_set(selected: &BTreeSet<String>, total: usize) -> String {
+    if selected.is_empty() || selected.len() == total {
+        "er_full.dot".to_string()
+    } else if selected.len() == 1 {
+        partial_er_output_filename(selected.first().unwrap())
+    } else {
+        multi_er_output_filename(selected.len(), selected.iter())
+    }
+}
+
+fn partial_er_output_filename(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("er_partial_{safe}.dot")
+}
+
+fn multi_er_output_filename<'a>(
+    selected_count: usize,
+    selected: impl IntoIterator<Item = &'a String>,
+) -> String {
+    let mut hasher = DefaultHasher::new();
+    selected_count.hash(&mut hasher);
+    for name in selected {
+        name.hash(&mut hasher);
+    }
+    let hash = format!("{:016x}", hasher.finish());
+    format!("er_partial_multi_{selected_count}_{}.dot", &hash[..8])
 }
 
 pub fn fk_neighbors_of_seeds(
@@ -172,6 +196,30 @@ mod tests {
                     to_qualified: to.to_string(),
                 })
                 .collect(),
+        }
+    }
+
+    mod output_filename {
+        use super::*;
+
+        #[test]
+        fn ordered_set_matches_slice_filename() {
+            for selected in [
+                vec![],
+                vec!["public.users".to_string()],
+                vec![
+                    "public.z_events".to_string(),
+                    "public.a_accounts".to_string(),
+                ],
+            ] {
+                let selected_set: BTreeSet<String> = selected.iter().cloned().collect();
+                for total in [selected.len(), selected.len().saturating_add(1)] {
+                    assert_eq!(
+                        er_output_filename_from_ordered_set(&selected_set, total),
+                        er_output_filename(&selected, total)
+                    );
+                }
+            }
         }
     }
 

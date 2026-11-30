@@ -41,7 +41,14 @@ pub(in crate::update) fn list_select_table_picker(
 ) -> Vec<Effect> {
     match motion {
         ListMotion::Next => {
-            let max = state.filtered_tables().len().saturating_sub(1);
+            let count = if let Some(count) = state.ui.table_picker().filtered_item_count() {
+                count
+            } else {
+                let count = state.filtered_table_count();
+                state.ui.table_picker_mut().set_filtered_item_count(count);
+                count
+            };
+            let max = count.saturating_sub(1);
             let selected = state.ui.table_picker().selected();
             if selected < max {
                 state.ui.table_picker_mut().set_selection(selected + 1);
@@ -58,7 +65,14 @@ pub(in crate::update) fn list_select_er_table_picker(
 ) -> Vec<Effect> {
     match motion {
         ListMotion::Next => {
-            let max = state.er_filtered_tables().len().saturating_sub(1);
+            let count = if let Some(count) = state.ui.er_picker().filtered_item_count() {
+                count
+            } else {
+                let count = state.er_filtered_table_count();
+                state.ui.er_picker_mut().set_filtered_item_count(count);
+                count
+            };
+            let max = count.saturating_sub(1);
             let selected = state.ui.er_picker().selected();
             if selected < max {
                 state.ui.er_picker_mut().set_selection(selected + 1);

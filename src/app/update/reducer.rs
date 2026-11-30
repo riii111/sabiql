@@ -504,9 +504,7 @@ fn resize(state: &mut AppState, width: u16, height: u16) -> Vec<Effect> {
 fn confirm_selection(state: &mut AppState, now: Instant) -> Vec<Effect> {
     if state.modal.active_mode() == InputMode::TablePicker {
         let table = state
-            .filtered_tables()
-            .get(state.ui.table_picker().selected())
-            .copied()
+            .filtered_table_at(state.ui.table_picker().selected())
             .cloned();
         if let Some(table) = table {
             return select_table(state, &table, now);

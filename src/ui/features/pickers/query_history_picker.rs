@@ -154,6 +154,7 @@ impl QueryHistoryPicker {
             return PickerLayout {
                 pane_height: list_area.height,
                 filter_visible_width: visible_width,
+                filtered_item_count: None,
             };
         }
 
@@ -188,6 +189,7 @@ impl QueryHistoryPicker {
         PickerLayout {
             pane_height: list_area.height,
             filter_visible_width: visible_width,
+            filtered_item_count: None,
         }
     }
 }

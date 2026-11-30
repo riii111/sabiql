@@ -3,7 +3,6 @@ use crate::model::app_state::AppState;
 use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::key_sequence::KeySequenceState;
 use crate::model::shared::ui_state::scroll_max_offset;
-use crate::policy::table_kind::max_explorer_table_label_width;
 use crate::update::action::{CursorPosition, ScrollAmount, ScrollDirection, SelectMotion};
 
 use super::explorer_item_count;
@@ -129,10 +128,9 @@ pub(in crate::update) fn scroll_explorer(
                 state.ui.explorer_horizontal_offset.saturating_sub(1);
         }
         (ScrollDirection::Right, ScrollAmount::Line) => {
-            let max_name_width = max_explorer_table_label_width(
-                state.tables(),
-                state.session.active_database_type_or_default(),
-            );
+            let max_name_width = state
+                .session
+                .max_explorer_label_width(state.session.active_database_type_or_default());
             let max_offset = scroll_max_offset(max_name_width, state.ui.explorer_content_width);
             if state.ui.explorer_horizontal_offset < max_offset {
                 state.ui.explorer_horizontal_offset += 1;

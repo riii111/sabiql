@@ -14,6 +14,7 @@ use crate::model::connection::state::ConnectionState;
 use crate::model::shared::async_run::AsyncRun;
 use crate::model::shared::engine_feature_profile::EngineFeatureProfile;
 use crate::model::shared::inspector_tab::InspectorTab;
+use crate::policy::table_kind::max_explorer_table_label_width as compute_max_explorer_table_label_width;
 
 #[derive(Debug, Default)]
 pub struct ConnectionSaveGuard {
@@ -115,6 +116,7 @@ pub struct BrowseSession {
 
     // -- lifecycle-gated --
     metadata: Option<Arc<DatabaseMetadata>>,
+    explorer_label_widths: [usize; 3],
     metadata_run: AsyncRun,
     metadata_detail_generation: Option<u64>,
     effective_user: Option<String>,
@@ -142,6 +144,7 @@ impl Default for BrowseSession {
             table_detail_state: TableDetailState::NotSelected,
             selection_generation: 0,
             metadata: None,
+            explorer_label_widths: [0; 3],
             metadata_run: AsyncRun::default(),
             metadata_detail_generation: None,
             effective_user: None,
@@ -441,7 +444,7 @@ impl BrowseSession {
     pub fn mark_connected(&mut self, metadata: Arc<DatabaseMetadata>) {
         self.connection_state = ConnectionState::Connected;
         self.metadata_state = MetadataState::Loaded;
-        self.metadata = Some(metadata);
+        self.set_metadata(Some(metadata));
         self.metadata_run.clear_active();
         self.metadata_detail_generation = None;
         self.effective_user = None;
@@ -553,7 +556,7 @@ impl BrowseSession {
     fn restore_from_cache(&mut self, cache: &ConnectionCache, query: &mut QueryExecution) {
         query.reset_for_context_change();
         query.restore_pagination(cache.pagination.clone());
-        self.metadata.clone_from(&cache.metadata);
+        self.set_metadata(cache.metadata.clone());
         self.effective_user.clone_from(&cache.effective_user);
         self.selected_table_key
             .clone_from(&cache.selected_table_key);
@@ -591,7 +594,7 @@ impl BrowseSession {
     // Caller must also call `result_interaction.reset_view()` and restore UI state.
     pub fn reset(&mut self, query: &mut QueryExecution) {
         query.reset_for_context_change();
-        self.metadata = None;
+        self.set_metadata(None);
         self.table_detail_state = TableDetailState::NotSelected;
         self.selected_table_key = None;
         self.selection_generation = 0;
@@ -621,6 +624,14 @@ impl BrowseSession {
 
     pub fn metadata(&self) -> Option<&DatabaseMetadata> {
         self.metadata.as_deref()
+    }
+
+    pub fn max_explorer_label_width(&self, database_type: DatabaseType) -> usize {
+        self.explorer_label_widths[match database_type {
+            DatabaseType::PostgreSQL => 0,
+            DatabaseType::MySQL => 1,
+            DatabaseType::SQLite => 2,
+        }]
     }
 
     pub fn database_name(&self) -> Option<&str> {
@@ -750,6 +761,20 @@ impl BrowseSession {
 
     pub(crate) fn set_metadata(&mut self, metadata: Option<Arc<DatabaseMetadata>>) {
         self.metadata = metadata;
+        self.refresh_explorer_label_widths();
+    }
+
+    fn refresh_explorer_label_widths(&mut self) {
+        self.explorer_label_widths = self.metadata.as_deref().map_or([0; 3], |metadata| {
+            [
+                DatabaseType::PostgreSQL,
+                DatabaseType::MySQL,
+                DatabaseType::SQLite,
+            ]
+            .map(|database_type| {
+                compute_max_explorer_table_label_width(&metadata.table_summaries, database_type)
+            })
+        });
     }
 
     pub(crate) fn set_table_detail_raw(&mut self, detail: Option<Table>) {
@@ -783,7 +808,7 @@ mod test_support {
         pub(crate) fn mark_probe_connected(&mut self) {
             self.connection_state = ConnectionState::Connected;
             self.metadata_state = MetadataState::NotLoaded;
-            self.metadata = None;
+            self.set_metadata(None);
             self.metadata_run.clear_active();
             self.metadata_detail_generation = None;
             self.effective_user = None;
@@ -1623,6 +1648,45 @@ mod tests {
 
     // ── database_name derived from metadata ──────────────────────────
 
+    mod explorer_label_width_tests {
+        use super::*;
+
+        #[test]
+        fn widths_follow_metadata_replacement_and_reset() {
+            let mut session = BrowseSession::default();
+            session.mark_connected(make_metadata("db"));
+            let expected = [
+                DatabaseType::PostgreSQL,
+                DatabaseType::MySQL,
+                DatabaseType::SQLite,
+            ]
+            .map(|database_type| {
+                compute_max_explorer_table_label_width(
+                    &session.metadata().unwrap().table_summaries,
+                    database_type,
+                )
+            });
+            assert_eq!(
+                [
+                    session.max_explorer_label_width(DatabaseType::PostgreSQL),
+                    session.max_explorer_label_width(DatabaseType::MySQL),
+                    session.max_explorer_label_width(DatabaseType::SQLite),
+                ],
+                expected
+            );
+
+            session.set_metadata(Some(Arc::new(DatabaseMetadata::new("empty".to_string()))));
+            assert_eq!(
+                session.max_explorer_label_width(DatabaseType::PostgreSQL),
+                0
+            );
+
+            let mut query = QueryExecution::default();
+            session.reset(&mut query);
+            assert_eq!(session.max_explorer_label_width(DatabaseType::SQLite), 0);
+        }
+    }
+
     mod database_name_tests {
         use super::*;
 
@@ -1653,6 +1717,13 @@ mod tests {
             new_session.restore_from_cache(&cache, &mut query);
 
             assert_eq!(new_session.database_name(), Some("cached_db"));
+            assert_eq!(
+                new_session.max_explorer_label_width(DatabaseType::PostgreSQL),
+                compute_max_explorer_table_label_width(
+                    &new_session.metadata().unwrap().table_summaries,
+                    DatabaseType::PostgreSQL,
+                )
+            );
         }
 
         #[test]

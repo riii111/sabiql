@@ -9,6 +9,7 @@ pub struct PickerState {
     scroll_offset: usize,
     pane_height: u16,
     filter_visible_width: usize,
+    filtered_item_count: Option<usize>,
     filter_input: TextInputState,
 }
 
@@ -23,6 +24,14 @@ impl PickerState {
 
     pub fn scroll_offset(&self) -> usize {
         self.scroll_offset
+    }
+
+    pub fn filtered_item_count(&self) -> Option<usize> {
+        self.filtered_item_count
+    }
+
+    pub fn set_filtered_item_count(&mut self, count: usize) {
+        self.filtered_item_count = Some(count);
     }
 
     pub fn set_pane_height(&mut self, height: u16) {
@@ -50,11 +59,13 @@ impl PickerState {
 
     pub fn clear_filter_and_reset(&mut self) {
         self.filter_input.clear();
+        self.invalidate_filtered_item_count();
         self.reset();
     }
 
     pub fn clear_filter(&mut self) {
         self.filter_input.clear();
+        self.invalidate_filtered_item_count();
     }
 
     pub fn insert_filter_str(&mut self, text: &str) {
@@ -63,6 +74,7 @@ impl PickerState {
 
     pub fn edit_filter<R>(&mut self, edit: impl FnOnce(&mut TextInputState) -> R) -> R {
         let result = self.update_filter(edit);
+        self.invalidate_filtered_item_count();
         self.reset();
         result
     }
@@ -75,9 +87,14 @@ impl PickerState {
     pub fn apply_filter_edit(&mut self, edit: TextEdit, yank_text: Option<&str>) -> String {
         let (result, reset) = self.update_filter(|input| apply_filter_edit(input, edit, yank_text));
         if reset {
+            self.invalidate_filtered_item_count();
             self.reset();
         }
         result
+    }
+
+    fn invalidate_filtered_item_count(&mut self) {
+        self.filtered_item_count = None;
     }
 }
 
@@ -130,6 +147,20 @@ mod tests {
         }
     }
 
+    mod filtered_item_count {
+        use super::*;
+
+        #[test]
+        fn filter_edit_invalidates_count() {
+            let mut state = PickerState::default();
+            state.set_filtered_item_count(4);
+
+            state.insert_filter_str("user");
+
+            assert_eq!(state.filtered_item_count(), None);
+        }
+    }
+
     mod reset {
         use super::*;
 
@@ -140,6 +171,7 @@ mod tests {
                 scroll_offset: 3,
                 pane_height: 10,
                 filter_visible_width: 40,
+                filtered_item_count: None,
                 filter_input: TextInputState::new("hello", 5),
             };
 
