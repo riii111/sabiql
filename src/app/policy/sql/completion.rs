@@ -801,38 +801,7 @@ impl<'cache> CompletionEngine<'cache> {
                 .collect();
         };
 
-        let prefix_lower = prefix.to_lowercase();
-        candidates.extend(
-            metadata
-                .table_summaries
-                .iter()
-                .filter(|t| {
-                    prefix.is_empty()
-                        || t.name.to_lowercase().starts_with(&prefix_lower)
-                        || t.qualified_name().to_lowercase().starts_with(&prefix_lower)
-                })
-                .map(|t| {
-                    let name_lower = t.name.to_lowercase();
-                    let is_name_prefix = name_lower.starts_with(&prefix_lower);
-                    let is_qualified_prefix =
-                        t.qualified_name().to_lowercase().starts_with(&prefix_lower);
-                    let score = if is_name_prefix {
-                        100
-                    } else if is_qualified_prefix {
-                        50
-                    } else {
-                        10
-                    };
-                    CompletionCandidate {
-                        text: match family {
-                            LexicalFamily::PostgreSql => t.qualified_name(),
-                            LexicalFamily::MySql => t.name.clone(),
-                        },
-                        kind: CompletionKind::Table,
-                        score,
-                    }
-                }),
-        );
+        append_table_summary_candidates(&mut candidates, metadata, prefix, family);
 
         sort_candidates(&mut candidates);
 
@@ -958,17 +927,18 @@ impl<'cache> CompletionEngine<'cache> {
         let mut candidates: Vec<_> = metadata
             .table_summaries
             .iter()
-            .filter(|t| {
-                t.schema.to_lowercase() == schema_lower
-                    && (prefix.is_empty() || t.name.to_lowercase().starts_with(&prefix_lower))
-            })
-            .map(|t| {
-                let is_prefix_match = t.name.to_lowercase().starts_with(&prefix_lower);
-                CompletionCandidate {
-                    text: t.name.clone(),
-                    kind: CompletionKind::Table,
-                    score: if is_prefix_match { 100 } else { 10 },
+            .filter_map(|table| {
+                if table.schema.to_lowercase() != schema_lower {
+                    return None;
                 }
+                if !prefix.is_empty() && !table.name.to_lowercase().starts_with(&prefix_lower) {
+                    return None;
+                }
+                Some(CompletionCandidate {
+                    text: table.name.clone(),
+                    kind: CompletionKind::Table,
+                    score: 100,
+                })
             })
             .collect();
 
@@ -1086,22 +1056,7 @@ impl<'cache> CompletionEngine<'cache> {
 
         // Add regular tables
         if let Some(metadata) = metadata {
-            for t in &metadata.table_summaries {
-                if prefix.is_empty()
-                    || t.name.to_lowercase().starts_with(&prefix_lower)
-                    || t.qualified_name().to_lowercase().starts_with(&prefix_lower)
-                {
-                    let is_name_prefix = t.name.to_lowercase().starts_with(&prefix_lower);
-                    candidates.push(CompletionCandidate {
-                        text: match family {
-                            LexicalFamily::PostgreSql => t.qualified_name(),
-                            LexicalFamily::MySql => t.name.clone(),
-                        },
-                        kind: CompletionKind::Table,
-                        score: if is_name_prefix { 100 } else { 50 },
-                    });
-                }
-            }
+            append_table_summary_candidates(&mut candidates, metadata, prefix, family);
         }
 
         sort_candidates(&mut candidates);
@@ -1208,6 +1163,49 @@ fn sort_candidates(candidates: &mut [CompletionCandidate]) {
         std::cmp::Ordering::Equal => a.text.cmp(&b.text),
         other => other,
     });
+}
+
+fn append_table_summary_candidates(
+    candidates: &mut Vec<CompletionCandidate>,
+    metadata: &DatabaseMetadata,
+    prefix: &str,
+    family: LexicalFamily,
+) {
+    if prefix.is_empty() {
+        candidates.extend(
+            metadata
+                .table_summaries
+                .iter()
+                .map(|table| CompletionCandidate {
+                    text: match family {
+                        LexicalFamily::PostgreSql => table.qualified_name(),
+                        LexicalFamily::MySql => table.name.clone(),
+                    },
+                    kind: CompletionKind::Table,
+                    score: 100,
+                }),
+        );
+        return;
+    }
+
+    let prefix_lower = prefix.to_lowercase();
+    candidates.extend(metadata.table_summaries.iter().filter_map(|table| {
+        let name_lower = table.name.to_lowercase();
+        let is_name_prefix = name_lower.starts_with(&prefix_lower);
+        let is_qualified_prefix = table.qualified_name_lower().starts_with(&prefix_lower);
+        if !is_name_prefix && !is_qualified_prefix {
+            return None;
+        }
+
+        Some(CompletionCandidate {
+            text: match family {
+                LexicalFamily::PostgreSql => table.qualified_name(),
+                LexicalFamily::MySql => table.name.clone(),
+            },
+            kind: CompletionKind::Table,
+            score: if is_name_prefix { 100 } else { 50 },
+        })
+    }));
 }
 
 #[cfg(test)]
