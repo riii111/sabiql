@@ -431,8 +431,8 @@ fn format_row_count(row_count: usize) -> String {
     }
 }
 
-const NULL_LABEL: &str = "SQL NULL";
-const EMPTY_LABEL: &str = "empty string";
+const NULL_LABEL: &str = "(null)";
+const EMPTY_LABEL: &str = "(empty)";
 
 fn result_cell(
     result: &QueryResult,
@@ -460,11 +460,11 @@ fn query_value_cell(value: &QueryValue, max_width: usize, theme: &ThemePalette) 
         } else {
             compact
         };
-        Cell::from(text).fg(theme.semantic.text.secondary)
+        Cell::from(text).fg(theme.semantic.text.secondary).italic()
     };
     match value {
         QueryValue::Null => placeholder(NULL_LABEL, "∅"),
-        QueryValue::Text(text) if text.is_empty() => placeholder(EMPTY_LABEL, "\"\""),
+        QueryValue::Text(text) if text.is_empty() => placeholder(EMPTY_LABEL, "''"),
         QueryValue::Text(value) | QueryValue::SqlLiteral(value) => {
             Cell::from(truncate_display_text(value, true, max_width))
         }
@@ -867,17 +867,21 @@ mod tests {
                 0,
                 QuerySource::Preview,
             );
-            let marker = |label| Cell::from(label).fg(DEFAULT_THEME.semantic.text.secondary);
+            let marker = |label| {
+                Cell::from(label)
+                    .fg(DEFAULT_THEME.semantic.text.secondary)
+                    .italic()
+            };
             assert_eq!(
                 result_cell(&typed, 0, 0, 20, &DEFAULT_THEME),
-                marker("SQL NULL")
+                marker("(null)")
             );
             assert_eq!(
                 result_cell(&typed, 1, 0, 20, &DEFAULT_THEME),
-                marker("empty string")
+                marker("(empty)")
             );
             assert_eq!(result_cell(&typed, 0, 0, 4, &DEFAULT_THEME), marker("∅"));
-            assert_eq!(result_cell(&typed, 1, 0, 4, &DEFAULT_THEME), marker("\"\""));
+            assert_eq!(result_cell(&typed, 1, 0, 4, &DEFAULT_THEME), marker("''"));
             assert_eq!(
                 result_cell(&typed, 2, 0, 20, &DEFAULT_THEME),
                 Cell::from("NULL")
