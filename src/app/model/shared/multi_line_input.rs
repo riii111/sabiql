@@ -22,6 +22,7 @@ pub struct MultiLineInputState {
     scroll_row: usize,
     preferred_col: Option<usize>,
     derived: MultiLineDerivedState,
+    content_revision: u64,
 }
 
 impl Default for MultiLineInputState {
@@ -39,6 +40,7 @@ impl MultiLineInputState {
             scroll_row: 0,
             preferred_col: None,
             derived,
+            content_revision: 0,
         }
     }
 
@@ -64,6 +66,10 @@ impl MultiLineInputState {
         self.inner.char_count()
     }
 
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
+    }
+
     pub fn set_cursor(&mut self, pos: usize) {
         self.set_cursor_and_sync(pos);
         self.preferred_col = None;
@@ -79,12 +85,16 @@ impl MultiLineInputState {
 
     pub fn insert_char(&mut self, c: char) {
         self.inner.insert_char(c);
+        self.content_revision = self.content_revision.wrapping_add(1);
         self.preferred_col = None;
         self.rebuild_derived();
     }
 
     pub fn insert_str(&mut self, text: &str) {
         self.inner.insert_str(text);
+        if !text.is_empty() {
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
         self.preferred_col = None;
         self.rebuild_derived();
     }
@@ -95,6 +105,7 @@ impl MultiLineInputState {
         if self.inner.char_count() == previous_char_count {
             return;
         }
+        self.content_revision = self.content_revision.wrapping_add(1);
         self.preferred_col = None;
         self.rebuild_derived();
     }
@@ -105,12 +116,14 @@ impl MultiLineInputState {
         if self.inner.char_count() == previous_char_count {
             return;
         }
+        self.content_revision = self.content_revision.wrapping_add(1);
         self.preferred_col = None;
         self.rebuild_derived();
     }
 
     pub fn set_content(&mut self, s: String) {
         self.inner.set_content(s);
+        self.content_revision = self.content_revision.wrapping_add(1);
         self.scroll_row = 0;
         self.preferred_col = None;
         self.rebuild_derived();
@@ -118,6 +131,7 @@ impl MultiLineInputState {
 
     pub fn set_content_with_cursor(&mut self, s: String, cursor: usize) {
         self.inner.set_content(s);
+        self.content_revision = self.content_revision.wrapping_add(1);
         // set_content resets the cursor to the end, so restore the requested position here.
         self.inner.set_cursor(cursor);
         self.scroll_row = 0;
@@ -126,6 +140,9 @@ impl MultiLineInputState {
     }
 
     pub fn clear(&mut self) {
+        if !self.content().is_empty() {
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
         self.inner.clear();
         self.scroll_row = 0;
         self.preferred_col = None;

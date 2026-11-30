@@ -1,7 +1,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::app::policy::sql::lexer::{SqlLexer, TokenKind};
+use crate::app::policy::sql::lexer::{SqlLexer, SqlSyntaxToken, SqlSyntaxTokenKind};
 use crate::domain::DatabaseType;
 use crate::theme::ThemePalette;
 
@@ -21,78 +21,125 @@ pub(crate) fn highlight_sql_spans(
     database_type: DatabaseType,
     theme: &ThemePalette,
 ) -> Vec<Vec<Span<'static>>> {
-    if text.is_empty() {
+    let tokens = SqlLexer::new(database_type).tokenize_for_highlighting(text);
+    into_owned_spans(highlight_sql_spans_from_tokens(text, &tokens, theme))
+}
+
+fn into_owned_spans(lines: Vec<Vec<Span<'_>>>) -> Vec<Vec<Span<'static>>> {
+    lines
+        .into_iter()
+        .map(|line| {
+            line.into_iter()
+                .map(|span| Span::styled(span.content.into_owned(), span.style))
+                .collect()
+        })
+        .collect()
+}
+
+pub(crate) fn highlight_sql_spans_from_tokens<'a>(
+    text: &'a str,
+    tokens: &[SqlSyntaxToken],
+    theme: &ThemePalette,
+) -> Vec<Vec<Span<'a>>> {
+    highlight_sql_viewport_spans(text, tokens, 0, text.lines().count(), theme)
+}
+
+pub(crate) fn highlight_sql_viewport_spans<'a>(
+    text: &'a str,
+    tokens: &[SqlSyntaxToken],
+    first_line: usize,
+    line_count: usize,
+    theme: &ThemePalette,
+) -> Vec<Vec<Span<'a>>> {
+    if text.is_empty() || line_count == 0 {
         return vec![];
     }
 
-    let lexer = SqlLexer::new(database_type);
-    let tokens = lexer.tokenize(text, text.chars().count());
-    let chars: Vec<char> = text.chars().collect();
-    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
-    let mut rendered_end = 0;
-    let text_style = Style::default().fg(theme.component.syntax.sql_text);
+    let mut line_starts = vec![0];
+    for (byte, _) in text.match_indices('\n') {
+        line_starts.push(byte + 1);
+    }
+    highlight_sql_viewport_spans_at(text, tokens, &line_starts, first_line, line_count, theme)
+}
 
-    for token in tokens {
-        if rendered_end < token.start {
-            let gap: String = chars[rendered_end..token.start].iter().collect();
-            append_styled_text(&mut lines, &gap, text_style);
-        }
-        append_styled_text(&mut lines, &token.text, token_style(&token.kind, theme));
-        rendered_end = token.end;
+pub(crate) fn highlight_sql_viewport_spans_at<'a>(
+    text: &'a str,
+    tokens: &[SqlSyntaxToken],
+    line_starts: &[usize],
+    first_line: usize,
+    line_count: usize,
+    theme: &ThemePalette,
+) -> Vec<Vec<Span<'a>>> {
+    if text.is_empty() || line_count == 0 {
+        return vec![];
     }
 
-    if rendered_end < chars.len() {
-        let gap: String = chars[rendered_end..].iter().collect();
-        append_styled_text(&mut lines, &gap, text_style);
+    let source_line_count = line_starts.len() - usize::from(text.ends_with('\n'));
+    let visible_line_count = source_line_count.saturating_sub(first_line).min(line_count);
+    let mut lines = Vec::with_capacity(visible_line_count);
+    for row in first_line..first_line + visible_line_count {
+        let byte_start = line_starts[row];
+        let byte_end = line_starts
+            .get(row + 1)
+            .map_or(text.len(), |next_start| next_start - 1);
+        lines.push(highlight_sql_line(
+            text, tokens, byte_start, byte_end, theme,
+        ));
     }
-
-    // Drop the trailing empty line so the line count matches `str::lines()`.
-    // The editor appends a cursor-only line separately when the text ends with '\n'.
-    if text.ends_with('\n') {
-        lines.pop();
-    }
-
     lines
 }
 
-fn append_styled_text(lines: &mut Vec<Vec<Span<'static>>>, text: &str, style: Style) {
-    let mut segment = String::new();
+fn highlight_sql_line<'a>(
+    text: &'a str,
+    tokens: &[SqlSyntaxToken],
+    byte_start: usize,
+    byte_end: usize,
+    theme: &ThemePalette,
+) -> Vec<Span<'a>> {
+    let text_style = Style::default().fg(theme.component.syntax.sql_text);
+    let mut spans = Vec::new();
+    let mut rendered_byte_end = byte_start;
+    let first_token = tokens.partition_point(|token| token.end_byte <= byte_start);
 
-    for ch in text.chars() {
-        if ch == '\n' {
-            if !segment.is_empty() {
-                lines
-                    .last_mut()
-                    .expect("sql highlight should always keep one line")
-                    .push(Span::styled(std::mem::take(&mut segment), style));
-            }
-            lines.push(Vec::new());
-        } else {
-            segment.push(ch);
+    for token in &tokens[first_token..] {
+        if token.start_byte >= byte_end {
+            break;
+        }
+
+        let token_start = token.start_byte.max(rendered_byte_end);
+        let token_end = token.end_byte.min(byte_end);
+        if rendered_byte_end < token_start {
+            spans.push(Span::styled(
+                &text[rendered_byte_end..token_start],
+                text_style,
+            ));
+        }
+        if token_start < token_end {
+            spans.push(Span::styled(
+                &text[token_start..token_end],
+                token_style(token.kind, theme),
+            ));
+            rendered_byte_end = token_end;
         }
     }
 
-    if !segment.is_empty() {
-        lines
-            .last_mut()
-            .expect("sql highlight should always keep one line")
-            .push(Span::styled(segment, style));
+    if rendered_byte_end < byte_end {
+        spans.push(Span::styled(&text[rendered_byte_end..byte_end], text_style));
     }
+
+    spans
 }
 
-fn token_style(kind: &TokenKind, theme: &ThemePalette) -> Style {
+fn token_style(kind: SqlSyntaxTokenKind, theme: &ThemePalette) -> Style {
     match kind {
-        TokenKind::Keyword(_) => Style::default()
+        SqlSyntaxTokenKind::Keyword => Style::default()
             .fg(theme.component.syntax.sql_keyword)
             .add_modifier(Modifier::BOLD),
-        TokenKind::StringLiteral => Style::default().fg(theme.component.syntax.sql_string),
-        TokenKind::Number => Style::default().fg(theme.component.syntax.sql_number),
-        TokenKind::Comment => Style::default().fg(theme.component.syntax.sql_comment),
-        TokenKind::Operator(_) => Style::default().fg(theme.component.syntax.sql_operator),
-        TokenKind::Identifier(_)
-        | TokenKind::BacktickIdentifier(_)
-        | TokenKind::Punctuation(_)
-        | TokenKind::Unknown => Style::default().fg(theme.component.syntax.sql_text),
+        SqlSyntaxTokenKind::String => Style::default().fg(theme.component.syntax.sql_string),
+        SqlSyntaxTokenKind::Number => Style::default().fg(theme.component.syntax.sql_number),
+        SqlSyntaxTokenKind::Comment => Style::default().fg(theme.component.syntax.sql_comment),
+        SqlSyntaxTokenKind::Operator => Style::default().fg(theme.component.syntax.sql_operator),
+        SqlSyntaxTokenKind::Text => Style::default().fg(theme.component.syntax.sql_text),
     }
 }
 

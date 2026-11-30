@@ -11,7 +11,8 @@ use crate::app::model::shared::flash_timer::FlashId;
 use crate::app::model::sql_editor::modal::SqlModalStatus;
 use crate::primitives::atoms::{
     CursorKind, ModalTextSurface, apply_yank_flash, build_modal_text_surface_lines,
-    highlight_sql_spans, render_modal_text_surface,
+    build_modal_text_surface_lines_at, highlight_sql_spans_from_tokens,
+    highlight_sql_viewport_spans_at, render_modal_text_surface_window,
 };
 use crate::theme::ThemePalette;
 
@@ -74,15 +75,35 @@ pub(super) fn render_editor(
         base_style: Style::default(),
         current_line_style: Style::default().bg(theme.component.editor.current_line_bg),
     };
-    let line_spans = highlight_sql_spans(
-        content,
+    let (mut lines, paragraph_scroll_row) = state.sql_modal.with_highlight_tokens(
         state.session.active_database_type_or_default(),
-        theme,
+        |tokens, line_starts, max_line_width, contains_control| {
+            if area.width > 0 && !contains_control && max_line_width < area.width as usize {
+                let first_line = surface.scroll_row;
+                let line_spans = highlight_sql_viewport_spans_at(
+                    content,
+                    tokens,
+                    line_starts,
+                    first_line,
+                    area.height as usize,
+                    theme,
+                );
+                (
+                    build_modal_text_surface_lines_at(surface, line_spans, first_line, theme),
+                    0,
+                )
+            } else {
+                let line_spans = highlight_sql_spans_from_tokens(content, tokens, theme);
+                (
+                    build_modal_text_surface_lines(surface, line_spans, theme),
+                    surface.scroll_row,
+                )
+            }
+        },
     );
-    let mut lines = build_modal_text_surface_lines(surface, line_spans, theme);
 
     let flash_active = state.flash_timers.is_active(FlashId::SqlModal, now);
     apply_yank_flash(&mut lines, flash_active, theme);
 
-    render_modal_text_surface(frame, area, surface, lines);
+    render_modal_text_surface_window(frame, area, surface, lines, paragraph_scroll_row);
 }

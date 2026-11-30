@@ -22,6 +22,23 @@ pub struct Token {
     pub end: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlSyntaxTokenKind {
+    Keyword,
+    String,
+    Number,
+    Comment,
+    Operator,
+    Text,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SqlSyntaxToken {
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub kind: SqlSyntaxTokenKind,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableReference {
     pub schema: Option<String>,
@@ -56,6 +73,23 @@ enum LexerState {
 
 pub struct SqlLexer {
     family: LexicalFamily,
+}
+
+fn byte_offset_at_char(
+    char_indices: &mut std::str::CharIndices<'_>,
+    scanned_chars: &mut usize,
+    scanned_byte_end: &mut usize,
+    target_char: usize,
+) -> usize {
+    while *scanned_chars < target_char {
+        let Some((byte, ch)) = char_indices.next() else {
+            break;
+        };
+        *scanned_chars += 1;
+        *scanned_byte_end = byte + ch.len_utf8();
+    }
+
+    *scanned_byte_end
 }
 
 impl SqlLexer {
@@ -524,6 +558,47 @@ impl SqlLexer {
         }
 
         tokens
+    }
+
+    pub fn tokenize_for_highlighting(&self, text: &str) -> Vec<SqlSyntaxToken> {
+        let tokens = self.tokenize(text, text.chars().count());
+        let mut char_indices = text.char_indices();
+        let mut scanned_chars = 0;
+        let mut scanned_byte_end = 0;
+
+        tokens
+            .into_iter()
+            .map(|token| {
+                let start_byte = byte_offset_at_char(
+                    &mut char_indices,
+                    &mut scanned_chars,
+                    &mut scanned_byte_end,
+                    token.start,
+                );
+                let end_byte = byte_offset_at_char(
+                    &mut char_indices,
+                    &mut scanned_chars,
+                    &mut scanned_byte_end,
+                    token.end,
+                );
+                let kind = match token.kind {
+                    TokenKind::Keyword(_) => SqlSyntaxTokenKind::Keyword,
+                    TokenKind::StringLiteral => SqlSyntaxTokenKind::String,
+                    TokenKind::Number => SqlSyntaxTokenKind::Number,
+                    TokenKind::Comment => SqlSyntaxTokenKind::Comment,
+                    TokenKind::Operator(_) => SqlSyntaxTokenKind::Operator,
+                    TokenKind::Identifier(_)
+                    | TokenKind::BacktickIdentifier(_)
+                    | TokenKind::Punctuation(_)
+                    | TokenKind::Unknown => SqlSyntaxTokenKind::Text,
+                };
+                SqlSyntaxToken {
+                    start_byte,
+                    end_byte,
+                    kind,
+                }
+            })
+            .collect()
     }
 
     pub fn is_in_string_or_comment_from_tokens(tokens: &[Token], cursor_pos: usize) -> bool {
