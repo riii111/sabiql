@@ -1,4 +1,5 @@
 use std::time::Instant;
+use std::{ops::Range, str::Lines};
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -27,20 +28,22 @@ pub(super) fn render(
     let (left, right) = state.explain.compare_slots();
     let scroll_offset = state.explain.compare_scroll_offset();
 
-    let mut lines: Vec<Line> = Vec::new();
-    let mut flash_mask: Vec<bool> = Vec::new();
+    let line_counts = compare_line_counts(left, right, area.width);
+    let max_scroll = line_counts.total.saturating_sub(area.height as usize);
+    let visible_start = scroll_offset.min(max_scroll);
+    let visible_end = visible_start
+        .saturating_add(area.height as usize)
+        .min(line_counts.total);
+    let mut lines = build_visible_lines(
+        left,
+        right,
+        area.width,
+        visible_start..visible_end,
+        line_counts,
+        theme,
+    );
 
-    if let (Some(l), Some(r)) = (left, right) {
-        render_verdict_section(&mut lines, &mut flash_mask, l, r, area.width, theme);
-    }
-
-    if area.width >= 60 {
-        render_slot_columns(&mut lines, &mut flash_mask, left, right, area.width, theme);
-    } else {
-        render_slot_stacked(&mut lines, &mut flash_mask, left, right, theme);
-    }
-
-    if lines.is_empty() {
+    if line_counts.total == 0 {
         let explain_key = sql_view_hints(
             HintSurface::ExplainPlaceholder,
             &KeyContext::from_state(state),
@@ -48,17 +51,16 @@ pub(super) fn render(
         .into_iter()
         .next()
         .map_or_else(String::new, |hint| hint.key);
-        lines.push(Line::from(Span::styled(
-            format!(" Run EXPLAIN ({explain_key}) to start comparing."),
-            Style::default().fg(theme.semantic.text.placeholder),
-        )));
-        flash_mask.push(false);
+        lines.push(
+            Line::from(Span::styled(
+                format!(" Run EXPLAIN ({explain_key}) to start comparing."),
+                Style::default().fg(theme.semantic.text.placeholder),
+            )),
+            false,
+        );
     }
 
-    let max_scroll = lines.len().saturating_sub(area.height as usize);
-    let clamped = scroll_offset.min(max_scroll);
-    let mut visible: Vec<Line> = lines.into_iter().skip(clamped).collect();
-    let visible_mask: Vec<bool> = flash_mask.into_iter().skip(clamped).collect();
+    let (mut visible, visible_mask) = lines.into_parts();
 
     let flash_active = can_yank && state.flash_timers.is_active(FlashId::SqlModal, now);
     apply_yank_flash_masked(&mut visible, flash_active, &visible_mask, theme);
@@ -72,28 +74,145 @@ pub(super) fn render(
     area.height
 }
 
-fn push_empty(lines: &mut Vec<Line>, flash_mask: &mut Vec<bool>) {
-    lines.push(Line::raw(""));
-    flash_mask.push(false);
+#[derive(Debug, Clone, Copy)]
+struct CompareLineCounts {
+    wide: bool,
+    left_plan: usize,
+    right_plan: usize,
+    total: usize,
+}
+
+fn compare_line_counts(
+    left: Option<&CompareSlot>,
+    right: Option<&CompareSlot>,
+    width: u16,
+) -> CompareLineCounts {
+    let left_plan = left.map_or(0, |slot| slot.plan.raw_text.lines().count());
+    let right_plan = right.map_or(0, |slot| slot.plan.raw_text.lines().count());
+    let verdict_lines = match (left, right) {
+        (Some(left), Some(right)) => {
+            let reason_count = explain_plan::compare_plans(&left.plan, &right.plan)
+                .reasons
+                .len();
+            5 + reason_count + usize::from(reason_count > 0)
+        }
+        _ => 0,
+    };
+    let wide = width >= 60;
+    if wide {
+        let plan_lines = left_plan.max(right_plan);
+        CompareLineCounts {
+            wide,
+            left_plan,
+            right_plan,
+            total: 3 + verdict_lines + plan_lines,
+        }
+    } else {
+        CompareLineCounts {
+            wide,
+            left_plan,
+            right_plan,
+            total: verdict_lines
+                + stacked_slot_line_count(left, left_plan)
+                + 1
+                + stacked_slot_line_count(right, right_plan),
+        }
+    }
+}
+
+fn stacked_slot_line_count(slot: Option<&CompareSlot>, plan_lines: usize) -> usize {
+    if slot.is_some() { 2 + plan_lines } else { 2 }
+}
+
+fn build_visible_lines(
+    left: Option<&CompareSlot>,
+    right: Option<&CompareSlot>,
+    width: u16,
+    visible_range: Range<usize>,
+    line_counts: CompareLineCounts,
+    theme: &ThemePalette,
+) -> VisibleLines {
+    let mut lines = VisibleLines::new(visible_range);
+
+    if let (Some(left), Some(right)) = (left, right) {
+        render_verdict_section(&mut lines, left, right, width, theme);
+    }
+    if line_counts.wide {
+        render_slot_columns(&mut lines, left, right, width, line_counts, theme);
+    } else {
+        render_slot_stacked(&mut lines, left, right, line_counts, theme);
+    }
+
+    lines
+}
+
+struct VisibleLines {
+    range: Range<usize>,
+    position: usize,
+    lines: Vec<Line<'static>>,
+    flash_mask: Vec<bool>,
+}
+
+impl VisibleLines {
+    fn new(range: Range<usize>) -> Self {
+        Self {
+            range,
+            position: 0,
+            lines: Vec::new(),
+            flash_mask: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, line: Line<'static>, can_flash: bool) {
+        if self.range.contains(&self.position) {
+            self.lines.push(line);
+            self.flash_mask.push(can_flash);
+        }
+        self.position = self.position.saturating_add(1);
+    }
+
+    fn skip(&mut self, count: usize) {
+        self.position = self.position.saturating_add(count);
+    }
+
+    fn visible_subrange(&self, line_count: usize) -> Range<usize> {
+        let start = self
+            .range
+            .start
+            .saturating_sub(self.position)
+            .min(line_count);
+        let end = self
+            .range
+            .end
+            .saturating_sub(self.position)
+            .min(line_count)
+            .max(start);
+        start..end
+    }
+
+    fn into_parts(self) -> (Vec<Line<'static>>, Vec<bool>) {
+        (self.lines, self.flash_mask)
+    }
+}
+
+fn push_empty(lines: &mut VisibleLines) {
+    lines.push(Line::raw(""), false);
 }
 
 // Copied to clipboard — flash on yank
-fn push_content(lines: &mut Vec<Line>, flash_mask: &mut Vec<bool>, line: Line<'static>) {
-    lines.push(line);
-    flash_mask.push(true);
+fn push_content(lines: &mut VisibleLines, line: Line<'static>) {
+    lines.push(line, true);
 }
 
 // UI chrome — never flash
-fn push_chrome(lines: &mut Vec<Line>, flash_mask: &mut Vec<bool>, line: Line<'static>) {
-    lines.push(line);
-    flash_mask.push(false);
+fn push_chrome(lines: &mut VisibleLines, line: Line<'static>) {
+    lines.push(line, false);
 }
 
 // ── Verdict (only when both slots are populated) ─────────────────────────────
 
 fn render_verdict_section(
-    lines: &mut Vec<Line>,
-    flash_mask: &mut Vec<bool>,
+    lines: &mut VisibleLines,
     left: &CompareSlot,
     right: &CompareSlot,
     width: u16,
@@ -128,18 +247,16 @@ fn render_verdict_section(
         ),
     };
 
-    push_empty(lines, flash_mask);
+    push_empty(lines);
     push_content(
         lines,
-        flash_mask,
         Line::from(Span::styled(format!(" {verdict_label}"), verdict_style)),
     );
-    push_empty(lines, flash_mask);
+    push_empty(lines);
 
     for reason in &result.reasons {
         push_content(
             lines,
-            flash_mask,
             Line::from(vec![
                 Span::styled(
                     "  \u{2022} ",
@@ -153,26 +270,25 @@ fn render_verdict_section(
         );
     }
     if !result.reasons.is_empty() {
-        push_empty(lines, flash_mask);
+        push_empty(lines);
     }
 
     let sep = "\u{2500}".repeat(width.saturating_sub(2) as usize);
     push_chrome(
         lines,
-        flash_mask,
         Line::styled(format!(" {sep}"), theme.modal_border_style()),
     );
-    push_empty(lines, flash_mask);
+    push_empty(lines);
 }
 
 // ── Side-by-side slot columns (shared across all states) ─────────────────────
 
 fn render_slot_columns(
-    lines: &mut Vec<Line>,
-    flash_mask: &mut Vec<bool>,
+    lines: &mut VisibleLines,
     left: Option<&CompareSlot>,
     right: Option<&CompareSlot>,
     total_width: u16,
+    line_counts: CompareLineCounts,
     theme: &ThemePalette,
 ) {
     let half = (total_width.saturating_sub(3) / 2) as usize;
@@ -196,7 +312,6 @@ fn render_slot_columns(
 
     push_chrome(
         lines,
-        flash_mask,
         Line::from(vec![
             Span::styled(
                 pad_or_truncate(&left_label, half),
@@ -226,7 +341,6 @@ fn render_slot_columns(
 
     push_chrome(
         lines,
-        flash_mask,
         Line::from(vec![
             Span::styled(
                 pad_or_truncate(&left_detail, half),
@@ -251,7 +365,6 @@ fn render_slot_columns(
     let thin_sep = "\u{2500}".repeat(half.saturating_sub(1));
     push_chrome(
         lines,
-        flash_mask,
         Line::from(vec![
             Span::styled(
                 format!(" {thin_sep}"),
@@ -267,13 +380,19 @@ fn render_slot_columns(
 
     let dim_style = Style::default().fg(theme.semantic.text.dim);
 
-    let l_plan: Vec<&str> = left.map_or_default(|s| s.plan.raw_text.lines().collect());
-    let r_plan: Vec<&str> = right.map_or_default(|s| s.plan.raw_text.lines().collect());
-    let max = l_plan.len().max(r_plan.len());
+    let left_text = left.map(|slot| slot.plan.raw_text.as_str());
+    let right_text = right.map(|slot| slot.plan.raw_text.as_str());
+    let max = line_counts.left_plan.max(line_counts.right_plan);
+    let visible_plan = lines.visible_subrange(max);
+    lines.skip(visible_plan.start);
+    let mut left_lines: Option<std::iter::Skip<Lines<'_>>> =
+        left_text.map(|text| text.lines().skip(visible_plan.start));
+    let mut right_lines: Option<std::iter::Skip<Lines<'_>>> =
+        right_text.map(|text| text.lines().skip(visible_plan.start));
 
-    for i in 0..max {
-        let l = l_plan.get(i).unwrap_or(&"");
-        let r = r_plan.get(i).unwrap_or(&"");
+    for _ in visible_plan.clone() {
+        let l = left_lines.as_mut().and_then(Iterator::next).unwrap_or("");
+        let r = right_lines.as_mut().and_then(Iterator::next).unwrap_or("");
 
         let mut row_spans = vec![Span::styled(" ".to_string(), dim_style)];
         row_spans.extend(super::plan_highlight::highlight_truncated(
@@ -288,17 +407,18 @@ fn render_slot_columns(
             half.saturating_sub(1),
             theme,
         ));
-        push_content(lines, flash_mask, Line::from(row_spans));
+        push_content(lines, Line::from(row_spans));
     }
+    lines.skip(max.saturating_sub(visible_plan.end));
 }
 
 // ── Stacked layout (narrow terminals) ────────────────────────────────────────
 
 fn render_slot_stacked(
-    lines: &mut Vec<Line>,
-    flash_mask: &mut Vec<bool>,
+    lines: &mut VisibleLines,
     left: Option<&CompareSlot>,
     right: Option<&CompareSlot>,
+    line_counts: CompareLineCounts,
     theme: &ThemePalette,
 ) {
     let header_style = Style::default()
@@ -308,18 +428,18 @@ fn render_slot_stacked(
 
     render_stacked_slot(
         lines,
-        flash_mask,
         left,
+        line_counts.left_plan,
         " Previous",
         header_style,
         badge_style,
         theme,
     );
-    push_empty(lines, flash_mask);
+    push_empty(lines);
     render_stacked_slot(
         lines,
-        flash_mask,
         right,
+        line_counts.right_plan,
         " Latest",
         header_style,
         badge_style,
@@ -328,9 +448,9 @@ fn render_slot_stacked(
 }
 
 fn render_stacked_slot(
-    lines: &mut Vec<Line>,
-    flash_mask: &mut Vec<bool>,
+    lines: &mut VisibleLines,
     slot: Option<&CompareSlot>,
+    plan_line_count: usize,
     empty_label: &str,
     active_style: Style,
     badge_style: Style,
@@ -339,25 +459,30 @@ fn render_stacked_slot(
     if let Some(s) = slot {
         push_chrome(
             lines,
-            flash_mask,
             Line::from(Span::styled(format!(" {}", s.source.label()), active_style)),
         );
         push_chrome(
             lines,
-            flash_mask,
             Line::from(Span::styled(slot_detail_text(Some(s)), badge_style)),
         );
-        for line in s.plan.raw_text.lines() {
+        let visible_plan = lines.visible_subrange(plan_line_count);
+        lines.skip(visible_plan.start);
+        for line in s
+            .plan
+            .raw_text
+            .lines()
+            .skip(visible_plan.start)
+            .take(visible_plan.end - visible_plan.start)
+        {
             push_content(
                 lines,
-                flash_mask,
                 super::plan_highlight::highlight_plan_line(line, theme),
             );
         }
+        lines.skip(plan_line_count.saturating_sub(visible_plan.end));
     } else {
         push_chrome(
             lines,
-            flash_mask,
             Line::from(Span::styled(
                 empty_label.to_string(),
                 Style::default()
@@ -367,7 +492,6 @@ fn render_stacked_slot(
         );
         push_chrome(
             lines,
-            flash_mask,
             Line::from(Span::styled(
                 "  Run EXPLAIN again to compare",
                 Style::default().fg(theme.semantic.text.placeholder),
@@ -463,6 +587,70 @@ mod tests {
         }
     }
 
+    fn slot_with_plan(
+        label: SlotSource,
+        database_type: DatabaseType,
+        line_count: usize,
+    ) -> CompareSlot {
+        let mut slot = sample_slot(label.clone(), "");
+        slot.database_type = database_type;
+        slot.plan.raw_text = (0..line_count)
+            .map(|i| {
+                format!(
+                    "  -> Index Scan using users_{i:02}_idx on users  (cost=0.10..{}.00 rows=1 width=48)",
+                    i + 10
+                )
+            })
+            .chain(std::iter::once(
+                "        Filter: (description = 'a long value that wraps in the stacked layout')"
+                    .to_string(),
+            ))
+            .collect::<Vec<_>>()
+            .join("\n");
+        slot.plan.total_cost = Some(if label == SlotSource::AutoPrevious {
+            100.0
+        } else {
+            50.0
+        });
+        slot.plan.top_node_type = Some(if label == SlotSource::AutoPrevious {
+            "Seq Scan".to_string()
+        } else {
+            "Index Scan".to_string()
+        });
+        if database_type == DatabaseType::MySQL {
+            slot.plan.is_analyze = true;
+            slot.plan.actual_start_ms = Some(0.01);
+            slot.plan.actual_end_ms = Some(0.5);
+            slot.plan.actual_rows = Some(95.0);
+            slot.plan.loops = Some(2);
+        }
+        slot
+    }
+
+    fn render_buffer(
+        lines: Vec<Line<'static>>,
+        flash_mask: Vec<bool>,
+        width: u16,
+        height: u16,
+    ) -> ratatui::buffer::Buffer {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                let mut lines = lines;
+                apply_yank_flash_masked(&mut lines, true, &flash_mask, &DEFAULT_THEME);
+                frame.render_widget(
+                    Paragraph::new(lines)
+                        .style(Style::default().fg(DEFAULT_THEME.semantic.text.primary))
+                        .wrap(Wrap { trim: false }),
+                    frame.area(),
+                );
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
     #[test]
     fn stacked_compare_flashes_only_plan_content_rows() {
         let left = sample_slot(
@@ -474,15 +662,16 @@ mod tests {
             "Index Scan using users_pkey on users  (cost=0.00..5.00 rows=1 width=32)",
         );
 
-        let mut lines = Vec::new();
-        let mut flash_mask = Vec::new();
+        let line_counts = compare_line_counts(Some(&left), Some(&right), 50);
+        let mut lines = VisibleLines::new(0..usize::MAX);
         render_slot_stacked(
             &mut lines,
-            &mut flash_mask,
             Some(&left),
             Some(&right),
+            line_counts,
             &DEFAULT_THEME,
         );
+        let (lines, flash_mask) = lines.into_parts();
 
         let rendered: Vec<String> = lines
             .iter()
@@ -511,12 +700,75 @@ mod tests {
 
     #[test]
     fn stacked_compare_empty_slot_never_marks_flashable_rows() {
-        let mut lines = Vec::new();
-        let mut flash_mask = Vec::new();
-        render_slot_stacked(&mut lines, &mut flash_mask, None, None, &DEFAULT_THEME);
+        let line_counts = compare_line_counts(None, None, 50);
+        let mut lines = VisibleLines::new(0..usize::MAX);
+        render_slot_stacked(&mut lines, None, None, line_counts, &DEFAULT_THEME);
+        let (lines, flash_mask) = lines.into_parts();
 
         assert_eq!(lines.len(), flash_mask.len());
         assert!(flash_mask.iter().all(|&flash| !flash));
+    }
+
+    #[test]
+    fn windowed_compare_lines_match_full_render_at_scroll_boundaries() {
+        let postgres_left = slot_with_plan(SlotSource::AutoPrevious, DatabaseType::PostgreSQL, 15);
+        let postgres_right = slot_with_plan(SlotSource::AutoLatest, DatabaseType::PostgreSQL, 10);
+        let mysql_left = slot_with_plan(SlotSource::AutoPrevious, DatabaseType::MySQL, 15);
+        let mysql_right = slot_with_plan(SlotSource::AutoLatest, DatabaseType::MySQL, 10);
+        let cases = [
+            (165, None, None),
+            (165, None, Some(postgres_right.clone())),
+            (165, Some(postgres_left.clone()), None),
+            (
+                165,
+                Some(postgres_left.clone()),
+                Some(postgres_right.clone()),
+            ),
+            (50, None, Some(mysql_right.clone())),
+            (50, Some(mysql_left.clone()), Some(mysql_right.clone())),
+        ];
+
+        for (width, left, right) in cases {
+            let height = 8;
+            let line_counts = compare_line_counts(left.as_ref(), right.as_ref(), width);
+            let full = build_visible_lines(
+                left.as_ref(),
+                right.as_ref(),
+                width,
+                0..usize::MAX,
+                line_counts,
+                &DEFAULT_THEME,
+            );
+            assert_eq!(full.position, line_counts.total, "width={width}");
+            let (full_lines, full_mask) = full.into_parts();
+            let max_scroll = line_counts.total.saturating_sub(usize::from(height));
+
+            for requested_scroll in [0, line_counts.total / 2, max_scroll, max_scroll + 3] {
+                let visible_start = requested_scroll.min(max_scroll);
+                let visible_end = visible_start
+                    .saturating_add(usize::from(height))
+                    .min(line_counts.total);
+                let optimized = build_visible_lines(
+                    left.as_ref(),
+                    right.as_ref(),
+                    width,
+                    visible_start..visible_end,
+                    line_counts,
+                    &DEFAULT_THEME,
+                );
+                assert_eq!(optimized.position, line_counts.total, "width={width}");
+                let (optimized_lines, optimized_mask) = optimized.into_parts();
+                let expected_lines = full_lines.iter().skip(visible_start).cloned().collect();
+                let expected_mask = full_mask.iter().skip(visible_start).copied().collect();
+
+                assert_eq!(
+                    render_buffer(optimized_lines, optimized_mask, width, height),
+                    render_buffer(expected_lines, expected_mask, width, height),
+                    "width={width} scroll={requested_scroll} total={}",
+                    line_counts.total,
+                );
+            }
+        }
     }
 
     #[test]
