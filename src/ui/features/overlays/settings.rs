@@ -16,19 +16,32 @@ pub(crate) struct SettingsOverlay;
 
 impl SettingsOverlay {
     pub(crate) fn render(frame: &mut Frame, state: &AppState, theme: &ThemePalette) {
-        let width = frame.area().width.min(66);
+        let terminal = frame.area();
+        let width = (u32::from(terminal.width) * 3 / 5).clamp(66, 110) as u16;
+        let width = width.min(terminal.width);
         let side_by_side = width >= 52;
+        let height = if side_by_side {
+            (u32::from(terminal.height) * 2 / 5).clamp(8, 20) as u16
+        } else {
+            13
+        };
+        let roomy = side_by_side && height >= 14 && width >= 76;
         let (_, inner) = render_modal(
             frame,
             Constraint::Length(width),
-            Constraint::Length(if side_by_side { 8 } else { 13 }),
+            Constraint::Length(height),
             " Settings ",
             settings_modal_hint_bar(state, width.saturating_sub(2)),
             theme,
         );
         let section = state.settings.section();
         let [tabs, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)])
-            .areas(inner.inner(Margin::new(1, 0)));
+            .spacing(u16::from(roomy))
+            .areas(inner.inner(if roomy {
+                Margin::new(3, 1)
+            } else {
+                Margin::new(1, 0)
+            }));
         let tab_labels = SettingsSection::ALL
             .into_iter()
             .filter(|&tab| tabs.width >= 30 || tab == section)
@@ -36,9 +49,12 @@ impl SettingsOverlay {
         frame.render_widget(Paragraph::new(Line::from_iter(tab_labels)), tabs);
 
         let [options, preview] = if side_by_side {
-            Layout::horizontal([Constraint::Length(24), Constraint::Fill(1)])
-                .spacing(1)
-                .areas(body)
+            Layout::horizontal([
+                Constraint::Length((body.width / 3).max(24)),
+                Constraint::Fill(1),
+            ])
+            .spacing(if roomy { 3 } else { 1 })
+            .areas(body)
         } else {
             // Keep all four icon choices visible before assigning space to the sample.
             Layout::vertical([
@@ -128,7 +144,7 @@ fn render_schema_preview(frame: &mut Frame, area: Rect, mode: IconMode, theme: &
         .borders(Borders::ALL)
         .title(" Schema preview ")
         .border_style(theme.panel_border_style(true, false));
-    let lines = [
+    let rows = [
         (Icon::Table, "orders", " ", theme.picker_selected_style()),
         (
             Icon::PrimaryKey,
@@ -142,9 +158,26 @@ fn render_schema_preview(frame: &mut Frame, area: Rect, mode: IconMode, theme: &
             "   ",
             Style::default().fg(theme.semantic.text.secondary),
         ),
-    ]
-    .map(|(icon, label, indent, style)| {
-        Line::styled(format!("{indent}{}{label}", icon.prefix(mode)), style)
-    });
-    frame.render_widget(Paragraph::new(Vec::from(lines)).block(block), area);
+        (
+            Icon::ForeignKey,
+            "customer_id",
+            "   ",
+            Style::default().fg(theme.semantic.text.accent),
+        ),
+        (
+            Icon::View,
+            "open_orders",
+            " ",
+            Style::default().fg(theme.semantic.text.primary),
+        ),
+    ];
+    let row_count = if area.height >= 9 { rows.len() } else { 3 };
+    let lines: Vec<_> = rows
+        .into_iter()
+        .take(row_count)
+        .map(|(icon, label, indent, style)| {
+            Line::styled(format!("{indent}{}{label}", icon.prefix(mode)), style)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }

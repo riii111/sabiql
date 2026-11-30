@@ -2,11 +2,23 @@
 source: src/tests/render_snapshots/overlays.rs
 expression: output
 ---
-╭ Settings ──────────────────────────────────────────────────────╮
-│  Appearance  Keymap  Icons                                     │
-│ Theme─────────────────── ┌ Schema preview ───────────────────┐ │
-│ ▸ Sabiql Dark  saved     │ ▦ orders                          │ │
-│   Light                  │   ◆ id                            │ │
-│                          │   │ total                         │ │
-│                          └───────────────────────────────────┘ │
-╰ Enter: Apply │ Tab/⇧Tab: Section │ Esc: Cancel ────────────────╯
+╭ Settings ───────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                 │
+│    Appearance  Keymap  Icons                                                                    │
+│                                                                                                 │
+│   Theme─────────────────────────   ┌ Schema preview ────────────────────────────────────────┐   │
+│   ▸ Sabiql Dark  saved             │ ▦ orders                                               │   │
+│     Light                          │   ◆ id                                                 │   │
+│                                    │   │ total                                              │   │
+│                                    │   ↗ customer_id                                        │   │
+│                                    │ ◇ open_orders                                          │   │
+│                                    │                                                        │   │
+│                                    │                                                        │   │
+│                                    │                                                        │   │
+│                                    │                                                        │   │
+│                                    │                                                        │   │
+│                                    │                                                        │   │
+│                                    │                                                        │   │
+│                                    └────────────────────────────────────────────────────────┘   │
+│                                                                                                 │
+╰ Enter: Apply │ Tab/⇧Tab: Section │ Esc: Cancel ─────────────────────────────────────────────────╯
