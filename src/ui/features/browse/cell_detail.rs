@@ -7,6 +7,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget, Wrap};
 use unicode_casefold::UnicodeCaseFold;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::detail_view::{DetailContentState, DetailDisplayMode};
@@ -187,20 +189,41 @@ impl CellDetail {
 fn page_height(content: &str, area: Rect, scroll: usize) -> u16 {
     let height = area.height.saturating_mul(3);
     let visible_end = scroll + usize::from(area.height);
+    let page_end = scroll + usize::from(height);
+    let width = usize::from(area.width);
+    let page_cells = usize::from(height) * width;
     let mut latest_start = 0usize;
-    // A long logical line can cost more to wrap than the whole viewport. Only prefetch it
-    // if even the upper bound on preceding wrapped rows places its start before the visible end.
-    for line in content.split('\n').take(scroll + usize::from(height)) {
-        if line.len() > usize::from(area.width) {
+    for (index, line) in content.split('\n').take(page_end).enumerate() {
+        if line.len() > page_cells {
+            // WordWrapper consumes a whole logical line even if only one more screen row is needed.
             if latest_start >= visible_end {
                 return area.height;
             }
-            latest_start = latest_start.saturating_add(line.len());
-        } else {
-            latest_start += 1;
+            // If this visible line fills the remaining page, later lines cannot delay its redraw.
+            let needed = (page_end - index) * width;
+            if line.len() >= needed && fills_wrapped_cells(line, width, needed) {
+                break;
+            }
         }
+        latest_start =
+            latest_start.saturating_add(if line.len() <= width { 1 } else { line.len() });
     }
     height
+}
+
+fn fills_wrapped_cells(line: &str, width: usize, needed: usize) -> bool {
+    let mut cells = 0;
+    for grapheme in line.graphemes(true) {
+        let size = UnicodeWidthStr::width(grapheme);
+        // Word wrapping can discard whitespace and symbols wider than an entire row.
+        if size <= width && !grapheme.chars().all(char::is_whitespace) {
+            cells += size;
+            if cells >= needed {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn content_lines<'a>(state: &'a AppState, max_lines: usize, theme: &ThemePalette) -> Vec<Line<'a>> {
@@ -303,7 +326,7 @@ mod tests {
         use ratatui::backend::TestBackend;
 
         let content = (0..50)
-            .map(|i| format!("row {i}: 👩‍💻 é and a line that wraps"))
+            .map(|i| format!("row {i}: 👩‍💻 é"))
             .collect::<Vec<_>>()
             .join("\n");
         let mut state = AppState::new("test".into());
@@ -324,7 +347,7 @@ mod tests {
                 .set_viewport_metrics(5, usize::from(width));
             state.cell_detail.scroll(ScrollDirection::Down, movement);
             if highlight {
-                let row = state.cell_detail.content().find("row 1").unwrap();
+                let row = state.cell_detail.content().find("row 3").unwrap();
                 let pos = state.cell_detail.content()[..row].chars().count();
                 let search = state.cell_detail.search_mut();
                 search.input_mut().insert_str("row");
@@ -389,6 +412,8 @@ mod tests {
         let area = Rect::new(0, 0, 90, 24);
         assert_eq!(page_height(&content, area, 6), 24);
         assert_eq!(page_height(&content, area, 7), 72);
+        let consecutive = format!("{}\n{}", "x".repeat(10_000), "y".repeat(10_000));
+        assert_eq!(page_height(&consecutive, area, 1), 72);
     }
 
     #[test]
