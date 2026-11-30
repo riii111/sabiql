@@ -488,14 +488,16 @@ mod tests {
         }
 
         assert_eq!(state.cell_detail.search().matches(), &[2, 11]);
-        route(
-            &mut state,
-            Action::DetailSearch {
-                target: DetailTarget::CellDetail,
-                step: SearchStep::Next,
-            },
-            Instant::now(),
-        );
+        for step in [SearchStep::Submit, SearchStep::Next] {
+            route(
+                &mut state,
+                Action::DetailSearch {
+                    target: DetailTarget::CellDetail,
+                    step,
+                },
+                Instant::now(),
+            );
+        }
 
         assert_eq!(state.cell_detail.search().current_match(), 1);
         assert_eq!(state.cell_detail.scroll_offset(), 4);
