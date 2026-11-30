@@ -144,3 +144,27 @@ fn sql_modal_unterminated_block_comment_keeps_comment_highlight() {
         "Expected unterminated block comment input to keep SQL comment highlight"
     );
 }
+
+#[test]
+fn sql_modal_scroll_keeps_wrapped_halfwidth_katakana_comment() {
+    for editing in [false, true] {
+        let mut state = create_test_state();
+        let mut terminal = create_test_terminal_sized(35, TEST_HEIGHT);
+        let content = format!("-- {}\nSELECT 2\nSELECT 3", "ｶﾞ".repeat(10));
+
+        state.modal.set_mode(InputMode::SqlModal);
+        state.sql_modal.editor_mut_for_input().set_content(content);
+        if editing {
+            state.sql_modal.enter_editing();
+        } else {
+            state.sql_modal.enter_normal();
+        }
+        state.sql_modal.editor_mut_for_input().update_scroll(2);
+
+        let buffer = render_and_get_buffer(&mut terminal, &mut state);
+        assert!(
+            has_cell(&buffer, |cell| cell.symbol() == "ｶﾞ"),
+            "Expected wrapped comment text to remain visible after scrolling, editing={editing}"
+        );
+    }
+}
