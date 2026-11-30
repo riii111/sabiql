@@ -130,7 +130,7 @@ impl CellDetail {
                 let first_row = scroll.saturating_sub(usize::from(padding));
                 let bounds = Rect::new(0, 0, area.width, height);
                 let mut buffer = Buffer::empty(bounds);
-                let mut lines = content_lines(state, theme);
+                let mut lines = content_lines(state, first_row + usize::from(height), theme);
                 apply_yank_flash(&mut lines, flash, theme);
                 Paragraph::new(lines)
                     .wrap(Wrap { trim: false })
@@ -184,7 +184,7 @@ impl CellDetail {
     }
 }
 
-fn content_lines<'a>(state: &'a AppState, theme: &ThemePalette) -> Vec<Line<'a>> {
+fn content_lines<'a>(state: &'a AppState, max_lines: usize, theme: &ThemePalette) -> Vec<Line<'a>> {
     let content = state.cell_detail.content();
     if content.is_empty() {
         return vec![Line::from(Span::styled(
@@ -199,11 +199,12 @@ fn content_lines<'a>(state: &'a AppState, theme: &ThemePalette) -> Vec<Line<'a>>
         .matches()
         .get(state.cell_detail.search().current_match())
         .copied();
-    let query = state.cell_detail.search().input().content().to_string();
+    let query = state.cell_detail.search().input().content();
     let mut char_offset = 0;
 
     content
         .split('\n')
+        .take(max_lines)
         .map(|line| {
             let line_len = line.chars().count();
             let line_start = char_offset;
@@ -212,7 +213,7 @@ fn content_lines<'a>(state: &'a AppState, theme: &ThemePalette) -> Vec<Line<'a>>
 
             match current_match {
                 Some(pos) if !query.is_empty() && pos >= line_start && pos < line_end => {
-                    highlighted_line(line, pos - line_start, &query, theme)
+                    highlighted_line(line, pos - line_start, query, theme)
                 }
                 _ => Line::from(Span::raw(line)),
             }
@@ -311,7 +312,7 @@ mod tests {
                 search.set_matches(vec![pos]);
             }
             let mut expected = Buffer::empty(Rect::new(0, 0, 60, 10));
-            Paragraph::new(content_lines(&state, &DEFAULT_THEME))
+            Paragraph::new(content_lines(&state, usize::MAX, &DEFAULT_THEME))
                 .wrap(Wrap { trim: false })
                 .scroll((state.cell_detail.scroll_offset() as u16, 0))
                 .style(Style::default().fg(DEFAULT_THEME.semantic.text.primary))
@@ -323,6 +324,44 @@ mod tests {
                 .unwrap();
             assert_eq!(frame.buffer, &expected);
         }
+    }
+
+    #[test]
+    fn scrolling_across_a_wrapped_line_keeps_the_bottom_row_visible() {
+        use std::time::Instant;
+
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        use crate::app::model::shared::detail_view::ReadOnlyDetailState;
+        use crate::app::update::action::{ScrollAmount, ScrollDirection};
+        use crate::theme::DEFAULT_THEME;
+
+        let mut state = AppState::new("test".into());
+        let text = "1234567890\nabc\n\nlast\nfinal\nafter";
+        state.cell_detail =
+            ReadOnlyDetailState::open(0, 0, "body".into(), text.into(), text.into());
+        state.cell_detail.set_viewport_metrics(3, 5);
+        state
+            .cell_detail
+            .scroll(ScrollDirection::Down, ScrollAmount::FullPage);
+
+        let mut terminal = Terminal::new(TestBackend::new(5, 3)).unwrap();
+        terminal
+            .draw(|frame| {
+                CellDetail::default().render_content(
+                    frame,
+                    frame.area(),
+                    &state,
+                    Instant::now(),
+                    &DEFAULT_THEME,
+                );
+            })
+            .unwrap();
+        let text_style = Style::default().fg(DEFAULT_THEME.semantic.text.primary);
+        terminal.backend().assert_buffer_lines(
+            ["     ", "last ", "final"].map(|text| Line::styled(text, text_style)),
+        );
     }
 
     #[test]

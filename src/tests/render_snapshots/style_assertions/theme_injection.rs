@@ -105,7 +105,7 @@ mod settings_theme {
             cell.symbol() == "L" && cell.bg == DEFAULT_THEME.component.editor.completion_selected_bg
         });
         let has_light_preview_selection = has_cell(&buffer, |cell| {
-            cell.symbol() == "S" && cell.bg == LIGHT_THEME.component.editor.completion_selected_bg
+            cell.symbol() == "o" && cell.bg == LIGHT_THEME.component.editor.completion_selected_bg
         });
         let has_light_preview_focus_border = has_cell(&buffer, |cell| {
             cell.symbol() == "─" && cell.fg == LIGHT_THEME.semantic.surface.focus_border
