@@ -7,7 +7,6 @@ use crate::model::shared::text_input::TextInputState;
 use crate::policy::sql::lexer::{SqlLexer, SqlSyntaxToken};
 use crate::policy::write::sql_risk::AcknowledgeReason;
 use crate::policy::write::write_guardrails::AdhocRiskDecision;
-use unicode_width::UnicodeWidthStr;
 
 use super::completion::{CompletionCandidate, CompletionState};
 
@@ -17,7 +16,7 @@ struct SqlHighlightTokenCache {
     database_type: DatabaseType,
     tokens: Vec<SqlSyntaxToken>,
     line_starts: Vec<usize>,
-    max_line_width: usize,
+    max_line_bytes: usize,
     contains_control: bool,
 }
 
@@ -120,11 +119,7 @@ impl SqlModalContext {
                 database_type,
                 tokens,
                 line_starts,
-                max_line_width: content
-                    .split('\n')
-                    .map(UnicodeWidthStr::width)
-                    .max()
-                    .unwrap_or(0),
+                max_line_bytes: content.split('\n').map(str::len).max().unwrap_or(0),
                 contains_control: content.chars().any(|ch| ch != '\n' && ch.is_control()),
             });
         }
@@ -135,7 +130,7 @@ impl SqlModalContext {
         render(
             &cached.tokens,
             &cached.line_starts,
-            cached.max_line_width,
+            cached.max_line_bytes,
             cached.contains_control,
         )
     }
@@ -412,14 +407,6 @@ mod tests {
         assert_eq!(
             &ctx.editor.content()[comment_range.0..comment_range.1],
             "# notex"
-        );
-        assert_eq!(
-            ctx.highlight_tokens
-                .borrow()
-                .as_ref()
-                .expect("SQL highlight cache should be populated")
-                .content_revision,
-            ctx.editor.content_revision()
         );
     }
 

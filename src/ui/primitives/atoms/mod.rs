@@ -12,9 +12,7 @@ pub(crate) use icon::Icon;
 pub(crate) use key_chip::{key_chip, key_text};
 pub(crate) use panel_border::{panel_block, panel_block_highlight};
 pub(crate) use spinner::spinner_char;
-pub(crate) use sql_highlight::{
-    highlight_sql, highlight_sql_spans_from_tokens, highlight_sql_viewport_spans_at,
-};
+pub(crate) use sql_highlight::{highlight_sql, highlight_sql_viewport_spans_at};
 #[cfg(test)]
 pub(crate) use text_cursor::insert_cursor_span_with_kind;
 pub(crate) use text_cursor::{

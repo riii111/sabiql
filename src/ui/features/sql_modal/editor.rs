@@ -11,8 +11,8 @@ use crate::app::model::shared::flash_timer::FlashId;
 use crate::app::model::sql_editor::modal::SqlModalStatus;
 use crate::primitives::atoms::{
     CursorKind, ModalTextSurface, apply_yank_flash, build_modal_text_surface_lines,
-    build_modal_text_surface_lines_at, highlight_sql_spans_from_tokens,
-    highlight_sql_viewport_spans_at, render_modal_text_surface_window,
+    build_modal_text_surface_lines_at, highlight_sql_viewport_spans_at,
+    render_modal_text_surface_window,
 };
 use crate::theme::ThemePalette;
 
@@ -77,8 +77,9 @@ pub(super) fn render_editor(
     };
     let (mut lines, paragraph_scroll_row) = state.sql_modal.with_highlight_tokens(
         state.session.active_database_type_or_default(),
-        |tokens, line_starts, max_line_width, contains_control| {
-            if area.width > 0 && !contains_control && max_line_width < area.width as usize {
+        |tokens, line_starts, max_line_bytes, contains_control| {
+            // Byte length also bounds Ratatui's terminal-specific grapheme widths.
+            if area.width > 0 && !contains_control && max_line_bytes < area.width as usize {
                 let first_line = surface.scroll_row;
                 let line_spans = highlight_sql_viewport_spans_at(
                     content,
@@ -93,7 +94,14 @@ pub(super) fn render_editor(
                     0,
                 )
             } else {
-                let line_spans = highlight_sql_spans_from_tokens(content, tokens, theme);
+                let line_spans = highlight_sql_viewport_spans_at(
+                    content,
+                    tokens,
+                    line_starts,
+                    0,
+                    surface.content_line_count,
+                    theme,
+                );
                 (
                     build_modal_text_surface_lines(surface, line_spans, theme),
                     surface.scroll_row,
