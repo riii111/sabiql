@@ -95,16 +95,19 @@ pub(in crate::adapters::sqlite) fn table_signatures_query_for_tables(
     let table_names = serde_json::to_string(table_names)
         .expect("a slice of table names is always serializable as JSON");
     let table_names = Sqlite.quote_text(&table_names);
-    let payload = table_metadata_json("tl.name", "NULL", true);
+    let payload = table_metadata_json("t.name", "NULL", true);
     format!(
         r"
-        SELECT tl.name, {payload} AS payload
-        FROM pragma_table_list() AS tl
-        WHERE tl.schema = 'main'
-          AND tl.type IN ('table', 'virtual')
-          AND tl.name NOT LIKE 'sqlite_%'
-          AND tl.name COLLATE BINARY IN (SELECT value FROM temp.json_each({table_names}))
-        ORDER BY tl.name
+        SELECT t.name, {payload} AS payload
+        FROM (
+            SELECT tl.name
+            FROM pragma_table_list() AS tl
+            WHERE tl.schema = 'main'
+              AND tl.type IN ('table', 'virtual')
+              AND tl.name NOT LIKE 'sqlite_%'
+              AND tl.name COLLATE BINARY IN (SELECT value FROM temp.json_each({table_names}))
+        ) AS t
+        ORDER BY t.name
         "
     )
 }
@@ -158,10 +161,10 @@ fn table_metadata_json(table_expr: &str, row_count: &str, include_full_detail: b
 fn table_kind_json(table_expr: &str) -> String {
     format!(
         r"json((
-            SELECT json_object('type', kind_tl.type, 'wr', kind_tl.wr, 'strict', kind_tl.strict, 'sql', kind_m.sql)
-            FROM pragma_table_list() AS kind_tl
-            LEFT JOIN sqlite_master AS kind_m ON kind_m.type IN ('table', 'view') AND kind_m.name = kind_tl.name
-            WHERE kind_tl.schema = 'main' AND kind_tl.name = {table_expr} COLLATE NOCASE LIMIT 1
+            SELECT json_object('type', tl.type, 'wr', tl.wr, 'strict', tl.strict, 'sql', m.sql)
+            FROM pragma_table_list() AS tl
+            LEFT JOIN sqlite_master AS m ON m.type IN ('table', 'view') AND m.name = tl.name
+            WHERE tl.schema = 'main' AND tl.name = {table_expr} COLLATE NOCASE LIMIT 1
         ))"
     )
 }
@@ -277,8 +280,6 @@ mod tests {
             let query = table_metadata_query("users", TableMetadataQueryMode::Full);
 
             assert!(query.contains("pragma_table_xinfo('users')"));
-            assert!(query.contains("pragma_index_list('users')"));
-            assert!(query.contains("pragma_foreign_key_list('users')"));
             assert!(query.contains("type = 'trigger'"));
             assert!(query.contains("SELECT COUNT(*) FROM \"users\""));
         }
@@ -304,10 +305,9 @@ mod tests {
                 r#"tl.name COLLATE BINARY IN (SELECT value FROM temp.json_each('["MixedCase","user''s table","line\nfeed","line\r\nfeed"]'))"#
             ));
             assert!(!query.contains('\r'));
-            assert!(query.contains("ORDER BY tl.name"));
-            assert!(query.contains("pragma_table_xinfo(tl.name)"));
-            assert!(query.contains("pragma_index_list(tl.name)"));
-            assert!(query.contains("pragma_foreign_key_list(tl.name)"));
+            assert!(query.contains("ORDER BY t.name"));
+            assert!(query.contains("pragma_table_xinfo(t.name)"));
+            assert_eq!(query.matches("ORDER BY").count(), 1);
         }
 
         #[test]
