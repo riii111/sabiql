@@ -276,16 +276,48 @@ pub(crate) fn build_modal_text_surface_lines<'a>(
     lines
 }
 
+pub(crate) fn build_modal_text_surface_lines_at<'a>(
+    surface: ModalTextSurface<'_>,
+    line_spans: Vec<Vec<Span<'a>>>,
+    first_line: usize,
+    theme: &ThemePalette,
+) -> Vec<Line<'a>> {
+    if surface.content.is_empty() && first_line != 0 {
+        return vec![];
+    }
+
+    let window_surface = ModalTextSurface {
+        cursor_row: surface
+            .cursor_row
+            .checked_sub(first_line)
+            .unwrap_or(usize::MAX),
+        content_line_count: surface.content_line_count.saturating_sub(first_line),
+        scroll_row: 0,
+        ..surface
+    };
+    build_modal_text_surface_lines(window_surface, line_spans, theme)
+}
+
 pub(crate) fn render_modal_text_surface(
     frame: &mut Frame,
     area: Rect,
     surface: ModalTextSurface<'_>,
     lines: Vec<Line<'_>>,
 ) {
+    render_modal_text_surface_window(frame, area, surface, lines, surface.scroll_row);
+}
+
+pub(crate) fn render_modal_text_surface_window(
+    frame: &mut Frame,
+    area: Rect,
+    surface: ModalTextSurface<'_>,
+    lines: Vec<Line<'_>>,
+    paragraph_scroll_row: usize,
+) {
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .scroll((surface.scroll_row as u16, 0))
+            .scroll((paragraph_scroll_row as u16, 0))
             .style(surface.base_style),
         area,
     );

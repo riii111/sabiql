@@ -1,12 +1,24 @@
+use std::cell::RefCell;
 use std::time::Instant;
 
-use crate::domain::{CommandTag, DatabaseDiagnostic};
+use crate::domain::{CommandTag, DatabaseDiagnostic, DatabaseType};
 use crate::model::shared::multi_line_input::MultiLineInputState;
 use crate::model::shared::text_input::TextInputState;
+use crate::policy::sql::lexer::{SqlLexer, SqlSyntaxToken};
 use crate::policy::write::sql_risk::AcknowledgeReason;
 use crate::policy::write::write_guardrails::AdhocRiskDecision;
 
 use super::completion::{CompletionCandidate, CompletionState};
+
+#[derive(Debug, Clone)]
+struct SqlHighlightTokenCache {
+    content_revision: u64,
+    database_type: DatabaseType,
+    tokens: Vec<SqlSyntaxToken>,
+    line_starts: Vec<usize>,
+    max_line_bytes: usize,
+    contains_control: bool,
+}
 
 // Sized so that prompt + input + checkmark fits within the 80-col modal inner width (~62 cols).
 pub const HIGH_RISK_INPUT_VISIBLE_WIDTH: usize = 30;
@@ -78,11 +90,49 @@ pub struct SqlModalContext {
     pub(crate) completion: CompletionState,
     pub(crate) completion_debounce: Option<Instant>,
     active_tab: SqlModalTab,
+    highlight_tokens: RefCell<Option<SqlHighlightTokenCache>>,
 }
 
 impl SqlModalContext {
     pub fn editor(&self) -> &MultiLineInputState {
         &self.editor
+    }
+
+    pub fn with_highlight_tokens<R>(
+        &self,
+        database_type: DatabaseType,
+        render: impl FnOnce(&[SqlSyntaxToken], &[usize], usize, bool) -> R,
+    ) -> R {
+        let content_revision = self.editor.content_revision();
+        let mut cache = self.highlight_tokens.borrow_mut();
+        if cache.as_ref().is_none_or(|cached| {
+            cached.content_revision != content_revision || cached.database_type != database_type
+        }) {
+            let content = self.editor.content();
+            let tokens = SqlLexer::new(database_type).tokenize_for_highlighting(content);
+            let mut line_starts = vec![0];
+            for (byte, _) in content.match_indices('\n') {
+                line_starts.push(byte + 1);
+            }
+            *cache = Some(SqlHighlightTokenCache {
+                content_revision,
+                database_type,
+                tokens,
+                line_starts,
+                max_line_bytes: content.split('\n').map(str::len).max().unwrap_or(0),
+                contains_control: content.chars().any(|ch| ch != '\n' && ch.is_control()),
+            });
+        }
+
+        let cached = cache
+            .as_ref()
+            .expect("SQL highlight cache should be populated");
+        render(
+            &cached.tokens,
+            &cached.line_starts,
+            cached.max_line_bytes,
+            cached.contains_control,
+        )
     }
 
     #[cfg(feature = "test-support")]
@@ -310,7 +360,9 @@ impl SqlModalContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::shared::cursor::CursorMove;
     use crate::model::sql_editor::completion::{CompletionCandidate, CompletionKind};
+    use crate::policy::sql::lexer::SqlSyntaxTokenKind;
 
     fn candidate(text: &str) -> CompletionCandidate {
         CompletionCandidate {
@@ -318,6 +370,42 @@ mod tests {
             kind: CompletionKind::Keyword,
             score: 1,
         }
+    }
+
+    #[test]
+    fn highlight_tokens_reuse_cursor_moves_and_refresh_after_content_or_dialect_changes() {
+        let mut ctx = SqlModalContext::default();
+        ctx.editor.set_content("SELECT 1 # note".to_string());
+
+        let postgres_ptr =
+            ctx.with_highlight_tokens(DatabaseType::PostgreSQL, |tokens, _, _, _| tokens.as_ptr());
+        ctx.editor.move_cursor(CursorMove::Left);
+        let moved_ptr =
+            ctx.with_highlight_tokens(DatabaseType::PostgreSQL, |tokens, _, _, _| tokens.as_ptr());
+        assert_eq!(postgres_ptr, moved_ptr);
+
+        let mysql_tokens = ctx.with_highlight_tokens(DatabaseType::MySQL, |tokens, _, _, _| {
+            tokens
+                .iter()
+                .find(|token| token.start_byte == 9)
+                .expect("hash token should be present")
+                .kind
+        });
+        assert_eq!(mysql_tokens, SqlSyntaxTokenKind::Comment);
+
+        ctx.editor.set_cursor(ctx.editor.char_count());
+        ctx.editor.insert_char('x');
+        let comment_range = ctx.with_highlight_tokens(DatabaseType::MySQL, |tokens, _, _, _| {
+            let token = tokens
+                .iter()
+                .find(|token| token.start_byte == 9)
+                .expect("updated hash comment should be present");
+            (token.start_byte, token.end_byte)
+        });
+        assert_eq!(
+            &ctx.editor.content()[comment_range.0..comment_range.1],
+            "# notex"
+        );
     }
 
     mod confirmation {
