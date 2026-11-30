@@ -850,6 +850,48 @@ fn sql_modal_plan_tab_with_plan_text() {
 }
 
 #[test]
+fn scrolled_explain_plan_fills_the_last_row_above_the_status_bar() {
+    use sabiql_app::update::action::{Action, ScrollAmount, ScrollDirection, ScrollTarget};
+    use sabiql_app::update::reducer::reduce;
+
+    let mut state = create_test_state();
+    let mut terminal = create_test_terminal();
+    state.modal.set_mode(InputMode::SqlModal);
+    state.sql_modal.set_active_tab(SqlModalTab::Plan);
+    let plan = (0..100)
+        .map(|i| format!("plan row {i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.explain.set_plan(
+        plan,
+        DatabaseType::PostgreSQL,
+        false,
+        0,
+        POSTGRES_PLAN_QUERY,
+    );
+
+    reduce(
+        &mut state,
+        Action::Scroll {
+            target: ScrollTarget::ExplainPlan,
+            direction: ScrollDirection::Down,
+            amount: ScrollAmount::Line,
+        },
+        test_instant(),
+    );
+    let output = render_modal_to_string(&mut terminal, &mut state);
+    let body: Vec<_> = output
+        .lines()
+        .skip_while(|line| !line.contains("plan row"))
+        .take_while(|line| !line.contains("────"))
+        .collect();
+    assert!(!body.is_empty());
+    for (i, line) in body.iter().enumerate() {
+        assert!(line.contains(&format!("plan row {:02}", i + 1)), "{line}");
+    }
+}
+
+#[test]
 fn sql_modal_plan_tab_with_error() {
     let mut state = create_test_state();
     let mut terminal = create_test_terminal();
