@@ -88,7 +88,7 @@ pub struct DetailContentState {
     col: usize,
     column_name: String,
     original_content: String,
-    display_content: Arc<str>,
+    display_content: String,
     display_mode: DetailDisplayMode,
 }
 
@@ -123,7 +123,7 @@ impl DetailContentState {
             col,
             column_name,
             original_content,
-            display_content: display_content.into(),
+            display_content,
             display_mode,
         }
     }
@@ -161,7 +161,7 @@ impl Default for DetailContentState {
 
 #[derive(Debug, Clone)]
 pub struct ReadOnlyDetailState {
-    content: DetailContentState,
+    content: Arc<DetailContentState>,
     scroll_offset: ScrollOffset,
     visible_rows: usize,
     viewport_width: usize,
@@ -173,7 +173,7 @@ pub struct ReadOnlyDetailState {
 impl Default for ReadOnlyDetailState {
     fn default() -> Self {
         Self {
-            content: DetailContentState::default(),
+            content: Arc::default(),
             scroll_offset: ScrollOffset::default(),
             visible_rows: DEFAULT_VISIBLE_ROWS,
             viewport_width: DEFAULT_VIEWPORT_WIDTH,
@@ -211,14 +211,14 @@ impl ReadOnlyDetailState {
         display_mode: DetailDisplayMode,
     ) -> Self {
         Self {
-            content: DetailContentState::new_with_display_mode(
+            content: Arc::new(DetailContentState::new_with_display_mode(
                 row,
                 col,
                 column_name,
                 original_content,
                 display_content,
                 display_mode,
-            ),
+            )),
             active: true,
             ..Self::default()
         }
@@ -248,8 +248,8 @@ impl ReadOnlyDetailState {
         self.content.content()
     }
 
-    pub fn shared_content(&self) -> &Arc<str> {
-        &self.content.display_content
+    pub fn shared_content(&self) -> &Arc<DetailContentState> {
+        &self.content
     }
 
     pub fn original_content(&self) -> &str {

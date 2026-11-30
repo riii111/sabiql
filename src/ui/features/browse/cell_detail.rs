@@ -9,7 +9,7 @@ use ratatui::widgets::{Paragraph, Widget, Wrap};
 use unicode_casefold::UnicodeCaseFold;
 
 use crate::app::model::app_state::AppState;
-use crate::app::model::shared::detail_view::DetailDisplayMode;
+use crate::app::model::shared::detail_view::{DetailContentState, DetailDisplayMode};
 use crate::app::model::shared::flash_timer::FlashId;
 use crate::app::model::shared::render_output::CellDetailViewport;
 use crate::app::update::input::keymap::{HintSurface, KeyContext, cell_detail_hints};
@@ -24,7 +24,7 @@ pub(crate) struct CellDetail {
 }
 
 struct DetailPage {
-    content: Arc<str>,
+    content: Arc<DetailContentState>,
     highlight: Option<(usize, String)>,
     theme: ThemePalette,
     flash: bool,
