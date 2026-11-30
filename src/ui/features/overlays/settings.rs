@@ -5,17 +5,23 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 
 use crate::app::model::app_state::AppState;
+use crate::app::model::shared::render_output::{ModalTab, PaneArea};
 use crate::app::model::shared::settings::{IconMode, KeymapPreset, SettingsSection};
 use crate::app::model::shared::theme_id::ThemeId;
 use crate::features::settings::hints::settings_modal_hint_bar;
 use crate::primitives::atoms::Icon;
-use crate::primitives::molecules::{render_modal, tab_span};
+use crate::primitives::molecules::{push_modal_tab, render_modal, tab_span};
 use crate::theme::{ThemePalette, palette_for};
 
 pub(crate) struct SettingsOverlay;
 
 impl SettingsOverlay {
-    pub(crate) fn render(frame: &mut Frame, state: &AppState, theme: &ThemePalette) {
+    pub(crate) fn render(
+        frame: &mut Frame,
+        state: &AppState,
+        theme: &ThemePalette,
+        hits: &mut Vec<(ModalTab, PaneArea)>,
+    ) {
         let terminal = frame.area();
         let width = (u32::from(terminal.width) * 3 / 5).clamp(66, 110) as u16;
         let width = width.min(terminal.width);
@@ -42,11 +48,20 @@ impl SettingsOverlay {
             } else {
                 Margin::new(1, 0)
             }));
-        let tab_labels = SettingsSection::ALL
+        let mut line = Line::default();
+        for tab in SettingsSection::ALL
             .into_iter()
             .filter(|&tab| tabs.width >= 30 || tab == section)
-            .map(|tab| tab_span(format!(" {} ", tab.label()), tab == section, theme));
-        frame.render_widget(Paragraph::new(Line::from_iter(tab_labels)), tabs);
+        {
+            push_modal_tab(
+                &mut line,
+                tabs,
+                hits,
+                ModalTab::Settings(tab),
+                tab_span(format!(" {} ", tab.label()), tab == section, theme),
+            );
+        }
+        frame.render_widget(Paragraph::new(line), tabs);
 
         let [options, preview] = if side_by_side {
             Layout::horizontal([

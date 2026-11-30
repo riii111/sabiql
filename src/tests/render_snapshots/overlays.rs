@@ -1299,3 +1299,76 @@ fn sqlite_diagnostics_overlay_wrapped_scroll() {
 
     insta::assert_snapshot!(output);
 }
+
+#[test]
+fn modal_tab_clicks_follow_visible_labels_and_preserve_sql_drafts() {
+    use sabiql_app::model::shared::settings::SettingsSection;
+    use sabiql_app::ports::inbound::{InputEvent, MouseInput, MouseKind};
+    use sabiql_app::update::input::handle_event;
+    use sabiql_app::update::reducer::reduce;
+
+    let mut state = postgres_connected_state();
+    let mut terminal = create_test_terminal();
+    let mut click = |state: &mut AppState, label: &str| {
+        let screen = render_to_string(&mut terminal, state);
+        let (row, prefix) = screen
+            .lines()
+            .enumerate()
+            .find_map(|(i, line)| line.split_once(label).map(|(prefix, _)| (i, prefix)))
+            .expect("visible tab label");
+        let event = InputEvent::Mouse(MouseInput {
+            kind: MouseKind::LeftClick,
+            column: prefix.chars().count() as u16,
+            row: row as u16,
+        });
+        let action = handle_event(event, state);
+        reduce(state, action, test_instant());
+    };
+
+    state.modal.set_mode(InputMode::Settings);
+    click(&mut state, "Icons");
+    assert_eq!(state.settings.section(), SettingsSection::Icons);
+    state.modal.set_mode(InputMode::SqlModal);
+    state.sql_modal.load_query_for_editing("SELECT 42".into());
+    click(&mut state, "[Compare]");
+    assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Compare);
+    click(&mut state, "[SQL]");
+    assert!(render_to_string(&mut create_test_terminal(), &mut state).contains("SELECT 42"));
+
+    use sabiql_app::model::shared::key_sequence::{KeySequenceState, Prefix};
+    state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::G);
+    click(&mut state, "[Plan]");
+    assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
+
+    state
+        .sql_modal
+        .begin_confirming_analyze_high("SELECT 42".into(), "orders".into());
+    click(&mut state, "[SQL]");
+    assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Plan);
+}
+
+#[test]
+fn sql_completion_in_a_short_terminal_leaves_the_tab_strip_visible() {
+    let mut state = postgres_connected_state();
+    state.modal.set_mode(InputMode::SqlModal);
+    state
+        .sql_modal
+        .load_query_for_editing("select * from tes".into());
+    let candidates: Vec<_> = (0..12)
+        .map(|i| CompletionCandidate {
+            text: format!("test{i:02}"),
+            kind: CompletionKind::Table,
+            score: 100,
+        })
+        .collect();
+    state
+        .sql_modal
+        .apply_completion_update(&candidates, 17, true);
+    for _ in 0..9 {
+        state.sql_modal.completion_next();
+    }
+    let mut terminal = create_test_terminal_sized(64, 12);
+    let screen = render_to_string(&mut terminal, &mut state);
+    assert!(screen.contains("[SQL] [Plan] [Compare]"));
+    assert!(screen.contains("test09"));
+}

@@ -216,6 +216,38 @@ pub(in crate::update) fn route(state: &mut AppState, action: Action, now: Instan
             state.settings.select_previous();
             vec![]
         }
+        Action::SelectModalTab(tab) => {
+            use crate::model::shared::render_output::ModalTab;
+            use crate::model::sql_editor::modal::SqlModalStatus;
+            match (state.input_mode(), tab) {
+                (InputMode::Settings, ModalTab::Settings(section)) => {
+                    state.settings.select_section(section);
+                }
+                (InputMode::SqlModal, ModalTab::Sql(tab))
+                    if state
+                        .session
+                        .active_engine_feature_profile()
+                        .supported_sql_modal_tabs()
+                        .contains(&tab)
+                        && state.sql_modal.active_tab() != tab
+                        && matches!(
+                            state.sql_modal.status(),
+                            SqlModalStatus::Normal
+                                | SqlModalStatus::Success(_)
+                                | SqlModalStatus::Error(_)
+                                | SqlModalStatus::Editing
+                        ) =>
+                {
+                    if matches!(state.sql_modal.status(), SqlModalStatus::Editing) {
+                        state.sql_modal.enter_normal();
+                    }
+                    state.ui.key_sequence = KeySequenceState::Idle;
+                    state.sql_modal.set_active_tab(tab);
+                }
+                _ => {}
+            }
+            vec![]
+        }
         Action::SettingsNextSection => {
             state.settings.switch_next_section();
             vec![]
@@ -249,6 +281,17 @@ pub(in crate::update) fn route(state: &mut AppState, action: Action, now: Instan
             outcome,
         } => {
             browse::metadata::prefetch::table_details_cached(state, endpoint, run_id, outcome, now)
+        }
+        Action::OpenInspectorTab(tab) => {
+            if state
+                .session
+                .active_engine_feature_profile()
+                .supports_inspector_tab(tab)
+            {
+                state.focus_pane(FocusedPane::Inspector);
+                state.ui.inspector_tab = tab;
+            }
+            vec![]
         }
         Action::InspectorNextTab => {
             browse::navigation::inspector::cycle_inspector_tab(state, ListMotion::Next)

@@ -201,6 +201,10 @@ impl SettingsState {
         self.section
     }
 
+    pub(crate) fn select_section(&mut self, section: SettingsSection) {
+        self.section = section;
+    }
+
     pub fn switch_next_section(&mut self) {
         self.section = self.section.next();
     }
