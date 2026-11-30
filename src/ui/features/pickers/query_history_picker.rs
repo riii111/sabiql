@@ -3,7 +3,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, ListItem, Paragraph, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -11,6 +11,7 @@ use crate::app::model::app_state::AppState;
 use crate::app::model::shared::render_output::PickerLayout;
 use crate::app::model::sql_editor::query_history::GroupedEntry;
 use crate::domain::query_history::{Iso8601Timestamp, QueryResultStatus};
+use crate::primitives::utils::list_window::visible_table_rows;
 use crate::primitives::utils::text_utils::truncate_to_width_with;
 use crate::theme::{StatusTone, ThemePalette};
 
@@ -166,10 +167,12 @@ impl QueryHistoryPicker {
             executed_at: &ge.entry.executed_at,
         });
 
-        let items: Vec<ListItem> = grouped
+        let (visible, list_state) =
+            visible_table_rows(&grouped, list_area.height, selected_idx, scroll_offset);
+        let items: Vec<ListItem> = visible
             .iter()
             .enumerate()
-            .map(|(i, ge)| build_list_item(ge, i, selected_idx, query_max, theme))
+            .map(|(i, ge)| build_list_item(ge, Some(i) == list_state.selected(), query_max, theme))
             .collect();
 
         if let Some(pa) = preview_area {
@@ -181,15 +184,7 @@ impl QueryHistoryPicker {
         }
         drop(grouped);
 
-        render_picker_list(
-            frame,
-            list_area,
-            items,
-            ListState::default()
-                .with_selected(Some(selected_idx))
-                .with_offset(scroll_offset),
-            theme,
-        );
+        render_picker_list(frame, list_area, items, list_state, theme);
         PickerLayout {
             pane_height: list_area.height,
             filter_visible_width: visible_width,
@@ -199,8 +194,7 @@ impl QueryHistoryPicker {
 
 fn build_list_item(
     ge: &GroupedEntry<'_>,
-    i: usize,
-    selected_idx: usize,
+    is_selected: bool,
     query_max: usize,
     theme: &ThemePalette,
 ) -> ListItem<'static> {
@@ -220,7 +214,7 @@ fn build_list_item(
     if ge.match_byte_offsets.is_empty() {
         spans.push(Span::styled(
             truncated.clone(),
-            Style::default().fg(if i == selected_idx {
+            Style::default().fg(if is_selected {
                 theme.semantic.text.primary
             } else {
                 theme.semantic.text.secondary
@@ -237,7 +231,7 @@ fn build_list_item(
                     .any(|index| (offset..end).contains(index));
             let color = if is_match {
                 theme.semantic.text.accent
-            } else if i == selected_idx {
+            } else if is_selected {
                 theme.semantic.text.primary
             } else {
                 theme.semantic.text.secondary
@@ -317,9 +311,10 @@ fn render_preview(
     lines.push(Line::from(meta_spans));
     lines.push(Line::raw(""));
 
-    for sql_line in pd.query.lines() {
+    let max_sql_lines = usize::from(inner.height).saturating_sub(lines.len());
+    for sql_line in pd.query.lines().take(max_sql_lines) {
         lines.push(Line::styled(
-            sql_line.to_string(),
+            sql_line,
             Style::default().fg(theme.semantic.text.primary),
         ));
     }

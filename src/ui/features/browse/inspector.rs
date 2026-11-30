@@ -16,6 +16,7 @@ use crate::app::model::shared::flash_timer::{FlashId, FlashTimerStore};
 use crate::app::model::shared::focused_pane::FocusedPane;
 use crate::app::model::shared::inspector_tab::InspectorTab;
 use crate::app::model::shared::motion::ScrolledPane;
+use crate::app::model::shared::render_output::{InspectorLayout, PaneArea};
 use crate::app::model::shared::settings::IconMode;
 use crate::app::model::shared::viewport::{
     ColumnWidthConfig, MAX_COL_WIDTH, SelectionContext, ViewportPlan, select_viewport_columns,
@@ -24,7 +25,6 @@ use crate::app::model::shared::viewport::{
 use crate::app::policy::column::column_generation_kind_label;
 use crate::primitives::atoms::Icon;
 use crate::primitives::atoms::{apply_yank_flash, panel_block};
-use crate::primitives::molecules::tab_span;
 use crate::primitives::utils::text_utils::{
     MIN_COL_WIDTH, PADDING, calculate_header_min_widths, truncate_to_width, truncate_with_offset,
 };
@@ -52,14 +52,15 @@ impl Inspector {
         state: &AppState,
         now: Instant,
         theme: &ThemePalette,
-    ) -> ViewportPlan {
+    ) -> InspectorLayout {
         let is_focused = state.ui.focused_pane() == FocusedPane::Inspector;
         let [tab_area, content_area] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
         let view_model = state.inspector_view_model();
 
-        Self::render_tab_bar(frame, tab_area, view_model.active_tab(), state, theme);
-        Self::render_content(
+        let tab_areas =
+            Self::render_tab_bar(frame, tab_area, view_model.active_tab(), state, theme);
+        let viewport_plan = Self::render_content(
             frame,
             content_area,
             state,
@@ -67,7 +68,12 @@ impl Inspector {
             is_focused,
             now,
             theme,
-        )
+        );
+        InspectorLayout {
+            viewport_plan,
+            tab_areas,
+            pane_height: area.height,
+        }
     }
 
     fn render_tab_bar(
@@ -76,30 +82,84 @@ impl Inspector {
         active_tab: InspectorTab,
         state: &AppState,
         theme: &ThemePalette,
-    ) {
-        let tabs: Vec<Span> = state
+    ) -> Vec<(InspectorTab, PaneArea)> {
+        let tabs = state
             .session
             .active_engine_feature_profile()
-            .supported_inspector_tabs()
-            .iter()
-            .enumerate()
-            .flat_map(|(i, tab)| {
-                let mut spans = vec![];
-                if i > 0 {
-                    spans.push(Span::raw(" "));
-                }
-                spans.push(tab_span(
-                    format!("[{}]", tab.display_name()),
-                    *tab == active_tab,
-                    theme,
-                ));
-                spans
-            })
-            .collect();
+            .supported_inspector_tabs();
+        let full_label = |tab: InspectorTab| match tab {
+            InspectorTab::Columns => "Columns",
+            InspectorTab::Indexes => "Indexes",
+            InspectorTab::ForeignKeys => "Foreign keys",
+            InspectorTab::Triggers => "Triggers",
+            _ => tab.display_name(),
+        };
+        let width = usize::from(area.width);
+        // Two end cells per tab and one gap between tabs. All captions are ASCII.
+        let strip_width = |label: fn(InspectorTab) -> &'static str| {
+            tabs.iter()
+                .map(|&tab| label(tab).len() + 3)
+                .sum::<usize>()
+                .saturating_sub(1)
+        };
+        let label: fn(InspectorTab) -> &'static str = if strip_width(full_label) <= width {
+            full_label
+        } else {
+            InspectorTab::display_name
+        };
 
-        let line = Line::from(tabs);
-        let paragraph = Paragraph::new(line);
-        frame.render_widget(paragraph, area);
+        let mut hits = Vec::with_capacity(tabs.len());
+        let mut draw = |tab, caption: String, rect: Rect| {
+            let style = if tab == active_tab {
+                theme.picker_selected_style()
+            } else {
+                Style::default().fg(theme.semantic.text.secondary)
+            };
+            frame.render_widget(Span::styled(caption, style), rect);
+            hits.push((
+                tab,
+                PaneArea {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                },
+            ));
+        };
+        if strip_width(label) <= width {
+            let mut x = area.x;
+            for &tab in tabs {
+                let label = label(tab);
+                let caption = if tab == active_tab {
+                    format!("[{label}]")
+                } else {
+                    format!(" {label} ")
+                };
+                let rect = Rect::new(x, area.y, caption.len() as u16, area.height);
+                draw(tab, caption, rect);
+                x = rect.right().saturating_add(1);
+            }
+        } else {
+            let engine = state.session.active_engine_feature_profile();
+            let arrow_width = (area.width / 3).min(3);
+            let [prev, current, next] = Layout::horizontal([
+                Constraint::Length(arrow_width),
+                Constraint::Fill(1),
+                Constraint::Length(arrow_width),
+            ])
+            .areas(area);
+            let name = if full_label(active_tab).len() + 2 <= usize::from(current.width) {
+                full_label(active_tab)
+            } else {
+                active_tab.display_name()
+            };
+            if tabs.len() > 1 {
+                draw(engine.prev_inspector_tab(active_tab), "‹".into(), prev);
+                draw(engine.next_inspector_tab(active_tab), "›".into(), next);
+            }
+            draw(active_tab, format!("[{name}]"), current);
+        }
+        hits
     }
 
     fn render_content(

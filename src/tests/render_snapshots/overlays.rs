@@ -563,7 +563,7 @@ fn settings_overlay() {
     state.settings.open(state.ui.theme_id);
     state.modal.set_mode(InputMode::Settings);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -580,6 +580,32 @@ fn settings_overlay_keymap() {
     let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
+}
+
+#[test]
+fn settings_preview_follows_unsaved_icon_choice_in_both_layouts() {
+    let mut state = postgres_connected_state();
+    state.settings.open(state.ui.theme_id);
+    state.settings.switch_previous_section();
+    state.settings.select_next(); // Unicode -> ASCII
+    state.modal.set_mode(InputMode::Settings);
+
+    for width in [80, 40] {
+        let mut terminal = create_test_terminal_sized(width, 24);
+        let output = render_modal_to_string(&mut terminal, &mut state);
+        assert!(output.contains("▸ ASCII"));
+        assert!(output.contains("Unicode  saved"));
+        assert!(output.contains("T orders"));
+        assert!(output.contains("P id"));
+        assert!(output.contains("C total"));
+        if width == 40 {
+            assert!(output.contains("Enter Apply  Tab Section  Esc Cancel"));
+        }
+    }
+    let mut terminal = create_test_terminal_sized(48, 8);
+    let output = render_modal_to_string(&mut terminal, &mut state);
+    assert!(output.contains("▸ ASCII"));
+    assert!(!output.contains("Schema preview"));
 }
 
 #[test]
@@ -723,6 +749,27 @@ fn query_history_picker_fits_sql_after_tabs_before_the_ellipsis() {
     let output = render_to_string(&mut terminal, &mut state);
 
     assert!(output.contains("✓ SELECT 42…"), "{output}");
+}
+
+#[test]
+fn scrolling_query_history_keeps_the_highlight_and_preview_on_the_same_entry() {
+    let queries: Vec<_> = (0..20)
+        .map(|i| format!("SELECT {i:02}\nFROM table_{i:02}"))
+        .collect();
+    let queries: Vec<_> = queries.iter().map(String::as_str).collect();
+    let mut state = query_history_with_entries(&queries);
+    let mut terminal = create_test_terminal();
+    render_modal_to_string(&mut terminal, &mut state);
+    for _ in 0..13 {
+        state.query_history_picker.select_next();
+    }
+
+    let output = render_modal_to_string(&mut terminal, &mut state);
+    let (list, preview) = output.split_once(" Preview ").unwrap();
+    assert!(list.contains("▸ ✓ SELECT 06 FROM table_06"), "{list}");
+    assert!(!list.contains("SELECT 19"), "{list}");
+    assert!(preview.contains("SELECT 06"), "{preview}");
+    assert!(preview.contains("FROM table_06"), "{preview}");
 }
 
 #[test]
@@ -1251,4 +1298,77 @@ fn sqlite_diagnostics_overlay_wrapped_scroll() {
     let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
+}
+
+#[test]
+fn modal_tab_clicks_follow_visible_labels_and_preserve_sql_drafts() {
+    use sabiql_app::model::shared::settings::SettingsSection;
+    use sabiql_app::ports::inbound::{InputEvent, MouseInput, MouseKind};
+    use sabiql_app::update::input::handle_event;
+    use sabiql_app::update::reducer::reduce;
+
+    let mut state = postgres_connected_state();
+    let mut terminal = create_test_terminal();
+    let mut click = |state: &mut AppState, label: &str| {
+        let screen = render_to_string(&mut terminal, state);
+        let (row, prefix) = screen
+            .lines()
+            .enumerate()
+            .find_map(|(i, line)| line.split_once(label).map(|(prefix, _)| (i, prefix)))
+            .expect("visible tab label");
+        let event = InputEvent::Mouse(MouseInput {
+            kind: MouseKind::LeftClick,
+            column: prefix.chars().count() as u16,
+            row: row as u16,
+        });
+        let action = handle_event(event, state);
+        reduce(state, action, test_instant());
+    };
+
+    state.modal.set_mode(InputMode::Settings);
+    click(&mut state, "Icons");
+    assert_eq!(state.settings.section(), SettingsSection::Icons);
+    state.modal.set_mode(InputMode::SqlModal);
+    state.sql_modal.load_query_for_editing("SELECT 42".into());
+    click(&mut state, "[Compare]");
+    assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Compare);
+    click(&mut state, "[SQL]");
+    assert!(render_to_string(&mut create_test_terminal(), &mut state).contains("SELECT 42"));
+
+    use sabiql_app::model::shared::key_sequence::{KeySequenceState, Prefix};
+    state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::G);
+    click(&mut state, "[Plan]");
+    assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
+
+    state
+        .sql_modal
+        .begin_confirming_analyze_high("SELECT 42".into(), "orders".into());
+    click(&mut state, "[SQL]");
+    assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Plan);
+}
+
+#[test]
+fn sql_completion_in_a_short_terminal_leaves_the_tab_strip_visible() {
+    let mut state = postgres_connected_state();
+    state.modal.set_mode(InputMode::SqlModal);
+    state
+        .sql_modal
+        .load_query_for_editing("select * from tes".into());
+    let candidates: Vec<_> = (0..12)
+        .map(|i| CompletionCandidate {
+            text: format!("test{i:02}"),
+            kind: CompletionKind::Table,
+            score: 100,
+        })
+        .collect();
+    state
+        .sql_modal
+        .apply_completion_update(&candidates, 17, true);
+    for _ in 0..9 {
+        state.sql_modal.completion_next();
+    }
+    let mut terminal = create_test_terminal_sized(64, 12);
+    let screen = render_to_string(&mut terminal, &mut state);
+    assert!(screen.contains("[SQL] [Plan] [Compare]"));
+    assert!(screen.contains("test09"));
 }

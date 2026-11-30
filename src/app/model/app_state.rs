@@ -229,6 +229,7 @@ impl AppState {
             self.ui.explorer_horizontal_offset = self.ui.explorer_horizontal_offset.min(max_offset);
         }
         self.ui.inspector_pane_height = layout.inspector.pane_height;
+        self.ui.inspector_tab_areas = layout.inspector.tab_areas;
         let previous_visible_rows = self.result_visible_rows();
         self.ui.set_result_pane_height(layout.result.pane_height);
         if layout.pane_areas.result.is_some() {
@@ -303,6 +304,7 @@ impl AppState {
     }
 
     fn apply_overlay_layout(&mut self, layout: OverlayLayout) {
+        self.ui.modal_tab_areas = layout.tab_areas;
         self.confirm_dialog.apply_preview_metrics(
             layout.confirm_preview.viewport_height,
             layout.confirm_preview.content_height,
@@ -1118,6 +1120,7 @@ mod tests {
                             ..ViewportPlan::default()
                         },
                         pane_height: 30,
+                        ..InspectorLayout::default()
                     },
                     ..BrowseLayout::default()
                 },

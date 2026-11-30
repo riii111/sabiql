@@ -553,3 +553,33 @@ fn nerd_font_marks_columns_and_keys_in_the_schema_browser() {
 
     insta::assert_snapshot!(output);
 }
+
+#[test]
+fn clicking_visible_inspector_tabs_and_compact_arrows_opens_their_content() {
+    use sabiql_app::ports::inbound::{InputEvent, MouseInput, MouseKind};
+    use sabiql_app::update::input::handle_event;
+    use sabiql_app::update::reducer::reduce;
+
+    for (width, target) in [(165, "Columns"), (68, "Cols"), (40, "›")] {
+        let mut state = table_detail_loaded_state();
+        state.focus_pane(FocusedPane::Result);
+        state.ui.inspector_tab = InspectorTab::Info;
+        let mut terminal = create_test_terminal_sized(width, 24);
+        let output = render_to_string(&mut terminal, &mut state);
+        let strip = output.lines().nth(1).unwrap();
+        let (prefix, _) = strip.split_once(target).expect("target on the tab strip");
+        let click = InputEvent::Mouse(MouseInput {
+            kind: MouseKind::LeftClick,
+            column: prefix.chars().count() as u16,
+            row: 1,
+        });
+
+        let action = handle_event(click, &state);
+        reduce(&mut state, action, test_instant());
+
+        assert_eq!(state.ui.focused_pane(), FocusedPane::Inspector);
+        assert_eq!(state.ui.inspector_tab, InspectorTab::Columns);
+        let selected = render_to_string(&mut terminal, &mut state);
+        assert!(selected.lines().nth(1).unwrap().contains("[Col"));
+    }
+}
