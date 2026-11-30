@@ -1,13 +1,12 @@
 use std::borrow::Cow;
 
 use ratatui::widgets::Cell;
-use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::model::shared::viewport::{
     ColumnWidthConfig, SelectionContext, ViewportPlan, select_viewport_columns,
 };
-use crate::primitives::utils::text_utils::take_within_width;
+use crate::primitives::utils::text_utils::{take_within_width, visible_grapheme_indices};
 
 #[derive(Clone, Copy)]
 pub(super) struct GridColumn {
@@ -35,7 +34,7 @@ impl GridColumn {
 
         let mut skip = usize::from(self.hidden_left);
         let line = text.split('\n').next().unwrap_or_default();
-        for (i, grapheme) in line.grapheme_indices(true) {
+        for (i, grapheme) in visible_grapheme_indices(line) {
             if skip == 0 {
                 return Cell::from(take_within_width(&line[i..], usize::from(self.width)));
             }
@@ -129,7 +128,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clipped_wide_grapheme_keeps_following_text_aligned() {
+    fn clipped_graphemes_keep_following_text_aligned() {
         let column = GridColumn {
             width: 3,
             content_width: 4,
@@ -138,5 +137,6 @@ mod tests {
         };
         assert_eq!(column.cell("👩‍💻ab"), Cell::from(" ab"));
         assert_eq!(column.cell("abcd"), Cell::from("bcd"));
+        assert_eq!(column.cell("\tabcd"), Cell::from("bcd"));
     }
 }

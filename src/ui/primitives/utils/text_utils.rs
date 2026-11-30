@@ -39,16 +39,19 @@ pub(crate) fn truncate_to_width(s: &str, max_width: usize) -> String {
     truncate_to_width_with(s, max_width, "...")
 }
 
-pub(crate) fn take_within_width(s: &str, budget: usize) -> String {
+// Ratatui omits control characters, so they consume no display cells at either clip edge.
+pub(crate) fn visible_grapheme_indices(s: &str) -> impl Iterator<Item = (usize, &str)> {
     use unicode_segmentation::UnicodeSegmentation;
+
+    s.grapheme_indices(true)
+        .filter(|(_, grapheme)| !grapheme.contains(char::is_control))
+}
+
+pub(crate) fn take_within_width(s: &str, budget: usize) -> String {
     use unicode_width::UnicodeWidthStr;
 
     let mut used = 0;
-    for (index, grapheme) in s.grapheme_indices(true) {
-        // Ratatui omits control characters, so they consume no display cells.
-        if grapheme.contains(char::is_control) {
-            continue;
-        }
+    for (index, grapheme) in visible_grapheme_indices(s) {
         used += grapheme.width();
         if used > budget {
             return s[..index].to_string();
