@@ -9,7 +9,7 @@ use crate::theme::ThemePalette;
 
 pub(super) fn render_completion_popup(
     frame: &mut Frame,
-    modal_area: Rect,
+    inner: Rect,
     editor_area: Rect,
     state: &AppState,
     theme: &ThemePalette,
@@ -18,21 +18,27 @@ pub(super) fn render_completion_popup(
     let scroll_row = state.sql_modal.editor().scroll_row();
 
     let completion = state.sql_modal.completion();
-    let max_items = 8;
+    // The title holds clickable tabs. Keep the popup and its selected candidate inside the modal.
+    let max_items = usize::from(inner.height.saturating_sub(2)).min(8);
+    if max_items == 0 {
+        return;
+    }
     let visible_count = completion.candidates.len().min(max_items);
     let popup_height = (visible_count as u16) + 2;
-    let popup_width = 45u16.min(modal_area.width);
+    let popup_width = 45u16.min(inner.width);
 
-    let popup_x = if modal_area.width < popup_width {
-        modal_area.x
+    let popup_x = if inner.width < popup_width {
+        inner.x
     } else {
-        (editor_area.x + cursor_col as u16).min(modal_area.right().saturating_sub(popup_width))
+        (editor_area.x + cursor_col as u16).min(inner.right().saturating_sub(popup_width))
     };
     let visible_row = cursor_row.saturating_sub(scroll_row);
     let cursor_screen_y = editor_area.y + visible_row as u16;
 
-    let popup_y = if cursor_screen_y + 1 + popup_height > modal_area.bottom() {
-        cursor_screen_y.saturating_sub(popup_height)
+    let popup_y = if cursor_screen_y + 1 + popup_height > inner.bottom() {
+        cursor_screen_y
+            .saturating_sub(popup_height)
+            .clamp(inner.y, inner.bottom() - popup_height)
     } else {
         cursor_screen_y + 1
     };

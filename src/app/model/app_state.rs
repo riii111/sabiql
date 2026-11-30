@@ -304,6 +304,7 @@ impl AppState {
     }
 
     fn apply_overlay_layout(&mut self, layout: OverlayLayout) {
+        self.ui.modal_tab_areas = layout.tab_areas;
         self.confirm_dialog.apply_preview_metrics(
             layout.confirm_preview.viewport_height,
             layout.confirm_preview.content_height,

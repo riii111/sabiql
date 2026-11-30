@@ -8,6 +8,13 @@ use crate::update::input::keymap::{KeyContext, key_action};
 pub(super) fn handle_mouse_event(input: MouseInput, state: &AppState) -> Action {
     if state.input_mode() == InputMode::Normal {
         browse_mouse_action(input, state)
+    } else if input.kind == MouseKind::LeftClick {
+        state
+            .ui
+            .modal_tab_areas
+            .iter()
+            .find(|(_, area)| area.contains(input.column, input.row))
+            .map_or(Action::None, |(tab, _)| Action::SelectModalTab(*tab))
     } else {
         modal_wheel_action(input.kind, state)
     }
