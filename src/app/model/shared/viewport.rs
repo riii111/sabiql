@@ -298,21 +298,24 @@ fn select_fixed_columns(
 // A single column always counts as fitting (it renders truncated); squeezing
 // every column to its header width instead would disable scrolling entirely.
 pub fn calculate_viewport_column_count(ideal_widths: &[u16], available_width: u16) -> usize {
-    if ideal_widths.is_empty() {
-        return 0;
-    }
-
-    for n in (2..=ideal_widths.len()).rev() {
-        let all_windows_fit = (0..=ideal_widths.len() - n).all(|start| {
-            let window = &ideal_widths[start..start + n];
-            total_width_with_separators(window) <= u64::from(available_width)
-        });
-        if all_windows_fit {
-            return n;
+    // Count a trailing separator for every column and allow one extra cell.
+    let budget = u32::from(available_width) + 1;
+    let mut cells = 0;
+    let mut first = 0;
+    let mut count = ideal_widths.len();
+    for (last, &width) in ideal_widths.iter().enumerate() {
+        cells += u32::from(width) + 1;
+        while cells > budget {
+            // This window is too wide, so at most one fewer column fits everywhere.
+            count = count.min(last - first);
+            if count <= 1 {
+                return 1;
+            }
+            cells -= u32::from(ideal_widths[first]) + 1;
+            first += 1;
         }
     }
-
-    1
+    count
 }
 
 // Order-sensitive: max_offset depends on suffix widths, so reordered columns
@@ -378,11 +381,15 @@ pub fn calculate_max_offset(
     available_width: u16,
 ) -> usize {
     let count_based = ideal_widths.len().saturating_sub(viewport_column_count);
-    (0..=count_based)
-        .find(|&offset| {
-            total_width_with_separators(&ideal_widths[offset..]) <= u64::from(available_width)
-        })
-        .unwrap_or(count_based)
+    let budget = u32::from(available_width) + 1;
+    let mut cells = 0;
+    for (index, &width) in ideal_widths.iter().enumerate().rev() {
+        cells += u32::from(width) + 1;
+        if cells > budget {
+            return (index + 1).min(count_based);
+        }
+    }
+    0
 }
 
 pub fn calculate_next_column_offset(current_offset: usize, max_offset: usize) -> usize {
