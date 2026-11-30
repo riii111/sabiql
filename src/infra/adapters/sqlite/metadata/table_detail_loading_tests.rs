@@ -173,49 +173,59 @@ async fn completion_batch_preserves_each_table_kind_info() {
 }
 
 #[tokio::test]
-async fn completion_batch_distinguishes_lf_and_crlf_table_names() {
+async fn completion_batch_distinguishes_lf_and_crlf_names_across_database_encodings() {
     let lf_name = "line\nfeed";
     let crlf_name = "line\r\nfeed";
-    let setup = format!(
-        "CREATE TABLE \"{lf_name}\" (lf_column TEXT); CREATE TABLE \"{crlf_name}\" (crlf_column TEXT);"
-    );
-    let (_dir, dsn) = test_support::make_sqlite_db(&setup);
-    let adapter = SqliteAdapter::new();
+    for encoding in ["UTF-8", "UTF-16le", "UTF-16be"] {
+        let setup = format!(
+            "PRAGMA encoding='{encoding}'; CREATE TABLE users (id INTEGER); CREATE TABLE \"{lf_name}\" (lf_column TEXT); CREATE TABLE \"{crlf_name}\" (crlf_column TEXT);"
+        );
+        let (_dir, dsn) = test_support::make_sqlite_db(&setup);
+        let adapter = SqliteAdapter::new();
 
-    let details = adapter
-        .fetch_table_columns_and_fks_batch(
-            &dsn,
-            &[
-                ("main".to_string(), crlf_name.to_string()),
-                ("main".to_string(), lf_name.to_string()),
-            ],
-        )
-        .await
-        .unwrap();
+        let details = adapter
+            .fetch_table_columns_and_fks_batch(
+                &dsn,
+                &[
+                    ("main".to_string(), crlf_name.to_string()),
+                    ("main".to_string(), "users".to_string()),
+                    ("main".to_string(), lf_name.to_string()),
+                ],
+            )
+            .await
+            .unwrap();
 
-    assert_eq!(details.len(), 2);
-    let lf = details
-        .iter()
-        .find(|detail| detail.name == lf_name)
-        .unwrap();
-    let crlf = details
-        .iter()
-        .find(|detail| detail.name == crlf_name)
-        .unwrap();
-    assert_eq!(
-        lf.columns
+        assert_eq!(details.len(), 3, "encoding: {encoding}");
+        let users = details
             .iter()
-            .map(|column| column.name.as_str())
-            .collect::<Vec<_>>(),
-        ["lf_column"]
-    );
-    assert_eq!(
-        crlf.columns
+            .find(|detail| detail.name == "users")
+            .unwrap();
+        let lf = details
             .iter()
-            .map(|column| column.name.as_str())
-            .collect::<Vec<_>>(),
-        ["crlf_column"]
-    );
+            .find(|detail| detail.name == lf_name)
+            .unwrap();
+        let crlf = details
+            .iter()
+            .find(|detail| detail.name == crlf_name)
+            .unwrap();
+        assert_eq!(users.columns[0].name, "id", "encoding: {encoding}");
+        assert_eq!(
+            lf.columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            ["lf_column"],
+            "encoding: {encoding}"
+        );
+        assert_eq!(
+            crlf.columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            ["crlf_column"],
+            "encoding: {encoding}"
+        );
+    }
 }
 
 #[tokio::test]

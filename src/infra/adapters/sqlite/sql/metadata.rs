@@ -92,11 +92,9 @@ pub(in crate::adapters::sqlite) fn table_metadata_query(
 pub(in crate::adapters::sqlite) fn table_signatures_query_for_tables(
     table_names: &[&str],
 ) -> String {
-    let table_names = table_names
-        .iter()
-        .map(|name| format!("CAST({} AS TEXT)", Sqlite.blob_literal(name.as_bytes())))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let table_names = serde_json::to_string(table_names)
+        .expect("a slice of table names is always serializable as JSON");
+    let table_names = Sqlite.quote_text(&table_names);
     let payload = table_metadata_json("tl.name", "NULL", true);
     format!(
         r"
@@ -105,7 +103,7 @@ pub(in crate::adapters::sqlite) fn table_signatures_query_for_tables(
         WHERE tl.schema = 'main'
           AND tl.type IN ('table', 'virtual')
           AND tl.name NOT LIKE 'sqlite_%'
-          AND tl.name COLLATE BINARY IN ({table_names})
+          AND tl.name COLLATE BINARY IN (SELECT value FROM json_each({table_names}))
         ORDER BY tl.name
         "
     )
@@ -303,9 +301,8 @@ mod tests {
             ]);
 
             assert!(query.contains(
-                "tl.name COLLATE BINARY IN (CAST(X'4D6978656443617365' AS TEXT), CAST(X'757365722773207461626C65' AS TEXT), CAST(X'6C696E650A66656564' AS TEXT), CAST(X'6C696E650D0A66656564' AS TEXT))"
+                r#"tl.name COLLATE BINARY IN (SELECT value FROM json_each('["MixedCase","user''s table","line\nfeed","line\r\nfeed"]'))"#
             ));
-            assert!(!query.contains("user's table"));
             assert!(!query.contains('\r'));
             assert!(query.contains("ORDER BY tl.name"));
             assert!(query.contains("pragma_table_xinfo(tl.name)"));
