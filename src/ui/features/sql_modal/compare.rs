@@ -22,7 +22,7 @@ pub(super) fn render(
     state: &AppState,
     now: Instant,
     theme: &ThemePalette,
-) -> u16 {
+) -> usize {
     let can_yank = state.explain.can_yank_compare();
     let (left, right) = state.explain.compare_slots();
     let scroll_offset = state.explain.compare_scroll_offset();
@@ -55,21 +55,29 @@ pub(super) fn render(
         flash_mask.push(false);
     }
 
-    let max_scroll = lines.len().saturating_sub(area.height as usize);
-    let clamped = scroll_offset.min(max_scroll);
-    let mut visible: Vec<Line> = lines.into_iter().skip(clamped).collect();
-    let visible_mask: Vec<bool> = flash_mask.into_iter().skip(clamped).collect();
+    let max_scroll = super::scroll::max_line_scroll(lines.len(), area, lines.iter().rev().cloned());
+    let offset = scroll_offset.min(max_scroll);
+    let (first_line, within_last_line) = super::scroll::line_scroll_position(offset, lines.len());
+    let end = (first_line + usize::from(area.height)).min(lines.len());
+    lines.truncate(end);
+    lines.drain(..first_line);
 
     let flash_active = can_yank && state.flash_timers.is_active(FlashId::SqlModal, now);
-    apply_yank_flash_masked(&mut visible, flash_active, &visible_mask, theme);
+    apply_yank_flash_masked(
+        &mut lines,
+        flash_active,
+        &flash_mask[first_line..end],
+        theme,
+    );
 
     frame.render_widget(
-        Paragraph::new(visible)
+        Paragraph::new(lines)
             .style(Style::default().fg(theme.semantic.text.primary))
-            .wrap(Wrap { trim: false }),
+            .wrap(Wrap { trim: false })
+            .scroll((within_last_line, 0)),
         area,
     );
-    area.height
+    max_scroll
 }
 
 fn push_empty(lines: &mut Vec<Line>, flash_mask: &mut Vec<bool>) {

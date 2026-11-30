@@ -26,7 +26,8 @@ use crate::model::shared::message::MessageState;
 use crate::model::shared::modal::ModalState;
 use crate::model::shared::motion::{MotionState, ScrolledPane};
 use crate::model::shared::render_output::{
-    BrowseLayout, DetailLayout, InputLayout, OverlayLayout, PickerLayouts, RenderOutput,
+    BrowseLayout, DetailLayout, ExplainScrollLimit, InputLayout, OverlayLayout, PickerLayouts,
+    RenderOutput,
 };
 use crate::model::shared::settings::SettingsState;
 use crate::model::shared::text_input::TextInputState;
@@ -317,8 +318,10 @@ impl AppState {
             layout.confirm_preview.content_height,
             layout.confirm_preview.scroll,
         );
-        if let Some(height) = layout.explain_compare_viewport_height {
-            self.explain.set_compare_viewport_height(height);
+        match layout.explain_scroll_limit {
+            Some(ExplainScrollLimit::Plan(max)) => self.explain.set_plan_scroll_limit(max),
+            Some(ExplainScrollLimit::Compare(max)) => self.explain.set_compare_scroll_limit(max),
+            None => {}
         }
         if let (Some(content), Some(viewport)) = (
             layout.sqlite_diagnostics_content_line_count,
@@ -1181,11 +1184,11 @@ mod tests {
         }
 
         #[test]
-        fn explain_compare_height_changes_only_when_present() {
+        fn explain_compare_scroll_limit_changes_only_when_present() {
             let mut state = make_state();
             let output = RenderOutput {
                 overlays: OverlayLayout {
-                    explain_compare_viewport_height: Some(12),
+                    explain_scroll_limit: Some(ExplainScrollLimit::Compare(12)),
                     ..OverlayLayout::default()
                 },
                 ..RenderOutput::default()
@@ -1194,7 +1197,7 @@ mod tests {
             state.apply_render_output(output);
             state.apply_render_output(RenderOutput::default());
 
-            assert_eq!(state.explain.compare_viewport_height, Some(12));
+            assert_eq!(state.explain.compare_max_scroll(24), 12);
         }
     }
 

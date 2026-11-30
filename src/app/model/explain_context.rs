@@ -43,7 +43,9 @@ pub struct ExplainContext {
     pub(crate) right: Option<CompareSlot>,
     pub(crate) compare_scroll_offset: ScrollOffset,
 
-    pub(crate) compare_viewport_height: Option<u16>,
+    line_count: usize,
+    plan_scroll_limit: Option<usize>,
+    compare_scroll_limit: Option<usize>,
     pub(crate) confirm_scroll_offset: ScrollOffset,
 }
 
@@ -104,6 +106,9 @@ impl ExplainContext {
         execution_time_ms: u64,
         query: &str,
     ) {
+        self.line_count = text.lines().count();
+        self.plan_scroll_limit = None;
+        self.compare_scroll_limit = None;
         let parsed = match database_type {
             DatabaseType::PostgreSQL | DatabaseType::SQLite => {
                 explain_plan::parse_explain_text(&text, is_analyze, execution_time_ms)
@@ -132,12 +137,20 @@ impl ExplainContext {
     }
 
     pub fn set_error(&mut self, error: String) {
+        self.line_count = error.lines().count();
+        self.plan_scroll_limit = None;
         self.surface = ExplainSurface::Error(error);
         self.scroll_offset.set(0);
     }
 
-    pub fn set_compare_viewport_height(&mut self, height: u16) {
-        self.compare_viewport_height = Some(height);
+    pub(super) fn set_plan_scroll_limit(&mut self, max: usize) {
+        self.plan_scroll_limit = Some(max);
+        self.scroll_offset.clamp(max);
+    }
+
+    pub(super) fn set_compare_scroll_limit(&mut self, max: usize) {
+        self.compare_scroll_limit = Some(max);
+        self.compare_scroll_offset.clamp(max);
     }
 
     pub fn reset_for_new_run(&mut self) {
@@ -155,9 +168,7 @@ impl ExplainContext {
     }
 
     pub fn line_count(&self) -> usize {
-        self.plan_text()
-            .or_else(|| self.error())
-            .map_or(0, |text| text.lines().count())
+        self.line_count
     }
 
     // blank + verdict + blank + reasons(3) + blank + separator + blank + slot header + detail + thin_sep
@@ -183,11 +194,18 @@ impl ExplainContext {
         sql_modal_visible_rows(terminal_height)
     }
 
+    pub fn plan_max_scroll(&self, terminal_height: u16) -> usize {
+        self.plan_scroll_limit.unwrap_or_else(|| {
+            self.line_count()
+                .saturating_sub(Self::modal_inner_height(terminal_height))
+        })
+    }
+
     pub fn compare_max_scroll(&self, terminal_height: u16) -> usize {
-        let viewport = self
-            .compare_viewport_height
-            .map_or_else(|| Self::modal_inner_height(terminal_height), |h| h as usize);
-        self.compare_line_count().saturating_sub(viewport)
+        self.compare_scroll_limit.unwrap_or_else(|| {
+            self.compare_line_count()
+                .saturating_sub(Self::modal_inner_height(terminal_height))
+        })
     }
 
     fn current_slot(&self) -> Option<&CompareSlot> {

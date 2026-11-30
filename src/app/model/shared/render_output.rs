@@ -138,11 +138,16 @@ pub enum ModalTab {
     Sql(SqlModalTab),
 }
 
+pub enum ExplainScrollLimit {
+    Plan(usize),
+    Compare(usize),
+}
+
 #[derive(Default)]
 pub struct OverlayLayout {
     pub tab_areas: Vec<(ModalTab, PaneArea)>,
     pub confirm_preview: ConfirmPreviewLayout,
-    pub explain_compare_viewport_height: Option<u16>,
+    pub explain_scroll_limit: Option<ExplainScrollLimit>,
     pub sqlite_diagnostics_content_line_count: Option<usize>,
     pub sqlite_diagnostics_viewport_height: Option<usize>,
 }

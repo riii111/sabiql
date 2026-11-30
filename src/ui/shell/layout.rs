@@ -108,7 +108,7 @@ impl MainLayout {
         };
 
         let mut tab_areas = Vec::new();
-        let explain_compare_viewport_height = if matches!(state.input_mode(), InputMode::SqlModal) {
+        let explain_scroll_limit = if matches!(state.input_mode(), InputMode::SqlModal) {
             SqlModal::render(frame, state, now, theme, &mut tab_areas)
         } else {
             None
@@ -182,7 +182,7 @@ impl MainLayout {
             overlays: OverlayLayout {
                 tab_areas,
                 confirm_preview,
-                explain_compare_viewport_height,
+                explain_scroll_limit,
                 sqlite_diagnostics_content_line_count,
                 sqlite_diagnostics_viewport_height,
             },
