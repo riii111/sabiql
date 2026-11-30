@@ -25,6 +25,16 @@ fn browse_mouse_action(input: MouseInput, state: &AppState) -> Action {
     let Some(pane) = state.ui.pane_areas.pane_at(input.column, input.row) else {
         return Action::None;
     };
+    if input.kind == MouseKind::LeftClick
+        && pane == FocusedPane::Inspector
+        && let Some((tab, _)) = state
+            .ui
+            .inspector_tab_areas
+            .iter()
+            .find(|(_, area)| area.contains(input.column, input.row))
+    {
+        return Action::OpenInspectorTab(*tab);
+    }
     let target = match pane {
         FocusedPane::Explorer => ScrollTarget::Explorer,
         FocusedPane::Inspector => ScrollTarget::Inspector,

@@ -1,5 +1,6 @@
 use super::settings::SettingsSection;
 use crate::model::shared::focused_pane::FocusedPane;
+use crate::model::shared::inspector_tab::InspectorTab;
 use crate::model::shared::viewport::{ColumnWidthsCache, ViewportPlan};
 use crate::model::sql_editor::modal::SqlModalTab;
 
@@ -85,6 +86,7 @@ pub struct ExplorerLayout {
 
 #[derive(Default)]
 pub struct InspectorLayout {
+    pub tab_areas: Vec<(InspectorTab, PaneArea)>,
     pub viewport_plan: ViewportPlan,
     pub pane_height: u16,
 }

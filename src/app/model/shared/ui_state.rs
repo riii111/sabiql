@@ -165,6 +165,7 @@ pub struct UiState {
     pending_er_picker: bool,
 
     pub inspector_tab: InspectorTab,
+    pub(crate) inspector_tab_areas: Vec<(InspectorTab, PaneArea)>,
     pub inspector_scroll_offset: usize,
     pub inspector_horizontal_offset: usize,
     pub inspector_viewport_plan: ViewportPlan,

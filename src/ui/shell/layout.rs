@@ -218,7 +218,7 @@ impl MainLayout {
 
         let explorer_content_width =
             left_area.map(|area| Explorer::render(frame, area, state, theme));
-        let inspector_plan =
+        let inspector =
             inspector_area.map(|area| Inspector::render(frame, area, state, now, theme));
         let (result_plan, result_widths_cache) =
             ResultPane::render(frame, result_area, state, now, theme);
@@ -228,11 +228,10 @@ impl MainLayout {
                 pane_height: left_area.map_or(0, |area| area.height),
                 content_width: explorer_content_width.unwrap_or(state.ui.explorer_content_width),
             },
-            inspector: InspectorLayout {
-                viewport_plan: inspector_plan
-                    .unwrap_or_else(|| state.ui.inspector_viewport_plan.clone()),
-                pane_height: inspector_area.map_or(0, |area| area.height),
-            },
+            inspector: inspector.unwrap_or_else(|| InspectorLayout {
+                viewport_plan: state.ui.inspector_viewport_plan.clone(),
+                ..InspectorLayout::default()
+            }),
             result: ResultLayout {
                 viewport_plan: result_plan,
                 widths_cache: result_widths_cache,
