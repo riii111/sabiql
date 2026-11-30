@@ -249,14 +249,10 @@ mod tests {
                 );
             })
             .unwrap();
-        let lines: Vec<String> = terminal
-            .backend()
-            .buffer()
-            .content()
-            .chunks_exact(5)
-            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
-            .collect();
-        assert_eq!(lines, ["     ", "last ", "final"]);
+        let text_style = Style::default().fg(DEFAULT_THEME.semantic.text.primary);
+        terminal.backend().assert_buffer_lines(
+            ["     ", "last ", "final"].map(|text| Line::styled(text, text_style)),
+        );
     }
 
     #[test]
