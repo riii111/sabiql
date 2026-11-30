@@ -12,33 +12,46 @@ pub fn input_viewport_offset(
     width: usize,
     block_cursor: bool,
 ) -> usize {
-    let mut char_count = 0usize;
-    let graphemes: Vec<_> = content
-        .graphemes(true)
-        .map(|grapheme| {
-            let start = char_count;
-            char_count += grapheme.chars().count();
-            (start, char_count, UnicodeWidthStr::width(grapheme))
-        })
-        .collect();
-    let cursor = cursor.min(char_count);
-    let cursor_index = graphemes.partition_point(|&(_, end, _)| end <= cursor);
-    let mut start = graphemes.partition_point(|&(_, end, _)| end <= offset.min(cursor));
-    start = start.min(cursor_index);
-    if width == 0 {
-        return graphemes.get(cursor_index).map_or(char_count, |g| g.0);
+    input_viewport(content, cursor, offset, width, block_cursor).0
+}
+
+/// Returns the character offset and the text starting at the first visible grapheme.
+pub fn input_viewport(
+    content: &str,
+    cursor: usize,
+    offset: usize,
+    width: usize,
+    block_cursor: bool,
+) -> (usize, &str) {
+    if cursor == 0 {
+        return (0, content);
     }
+
+    let (mut start, mut byte) = grapheme_start_at(content, cursor);
+    let at_cursor = &content[byte..];
     let cursor_width = if block_cursor {
-        graphemes.get(cursor_index).map_or(1, |g| g.2.max(1))
+        at_cursor
+            .graphemes(true)
+            .next()
+            .map_or(1, |g| g.width().max(1))
     } else {
         0
     };
-    let mut used: usize = graphemes[start..cursor_index].iter().map(|g| g.2).sum();
-    while start < cursor_index && used.saturating_add(cursor_width) > width {
-        used = used.saturating_sub(graphemes[start].2);
-        start += 1;
+    if width == 0 || cursor_width > width {
+        return (start, at_cursor);
     }
-    graphemes.get(start).map_or(char_count, |g| g.0)
+
+    let mut remaining = width - cursor_width;
+    for (index, grapheme) in content[..byte].grapheme_indices(true).rev() {
+        let cells = grapheme.width();
+        if start <= offset || cells > remaining {
+            break;
+        }
+        remaining -= cells;
+        start -= grapheme.chars().count();
+        byte = index;
+    }
+    (start, &content[byte..])
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -285,7 +298,10 @@ impl TextInputState {
                 CursorMove::WordForward | CursorMove::ReadlineWordEnd => {
                     grapheme_ceil(&self.content, self.cursor)
                 }
-                _ => grapheme_floor(&self.content, self.cursor),
+                CursorMove::WordBackward | CursorMove::ReadlineWordStart => {
+                    grapheme_floor(&self.content, self.cursor)
+                }
+                _ => self.cursor,
             };
         }
     }
@@ -365,24 +381,34 @@ impl TextInputState {
     }
 }
 
-fn grapheme_boundaries(content: &str) -> impl Iterator<Item = usize> + '_ {
-    std::iter::once(0).chain(content.graphemes(true).scan(0, |offset, grapheme| {
-        *offset += grapheme.chars().count();
-        Some(*offset)
-    }))
+fn grapheme_start_at(content: &str, cursor: usize) -> (usize, usize) {
+    let mut chars = content.chars();
+    if chars.nth(cursor).is_none() {
+        return (content.chars().count(), content.len());
+    }
+    // The prefix includes the scalar at the cursor, so its last grapheme starts at the desired boundary.
+    let end = content.len() - chars.as_str().len();
+    let grapheme = content[..end]
+        .graphemes(true)
+        .next_back()
+        .expect("prefix includes the character at the cursor");
+    (cursor + 1 - grapheme.chars().count(), end - grapheme.len())
 }
 
 fn grapheme_floor(content: &str, cursor: usize) -> usize {
-    grapheme_boundaries(content)
-        .take_while(|&boundary| boundary <= cursor)
-        .last()
-        .unwrap_or(0)
+    grapheme_start_at(content, cursor).0
 }
 
 fn grapheme_ceil(content: &str, cursor: usize) -> usize {
-    grapheme_boundaries(content)
-        .find(|&boundary| boundary >= cursor)
-        .unwrap_or_else(|| content.chars().count())
+    let (start, byte) = grapheme_start_at(content, cursor);
+    if start == cursor {
+        return start;
+    }
+    start
+        + content[byte..]
+            .graphemes(true)
+            .next()
+            .map_or(0, |g| g.chars().count())
 }
 
 fn previous_grapheme(content: &str, cursor: usize) -> usize {
@@ -968,6 +994,13 @@ mod tests {
             assert_eq!(input_viewport_offset(text, 4, 2, 3, true), 1);
             assert_eq!(input_viewport_offset(text, 1, 1, 3, true), 1);
             assert_eq!(input_viewport_offset("👩‍💻", 3, 0, 3, true), 0);
+        }
+
+        #[test]
+        fn keeps_the_whole_flag_when_cursor_is_inside_it() {
+            let text = "先🇯🇵🇫🇷後";
+
+            assert_eq!(input_viewport(text, 4, 0, 2, true), (3, "🇫🇷後"));
         }
 
         #[test]

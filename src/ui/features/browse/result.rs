@@ -1,4 +1,4 @@
-use crate::app::model::shared::text_input::input_viewport_offset;
+use crate::app::model::shared::text_input::input_viewport;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -508,20 +508,22 @@ fn display_grapheme_info(value: &str, escape_nul: bool) -> (&str, usize) {
 }
 
 fn truncate_display_text(value: &str, escape_nul: bool, max_width: usize) -> String {
-    let first_line = value.split('\n').next().unwrap_or(value);
     let budget = max_width.saturating_sub(3);
     let mut display = String::new();
     let mut display_width = 0usize;
 
-    for (offset, grapheme) in first_line.grapheme_indices(true) {
-        let (display_grapheme, width) = display_grapheme_info(grapheme, escape_nul);
+    for (offset, grapheme) in value.grapheme_indices(true) {
+        // LF ends the first line. In the CRLF grapheme, CR still belongs to it.
+        let line_ending = grapheme.strip_suffix('\n');
+        let (display_grapheme, width) =
+            display_grapheme_info(line_ending.unwrap_or(grapheme), escape_nul);
         if display_width.saturating_add(width) > max_width {
             if max_width < 3 {
                 return ".".repeat(max_width);
             }
             display.clear();
             let mut truncated_width = 0usize;
-            for grapheme in first_line[..offset].graphemes(true) {
+            for grapheme in value[..offset].graphemes(true) {
                 let (display_grapheme, width) = display_grapheme_info(grapheme, escape_nul);
                 if truncated_width.saturating_add(width) <= budget {
                     display.push_str(display_grapheme);
@@ -534,6 +536,9 @@ fn truncate_display_text(value: &str, escape_nul: bool, max_width: usize) -> Str
 
         display.push_str(display_grapheme);
         display_width += width;
+        if line_ending.is_some() {
+            break;
+        }
     }
 
     display
@@ -608,8 +613,14 @@ fn cell_edit_line_with_cursor(
     max_width: usize,
     theme: &ThemePalette,
 ) -> Line<'static> {
-    let start = input_viewport_offset(text, cursor, 0, max_width, true);
-    Line::from(text_cursor_spans(text, cursor, start, max_width, theme))
+    let (start, visible) = input_viewport(text, cursor, 0, max_width, true);
+    Line::from(text_cursor_spans(
+        visible,
+        cursor - start,
+        0,
+        max_width,
+        theme,
+    ))
 }
 
 fn truncate_cell(s: &str, max_width: usize) -> String {
@@ -848,6 +859,10 @@ mod tests {
         #[case("ab\u{200b}cde", false, 4, "a\u{200b}...")]
         #[case("日\0abc", true, 6, "日a...")]
         #[case("لاabc", false, 4, "ل...")]
+        #[case("abc\nhidden", false, 3, "abc")]
+        #[case("abc\r\nhidden", true, 4, "abc\r")]
+        #[case("abc\r\nhidden", false, 3, "...")]
+        #[case("\nignored", true, 0, "")]
         fn truncation_preserves_mixed_width_selection(
             #[case] value: &str,
             #[case] escape_nul: bool,

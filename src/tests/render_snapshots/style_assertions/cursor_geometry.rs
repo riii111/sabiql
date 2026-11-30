@@ -291,10 +291,10 @@ fn connection_setup_cursor_position_tracks_head_middle_and_tail() {
 
 #[test]
 fn cell_edit_cursor_position_tracks_head_middle_and_tail() {
-    let content = "abcdefghijklmno";
-    for (cursor, expected_symbol) in [(0, "a"), (7, "h"), (15, " ")] {
+    let content = format!("{}界{}", "a".repeat(100), "z".repeat(100));
+    for (cursor, expected_symbol) in [(0, "a"), (100, "界"), (201, " ")] {
         let mut state = table_detail_loaded_state();
-        let mut terminal = create_test_terminal();
+        let mut terminal = create_test_terminal_sized(100, TEST_HEIGHT);
 
         with_current_result(&mut state);
         state.focus_pane(FocusedPane::Result);
@@ -302,7 +302,7 @@ fn cell_edit_cursor_position_tracks_head_middle_and_tail() {
         state.modal.set_mode(InputMode::CellEdit);
         state
             .result_interaction
-            .begin_cell_edit(1, 2, content.to_string());
+            .begin_cell_edit(1, 2, content.clone());
         for _ in cursor..content.chars().count() {
             state
                 .result_interaction
