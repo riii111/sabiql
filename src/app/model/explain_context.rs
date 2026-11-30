@@ -89,7 +89,6 @@ pub struct ExplainContext {
     pub(crate) right: Option<CompareSlot>,
     pub(crate) compare_scroll_offset: ScrollOffset,
 
-    line_count: usize,
     plan_viewport: Option<ExplainViewport>,
     compare_viewport: Option<ExplainViewport>,
     pub(crate) confirm_scroll_offset: ScrollOffset,
@@ -152,7 +151,6 @@ impl ExplainContext {
         execution_time_ms: u64,
         query: &str,
     ) {
-        self.line_count = text.lines().count();
         self.plan_viewport = None;
         self.compare_viewport = None;
         let parsed = match database_type {
@@ -183,7 +181,6 @@ impl ExplainContext {
     }
 
     pub fn set_error(&mut self, error: String) {
-        self.line_count = error.lines().count();
         self.plan_viewport = None;
         self.surface = ExplainSurface::Error(error);
         self.scroll_offset.set(0);
@@ -228,7 +225,9 @@ impl ExplainContext {
     }
 
     pub fn line_count(&self) -> usize {
-        self.line_count
+        self.plan_text()
+            .or_else(|| self.error())
+            .map_or(0, |text| text.lines().count())
     }
 
     // blank + verdict + blank + reasons(3) + blank + separator + blank + slot header + detail + thin_sep

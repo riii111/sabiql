@@ -12,7 +12,7 @@ use crate::app::model::shared::flash_timer::FlashId;
 use crate::app::model::shared::render_output::ExplainViewport;
 use crate::domain::DatabaseType;
 use crate::domain::explain_plan::{self, ComparisonVerdict};
-use crate::primitives::atoms::apply_yank_flash_masked;
+use crate::primitives::atoms::yank_flash_style;
 use crate::primitives::utils::text_utils::truncate_to_width_with;
 use crate::theme::ThemePalette;
 
@@ -23,7 +23,9 @@ pub(super) fn render(
     now: Instant,
     theme: &ThemePalette,
 ) -> ExplainViewport {
-    let can_yank = state.explain.can_yank_compare();
+    let flash_style = (state.explain.can_yank_compare()
+        && state.flash_timers.is_active(FlashId::SqlModal, now))
+    .then(|| yank_flash_style(theme));
     let (left, right) = state.explain.compare_slots();
     let scroll_offset = state.explain.compare_scroll_offset();
 
@@ -34,7 +36,7 @@ pub(super) fn render(
         start..start.saturating_add(usize::from(area.height))
     });
     let first_built = window.start;
-    let mut rows = CompareRows::new(window);
+    let mut rows = CompareRows::new(window, flash_style);
     if let (Some(l), Some(r)) = (left, right) {
         render_verdict_section(&mut rows, l, r, area.width, theme);
     }
@@ -60,14 +62,6 @@ pub(super) fn render(
     rows.lines.truncate(end);
     rows.lines.drain(..start);
 
-    let flash_active = can_yank && state.flash_timers.is_active(FlashId::SqlModal, now);
-    apply_yank_flash_masked(
-        &mut rows.lines,
-        flash_active,
-        &rows.flash_mask[start..end],
-        theme,
-    );
-
     frame
         .buffer_mut()
         .set_style(area, Style::default().fg(theme.semantic.text.primary));
@@ -77,16 +71,16 @@ pub(super) fn render(
 
 struct CompareRows {
     lines: Vec<Line<'static>>,
-    flash_mask: Vec<bool>,
+    flash_style: Option<Style>,
     window: Range<usize>,
     next: usize,
 }
 
 impl CompareRows {
-    fn new(window: Range<usize>) -> Self {
+    fn new(window: Range<usize>, flash_style: Option<Style>) -> Self {
         Self {
             lines: Vec::new(),
-            flash_mask: Vec::new(),
+            flash_style,
             window,
             next: 0,
         }
@@ -94,8 +88,11 @@ impl CompareRows {
 
     fn push(&mut self, flashable: bool, build: impl FnOnce() -> Line<'static>) {
         if self.window.contains(&self.next) {
-            self.lines.push(build());
-            self.flash_mask.push(flashable);
+            let mut line = build();
+            if flashable && let Some(style) = self.flash_style {
+                line = line.style(style);
+            }
+            self.lines.push(line);
         }
         self.next += 1;
     }
@@ -452,7 +449,8 @@ mod tests {
             "Index Scan using users_pkey on users  (cost=0.00..5.00 rows=1 width=32)",
         );
 
-        let mut rows = CompareRows::new(0..usize::MAX);
+        let flash = yank_flash_style(&DEFAULT_THEME);
+        let mut rows = CompareRows::new(0..usize::MAX, Some(flash));
         render_slot_stacked(&mut rows, Some(&left), Some(&right), &DEFAULT_THEME);
 
         let rendered: Vec<String> = rows
@@ -466,9 +464,11 @@ mod tests {
             })
             .collect();
 
-        assert_eq!(rows.lines.len(), rows.flash_mask.len());
         assert_eq!(
-            rows.flash_mask,
+            rows.lines
+                .iter()
+                .map(|line| line.style == flash)
+                .collect::<Vec<_>>(),
             vec![false, false, true, true, false, false, false, true]
         );
         assert!(rendered[0].contains("Previous"));
@@ -482,12 +482,12 @@ mod tests {
     }
 
     #[test]
-    fn stacked_compare_empty_slot_never_marks_flashable_rows() {
-        let mut rows = CompareRows::new(0..usize::MAX);
+    fn stacked_compare_empty_slot_does_not_flash() {
+        let flash = yank_flash_style(&DEFAULT_THEME);
+        let mut rows = CompareRows::new(0..usize::MAX, Some(flash));
         render_slot_stacked(&mut rows, None, None, &DEFAULT_THEME);
 
-        assert_eq!(rows.lines.len(), rows.flash_mask.len());
-        assert!(rows.flash_mask.iter().all(|&flash| !flash));
+        assert!(rows.lines.iter().all(|line| line.style != flash));
     }
 
     #[test]
