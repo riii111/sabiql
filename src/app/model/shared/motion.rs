@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use super::focused_pane::FocusedPane;
 
 const SCROLL_DURATION: Duration = Duration::from_millis(140);
+const COLUMN_SCROLL_DURATION: Duration = Duration::from_millis(170);
 const FOCUS_DURATION: Duration = Duration::from_millis(160);
 const MODAL_DURATION: Duration = Duration::from_millis(140);
 const MODAL_CLOSE_DURATION: Duration = Duration::from_millis(100);
@@ -151,7 +152,7 @@ impl MotionState {
             && scroll.tween.is_active(now)
         {
             let linear = f64::from(scroll.tween.linear_progress(now));
-            // A sine ease-out spreads a wide column's travel over more of the 140 ms.
+            // A sine ease-out keeps the first frame gentle even when a column spans many cells.
             let progress = (linear * FRAC_PI_2).sin();
             return (actual as f64 - scroll.from).mul_add(progress, scroll.from);
         }
@@ -164,7 +165,7 @@ impl MotionState {
             self.result_columns = Some(ColumnTween {
                 from,
                 to: after,
-                tween: Tween::new(now, SCROLL_DURATION),
+                tween: Tween::new(now, COLUMN_SCROLL_DURATION),
             });
         }
     }
