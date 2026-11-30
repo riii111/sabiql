@@ -57,9 +57,10 @@ pub(super) fn render(
     if let Some(error) = state.explain.error() {
         let lines: Vec<Line> = error
             .lines()
+            .take(usize::from(area.height))
             .map(|line| {
                 Line::from(Span::styled(
-                    line.to_string(),
+                    line,
                     Style::default().fg(theme.semantic.status.error),
                 ))
             })
@@ -103,7 +104,7 @@ pub(super) fn render(
         let query_line = Line::from(vec![
             Span::styled("  ", Style::default()),
             Span::styled(
-                query_snippet.to_string(),
+                query_snippet,
                 Style::default().fg(theme.semantic.text.muted),
             ),
         ]);
@@ -121,19 +122,18 @@ pub(super) fn render(
             )));
         }
         lines.push(Line::raw(""));
+        let content_start = lines.len();
+        // Wrapping can only reduce how many logical lines fit below the header.
+        let max_plan_lines = usize::from(area.height).saturating_sub(content_start);
         lines.extend(
             plan_text
                 .lines()
                 .skip(scroll)
+                .take(max_plan_lines)
                 .map(|line| super::plan_highlight::highlight_plan_line(line, theme)),
         );
 
         let flash_active = state.flash_timers.is_active(FlashId::SqlModal, now);
-        let content_start = lines
-            .iter()
-            .position(|line| line == &Line::raw(""))
-            .unwrap_or(0)
-            + 1;
         apply_yank_flash(&mut lines[content_start..], flash_active, theme);
 
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);

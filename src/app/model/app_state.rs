@@ -220,12 +220,14 @@ impl AppState {
         self.ui
             .set_explorer_pane_height(layout.explorer.pane_height);
         self.ui.explorer_content_width = layout.explorer.content_width;
-        let max_name_width = max_explorer_table_label_width(
-            self.tables(),
-            self.session.active_database_type_or_default(),
-        );
-        let max_offset = scroll_max_offset(max_name_width, self.ui.explorer_content_width);
-        self.ui.explorer_horizontal_offset = self.ui.explorer_horizontal_offset.min(max_offset);
+        if self.ui.explorer_horizontal_offset != 0 {
+            let max_name_width = max_explorer_table_label_width(
+                self.tables(),
+                self.session.active_database_type_or_default(),
+            );
+            let max_offset = scroll_max_offset(max_name_width, self.ui.explorer_content_width);
+            self.ui.explorer_horizontal_offset = self.ui.explorer_horizontal_offset.min(max_offset);
+        }
         self.ui.inspector_pane_height = layout.inspector.pane_height;
         self.ui.inspector_tab_areas = layout.inspector.tab_areas;
         let previous_visible_rows = self.result_visible_rows();

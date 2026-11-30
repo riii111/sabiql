@@ -1,253 +1,183 @@
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::settings::{IconMode, KeymapPreset, SettingsSection};
 use crate::app::model::shared::theme_id::ThemeId;
 use crate::features::settings::hints::settings_modal_hint_bar;
 use crate::primitives::atoms::Icon;
-use crate::primitives::molecules::render_modal;
+use crate::primitives::molecules::{render_modal, tab_span};
 use crate::theme::{ThemePalette, palette_for};
-
-const PREVIEW_PANEL_INNER_WIDTH: usize = 28;
-const PREVIEW_PANEL_TITLE: &str = " Focused panel ";
 
 pub(crate) struct SettingsOverlay;
 
 impl SettingsOverlay {
     pub(crate) fn render(frame: &mut Frame, state: &AppState, theme: &ThemePalette) {
+        let terminal = frame.area();
+        let width = (u32::from(terminal.width) * 3 / 5).clamp(66, 110) as u16;
+        let width = width.min(terminal.width);
+        let side_by_side = width >= 52;
+        let height = if side_by_side {
+            (u32::from(terminal.height) * 2 / 5).clamp(8, 20) as u16
+        } else {
+            13
+        };
+        let roomy = side_by_side && height >= 14 && width >= 76;
         let (_, inner) = render_modal(
             frame,
-            Constraint::Percentage(60),
-            Constraint::Percentage(48),
+            Constraint::Length(width),
+            Constraint::Length(height),
             " Settings ",
-            settings_modal_hint_bar(state),
+            settings_modal_hint_bar(state, width.saturating_sub(2)),
             theme,
         );
-
-        let [sidebar, divider, content] = Layout::horizontal([
-            Constraint::Length(18),
-            Constraint::Length(1),
-            Constraint::Min(24),
-        ])
-        .areas(inner);
-
-        let sidebar_lines = Self::sidebar_lines(state, theme);
-        frame.render_widget(Paragraph::new(sidebar_lines), sidebar);
-        let divider_lines = (0..inner.height)
-            .map(|_| Line::styled("\u{2502}", theme.modal_border_style()))
-            .collect::<Vec<_>>();
-        frame.render_widget(Paragraph::new(divider_lines), divider);
-
-        match state.settings.section() {
-            SettingsSection::Appearance => Self::render_appearance(frame, content, state, theme),
-            SettingsSection::Keymap => Self::render_keymap(frame, content, state, theme),
-            SettingsSection::Icons => Self::render_icons(frame, content, state, theme),
-        }
-    }
-
-    fn sidebar_lines(state: &AppState, theme: &ThemePalette) -> Vec<Line<'static>> {
-        let mut lines = vec![Line::raw("")];
-        for section in SettingsSection::ALL {
-            let selected = state.settings.section() == section;
-            let marker = if selected { ">" } else { " " };
-            let style = if selected {
-                Style::default()
-                    .fg(theme.component.navigation.section_header)
-                    .add_modifier(Modifier::BOLD)
+        let section = state.settings.section();
+        let [tabs, body] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)])
+            .spacing(u16::from(roomy))
+            .areas(inner.inner(if roomy {
+                Margin::new(3, 1)
             } else {
-                Style::default().fg(theme.semantic.text.secondary)
-            };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!("  {marker} "),
-                    Style::default().fg(theme.component.navigation.active_indicator),
-                ),
-                Span::styled(section.label(), style),
-            ]));
-        }
-        lines
-    }
+                Margin::new(1, 0)
+            }));
+        let tab_labels = SettingsSection::ALL
+            .into_iter()
+            .filter(|&tab| tabs.width >= 30 || tab == section)
+            .map(|tab| tab_span(format!(" {} ", tab.label()), tab == section, theme));
+        frame.render_widget(Paragraph::new(Line::from_iter(tab_labels)), tabs);
 
-    fn render_appearance(frame: &mut Frame, content: Rect, state: &AppState, theme: &ThemePalette) {
-        let [theme_list, preview] =
-            Layout::vertical([Constraint::Min(5), Constraint::Length(8)]).areas(content);
+        let [options, preview] = if side_by_side {
+            Layout::horizontal([
+                Constraint::Length((body.width / 3).max(24)),
+                Constraint::Fill(1),
+            ])
+            .spacing(if roomy { 3 } else { 1 })
+            .areas(body)
+        } else {
+            // Keep all four icon choices visible before assigning space to the sample.
+            Layout::vertical([
+                Constraint::Fill(1),
+                Constraint::Length(body.height.saturating_sub(5).min(5)),
+            ])
+            .areas(body)
+        };
 
-        let mut content_lines = vec![
-            Line::raw(""),
-            Line::from(Span::styled(
+        let (list, mut selection) = match section {
+            SettingsSection::Appearance => option_list(
                 "Theme",
-                Style::default()
-                    .fg(theme.semantic.text.primary)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::raw(""),
-        ];
-
-        for theme_id in ThemeId::ALL {
-            let selected = state.settings.selected_theme() == theme_id;
-            let saved = state.settings.previous_theme() == theme_id;
-            let marker = if selected { ">" } else { " " };
-            let saved_label = if saved { " saved" } else { "" };
-            let style = if selected {
-                theme.picker_selected_style()
-            } else {
-                Style::default().fg(theme.semantic.text.secondary)
-            };
-            content_lines.push(Line::from(Span::styled(
-                format!("  {marker} {:<14}{saved_label}", theme_id.label()),
-                style,
-            )));
-        }
-
-        frame.render_widget(
-            Paragraph::new(content_lines).wrap(Wrap { trim: false }),
-            theme_list,
-        );
-
-        Self::render_theme_preview(frame, preview, palette_for(state.settings.selected_theme()));
-    }
-
-    fn render_icons(frame: &mut Frame, content: Rect, state: &AppState, theme: &ThemePalette) {
-        let mut lines = vec![
-            Line::raw(""),
-            Line::styled(
-                "Icons",
-                Style::default()
-                    .fg(theme.semantic.text.primary)
-                    .add_modifier(Modifier::BOLD),
+                ThemeId::ALL,
+                state.settings.selected_theme(),
+                state.settings.previous_theme(),
+                ThemeId::label,
+                theme,
             ),
-        ];
-        for mode in IconMode::ALL {
-            let selected = mode == state.settings.selected_icon_mode();
-            let marker = if selected { ">" } else { " " };
-            let saved = if mode == state.settings.saved_icon_mode() {
-                " saved"
-            } else {
-                ""
-            };
-            let style = if selected {
-                theme.picker_selected_style()
-            } else {
-                Style::default().fg(theme.semantic.text.secondary)
-            };
-            lines.push(Line::styled(
-                format!(
-                    "  {marker} {:<10}{}{saved}",
-                    mode.label(),
-                    Icon::Table.prefix(mode).trim_end()
-                ),
-                style,
-            ));
-        }
-        frame.render_widget(Paragraph::new(lines), content);
-    }
-
-    fn render_keymap(frame: &mut Frame, content: Rect, state: &AppState, theme: &ThemePalette) {
-        let mut lines = vec![
-            Line::raw(""),
-            Line::from(Span::styled(
-                "Keymap",
-                Style::default()
-                    .fg(theme.semantic.text.primary)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::raw(""),
-            Line::from(Span::styled(
+            SettingsSection::Keymap => option_list(
                 "Keymap preset",
-                Style::default().fg(theme.semantic.text.primary),
-            )),
-            Line::raw(""),
-        ];
-
-        for preset in KeymapPreset::ALL {
-            let selected = state.settings.selected_keymap_preset() == preset;
-            let saved = state.settings.saved_keymap_preset() == preset;
-            let marker = if selected { ">" } else { " " };
-            let saved_label = if saved { " saved" } else { "" };
-            let style = if selected {
-                theme.picker_selected_style()
-            } else {
-                Style::default().fg(theme.semantic.text.secondary)
-            };
-            lines.push(Line::from(Span::styled(
-                format!("  {marker} {:<14}{saved_label}", preset.label()),
-                style,
-            )));
-        }
-
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), content);
-    }
-
-    fn render_theme_preview(frame: &mut Frame, area: Rect, theme: &ThemePalette) {
-        let block = Block::default()
-            .borders(Borders::TOP)
-            .border_style(theme.modal_border_style())
-            .title(Span::styled(
-                " Preview ",
-                Style::default().fg(theme.component.modal.title),
-            ));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-
-        let selected_style = theme.picker_selected_style();
-        let border_style = Style::default().fg(theme.semantic.surface.focus_border);
-        let panel_title_width = PREVIEW_PANEL_TITLE.chars().count();
-        debug_assert!(panel_title_width < PREVIEW_PANEL_INNER_WIDTH);
-        let title_rule_width = PREVIEW_PANEL_INNER_WIDTH
-            .saturating_sub(panel_title_width)
-            .max(1);
-        let lines = vec![
-            Line::from(vec![
-                Span::styled(
-                    "> Active item",
-                    Style::default().fg(theme.semantic.text.primary),
-                ),
-                Span::raw("        "),
-                Span::styled("Selected row", selected_style),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    "  Secondary text",
-                    Style::default().fg(theme.semantic.text.secondary),
-                ),
-                Span::raw("     "),
-                Span::styled("Muted text", Style::default().fg(theme.semantic.text.muted)),
-            ]),
-            Line::from(vec![
-                Span::styled("\u{256d}", border_style),
-                Span::styled(PREVIEW_PANEL_TITLE, border_style),
-                Span::styled("\u{2500}".repeat(title_rule_width), border_style),
-                Span::styled("\u{256e}", border_style),
-            ]),
-            Line::from(vec![
-                Span::styled("\u{2502} ", border_style),
-                Span::styled(
-                    "Primary text",
-                    Style::default().fg(theme.semantic.text.primary),
-                ),
-                Span::raw("  "),
-                Span::styled(
-                    "Accent text",
-                    Style::default().fg(theme.semantic.text.accent),
-                ),
-                Span::raw("  "),
-                Span::styled("\u{2502}", border_style),
-            ]),
-            Line::from(vec![
-                Span::styled("\u{2570}", border_style),
-                Span::styled("\u{2500}".repeat(PREVIEW_PANEL_INNER_WIDTH), border_style),
-                Span::styled("\u{256f}", border_style),
-            ]),
-            Line::styled(
-                "Choose a theme that fits your terminal.",
-                Style::default().fg(theme.semantic.text.secondary),
+                KeymapPreset::ALL,
+                state.settings.selected_keymap_preset(),
+                state.settings.saved_keymap_preset(),
+                KeymapPreset::label,
+                theme,
             ),
-        ];
-
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+            SettingsSection::Icons => option_list(
+                "Icon set",
+                IconMode::ALL,
+                state.settings.selected_icon_mode(),
+                state.settings.saved_icon_mode(),
+                IconMode::label,
+                theme,
+            ),
+        };
+        frame.render_stateful_widget(list, options, &mut selection);
+        if section != SettingsSection::Keymap && preview.height >= 5 {
+            render_schema_preview(
+                frame,
+                preview,
+                state.settings.selected_icon_mode(),
+                palette_for(state.settings.selected_theme()),
+            );
+        }
     }
+}
+
+fn option_list<T: Copy + Eq, const N: usize>(
+    title: &'static str,
+    options: [T; N],
+    selected: T,
+    saved: T,
+    label: impl Fn(T) -> &'static str,
+    theme: &ThemePalette,
+) -> (List<'static>, ListState) {
+    let block = Block::default()
+        .borders(Borders::TOP)
+        .border_style(theme.modal_border_style())
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(theme.component.navigation.section_header)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let items = options.iter().map(|&option| {
+        let mut line = Line::from(label(option));
+        if option == saved {
+            line.push_span(Span::styled(
+                "  saved",
+                Style::default().fg(theme.semantic.text.secondary),
+            ));
+        }
+        ListItem::new(line)
+    });
+    let list = List::new(items)
+        .block(block)
+        .style(Style::default().fg(theme.semantic.text.secondary))
+        .highlight_symbol("▸ ")
+        .highlight_style(theme.picker_selected_style());
+    let selection =
+        ListState::default().with_selected(options.iter().position(|&option| option == selected));
+    (list, selection)
+}
+
+fn render_schema_preview(frame: &mut Frame, area: Rect, mode: IconMode, theme: &ThemePalette) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Schema preview ")
+        .border_style(theme.panel_border_style(true, false));
+    let rows = [
+        (Icon::Table, "orders", " ", theme.picker_selected_style()),
+        (
+            Icon::PrimaryKey,
+            "id",
+            "   ",
+            Style::default().fg(theme.semantic.text.accent),
+        ),
+        (
+            Icon::Column,
+            "total",
+            "   ",
+            Style::default().fg(theme.semantic.text.secondary),
+        ),
+        (
+            Icon::ForeignKey,
+            "customer_id",
+            "   ",
+            Style::default().fg(theme.semantic.text.accent),
+        ),
+        (
+            Icon::View,
+            "open_orders",
+            " ",
+            Style::default().fg(theme.semantic.text.primary),
+        ),
+    ];
+    let row_count = if area.height >= 9 { rows.len() } else { 3 };
+    let lines: Vec<_> = rows
+        .into_iter()
+        .take(row_count)
+        .map(|(icon, label, indent, style)| {
+            Line::styled(format!("{indent}{}{label}", icon.prefix(mode)), style)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }

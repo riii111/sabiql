@@ -86,15 +86,11 @@ fn render_picker_list(
     frame: &mut Frame,
     area: Rect,
     items: Vec<ListItem<'_>>,
-    selected: Option<usize>,
-    offset: usize,
+    mut state: ListState,
     theme: &ThemePalette,
 ) {
     let list = List::new(items)
         .highlight_style(theme.picker_selected_style())
         .highlight_symbol("▸ ");
-    let mut state = ListState::default()
-        .with_selected(selected)
-        .with_offset(offset);
     frame.render_stateful_widget(list, area, &mut state);
 }

@@ -8,6 +8,7 @@ use crate::app::model::app_state::AppState;
 use crate::app::model::shared::render_output::PickerLayout;
 use crate::app::policy::table_kind::table_display_name;
 use crate::primitives::atoms::Icon;
+use crate::primitives::utils::list_window::visible_table_rows;
 use crate::theme::ThemePalette;
 
 pub(crate) struct TablePicker;
@@ -34,7 +35,14 @@ impl TablePicker {
             },
         );
 
-        let items: Vec<ListItem> = filtered_tables
+        let picker = state.ui.table_picker();
+        let (visible, list_state) = visible_table_rows(
+            &filtered_tables,
+            list_area.height,
+            picker.selected(),
+            picker.scroll_offset(),
+        );
+        let items: Vec<ListItem> = visible
             .iter()
             .map(|t| {
                 let content = format!(
@@ -50,14 +58,7 @@ impl TablePicker {
             })
             .collect();
 
-        render_picker_list(
-            frame,
-            list_area,
-            items,
-            (filtered_count > 0).then_some(state.ui.table_picker().selected()),
-            state.ui.table_picker().scroll_offset(),
-            theme,
-        );
+        render_picker_list(frame, list_area, items, list_state, theme);
         PickerLayout {
             pane_height: list_area.height,
             filter_visible_width: visible_width,

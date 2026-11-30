@@ -3,27 +3,22 @@ source: src/tests/render_snapshots/overlays.rs
 expression: output
 ---
 ╭ Settings ───────────────────────────────────────────────────────────────────────────────────────╮
-│                  │                                                                              │
-│    Appearance    │Keymap                                                                        │
-│  > Keymap        │                                                                              │
-│    Icons         │Keymap preset                                                                 │
-│                  │                                                                              │
-│                  │  > Default        saved                                                      │
-│                  │    IDE                                                                       │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
-│                  │                                                                              │
+│                                                                                                 │
+│    Appearance  Keymap  Icons                                                                    │
+│                                                                                                 │
+│   Keymap preset─────────────────                                                                │
+│   ▸ Default  saved                                                                              │
+│     IDE                                                                                         │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
 ╰ Enter: Apply │ Tab/⇧Tab: Section │ Esc: Cancel ─────────────────────────────────────────────────╯

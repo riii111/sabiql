@@ -10,6 +10,7 @@ use crate::app::model::shared::render_output::PickerLayout;
 use crate::app::policy::table_kind::{table_display_name, table_key_display_name};
 use crate::domain::er::er_output_filename;
 use crate::primitives::atoms::Icon;
+use crate::primitives::utils::list_window::visible_table_rows;
 use crate::theme::ThemePalette;
 
 pub(crate) struct ErTablePicker;
@@ -22,7 +23,6 @@ impl ErTablePicker {
     ) -> PickerLayout {
         let selected_count = state.ui.er_selected_tables().len();
         let total_count = state.tables().len();
-        let filtered_count = state.er_filtered_tables().len();
 
         let (mode_label, targets_label, preview_color) = if selected_count == 0 {
             (
@@ -108,7 +108,14 @@ impl ErTablePicker {
 
         // Table list with checkboxes
         let filtered = state.er_filtered_tables();
-        let items: Vec<ListItem> = filtered
+        let picker = state.ui.er_picker();
+        let (visible, list_state) = visible_table_rows(
+            &filtered,
+            list_area.height,
+            picker.selected(),
+            picker.scroll_offset(),
+        );
+        let items: Vec<ListItem> = visible
             .iter()
             .map(|t| {
                 let qn = t.qualified_name();
@@ -129,14 +136,7 @@ impl ErTablePicker {
             })
             .collect();
 
-        render_picker_list(
-            frame,
-            list_area,
-            items,
-            (filtered_count > 0).then_some(state.ui.er_picker().selected()),
-            state.ui.er_picker().scroll_offset(),
-            theme,
-        );
+        render_picker_list(frame, list_area, items, list_state, theme);
         PickerLayout {
             pane_height: list_area.height,
             filter_visible_width: visible_width,
