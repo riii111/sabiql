@@ -89,7 +89,12 @@ pub(in crate::adapters::sqlite) fn table_metadata_query(
     )
 }
 
-pub(in crate::adapters::sqlite) fn table_signatures_query() -> String {
+pub(in crate::adapters::sqlite) fn table_signatures_query_for_tables(
+    table_names: &[&str],
+) -> String {
+    let table_names = serde_json::to_string(table_names)
+        .expect("a slice of table names is always serializable as JSON");
+    let table_names = Sqlite.quote_text(&table_names);
     let payload = table_metadata_json("t.name", "NULL", true);
     format!(
         r"
@@ -100,8 +105,9 @@ pub(in crate::adapters::sqlite) fn table_signatures_query() -> String {
             WHERE tl.schema = 'main'
               AND tl.type IN ('table', 'virtual')
               AND tl.name NOT LIKE 'sqlite_%'
-            ORDER BY tl.name
+              AND tl.name COLLATE BINARY IN (SELECT value FROM temp.json_each({table_names}))
         ) AS t
+        ORDER BY t.name
         "
     )
 }
@@ -289,13 +295,20 @@ mod tests {
         }
 
         #[test]
-        fn signatures_query_batches_all_tables() {
-            let query = table_signatures_query();
+        fn signatures_query_for_tables_encodes_names_and_orders_results() {
+            let query = table_signatures_query_for_tables(&[
+                "MixedCase",
+                "user's table",
+                "line\nfeed",
+                "line\r\nfeed",
+            ]);
 
-            assert!(query.contains("SELECT t.name"));
+            assert!(query.contains(
+                r#"tl.name COLLATE BINARY IN (SELECT value FROM temp.json_each('["MixedCase","user''s table","line\nfeed","line\r\nfeed"]'))"#
+            ));
+            assert!(!query.contains('\r'));
+            assert!(query.contains("ORDER BY t.name"));
             assert!(query.contains("pragma_table_xinfo(t.name)"));
-            assert!(query.contains("pragma_index_list(t.name)"));
-            assert!(query.contains("pragma_foreign_key_list(t.name)"));
         }
 
         #[test]

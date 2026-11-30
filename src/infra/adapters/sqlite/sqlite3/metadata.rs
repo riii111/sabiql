@@ -48,13 +48,14 @@ impl SqliteAdapter {
         metadata
     }
 
-    pub(in crate::adapters::sqlite) async fn fetch_table_signature_rows(
+    pub(in crate::adapters::sqlite) async fn fetch_table_signature_rows_for_tables(
         &self,
         path: &str,
+        table_names: &[&str],
     ) -> Result<Vec<RawNamedTableMetadata>, DbOperationError> {
         let rows: Vec<RawNamedJsonPayload> = self
             .cli
-            .execute_json_read_only(path, &sql::table_signatures_query())
+            .execute_json_read_only(path, &sql::table_signatures_query_for_tables(table_names))
             .await?;
         rows.into_iter()
             .map(|row| {
