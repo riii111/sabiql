@@ -392,12 +392,11 @@ impl Runtime {
     }
 
     async fn process_terminal_event_burst(&mut self, first_action: Action) -> Result<()> {
+        self.state.dismiss_input_error();
         if !first_action.is_scroll() {
-            self.state.messages.clear_error();
             return self.process_action(first_action).await;
         }
 
-        self.state.messages.clear_error();
         let now = Instant::now();
         let mut effects = reduce(&mut self.state, first_action, now);
         if !effects.is_empty() {
@@ -419,7 +418,7 @@ impl Runtime {
             }
 
             if action.is_scroll() {
-                self.state.messages.clear_error();
+                self.state.dismiss_input_error();
                 let now = Instant::now();
                 let mut effects = reduce(&mut self.state, action, now);
                 if !effects.is_empty() {
@@ -432,7 +431,7 @@ impl Runtime {
                     self.state.clear_dirty();
                     self.process_action(Action::Render).await?;
                 }
-                self.state.messages.clear_error();
+                self.state.dismiss_input_error();
                 self.process_action(action).await?;
                 if self.state.should_quit {
                     return Ok(());
@@ -455,11 +454,8 @@ impl Runtime {
             self.state.clear_expired_timers(now);
         }
         let mut effects = reduce(&mut self.state, action, now);
-        if is_animation_tick {
-            if self.state.render_dirty {
-                effects.push(Effect::Render);
-            }
-        } else {
+        // An explicit Render already produces one draw, including when state is dirty.
+        if !is_animation_tick {
             self.append_render_if_dirty(&mut effects, now);
         }
         self.flush_effects(effects).await
