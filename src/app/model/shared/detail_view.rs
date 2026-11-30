@@ -1,3 +1,5 @@
+use std::sync::{Arc, OnceLock};
+
 use crate::model::shared::scroll::ScrollOffset;
 use unicode_width::UnicodeWidthChar;
 
@@ -159,10 +161,11 @@ impl Default for DetailContentState {
 
 #[derive(Debug, Clone)]
 pub struct ReadOnlyDetailState {
-    content: DetailContentState,
+    content: Arc<DetailContentState>,
     scroll_offset: ScrollOffset,
     visible_rows: usize,
     viewport_width: usize,
+    visual_lines: OnceLock<usize>,
     search: DetailSearchState,
     active: bool,
 }
@@ -170,10 +173,11 @@ pub struct ReadOnlyDetailState {
 impl Default for ReadOnlyDetailState {
     fn default() -> Self {
         Self {
-            content: DetailContentState::default(),
+            content: Arc::default(),
             scroll_offset: ScrollOffset::default(),
             visible_rows: DEFAULT_VISIBLE_ROWS,
             viewport_width: DEFAULT_VIEWPORT_WIDTH,
+            visual_lines: OnceLock::new(),
             search: DetailSearchState::default(),
             active: false,
         }
@@ -207,14 +211,14 @@ impl ReadOnlyDetailState {
         display_mode: DetailDisplayMode,
     ) -> Self {
         Self {
-            content: DetailContentState::new_with_display_mode(
+            content: Arc::new(DetailContentState::new_with_display_mode(
                 row,
                 col,
                 column_name,
                 original_content,
                 display_content,
                 display_mode,
-            ),
+            )),
             active: true,
             ..Self::default()
         }
@@ -244,6 +248,10 @@ impl ReadOnlyDetailState {
         self.content.content()
     }
 
+    pub fn shared_content(&self) -> &Arc<DetailContentState> {
+        &self.content
+    }
+
     pub fn original_content(&self) -> &str {
         self.content.original_content()
     }
@@ -271,7 +279,10 @@ impl ReadOnlyDetailState {
             return;
         }
         self.visible_rows = visible_rows;
-        self.viewport_width = viewport_width;
+        if self.viewport_width != viewport_width {
+            self.viewport_width = viewport_width;
+            self.visual_lines.take();
+        }
         if self.scroll_offset.get() > 0 {
             self.scroll_offset.clamp(self.max_scroll_offset());
         }
@@ -317,7 +328,8 @@ impl ReadOnlyDetailState {
     }
 
     fn max_scroll_offset(&self) -> usize {
-        visual_line_count(self.content.content(), self.viewport_width)
+        self.visual_lines
+            .get_or_init(|| visual_line_count(self.content(), self.viewport_width))
             .saturating_sub(self.visible_rows)
     }
 }
