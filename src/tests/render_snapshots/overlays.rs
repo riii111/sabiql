@@ -563,7 +563,7 @@ fn settings_overlay() {
     state.settings.open(state.ui.theme_id);
     state.modal.set_mode(InputMode::Settings);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -580,6 +580,32 @@ fn settings_overlay_keymap() {
     let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
+}
+
+#[test]
+fn settings_preview_follows_unsaved_icon_choice_in_both_layouts() {
+    let mut state = postgres_connected_state();
+    state.settings.open(state.ui.theme_id);
+    state.settings.switch_previous_section();
+    state.settings.select_next(); // Unicode -> ASCII
+    state.modal.set_mode(InputMode::Settings);
+
+    for width in [80, 40] {
+        let mut terminal = create_test_terminal_sized(width, 24);
+        let output = render_modal_to_string(&mut terminal, &mut state);
+        assert!(output.contains("▸ ASCII"));
+        assert!(output.contains("Unicode  saved"));
+        assert!(output.contains("T orders"));
+        assert!(output.contains("P id"));
+        assert!(output.contains("C total"));
+        if width == 40 {
+            assert!(output.contains("Enter Apply  Tab Section  Esc Cancel"));
+        }
+    }
+    let mut terminal = create_test_terminal_sized(48, 8);
+    let output = render_modal_to_string(&mut terminal, &mut state);
+    assert!(output.contains("▸ ASCII"));
+    assert!(!output.contains("Schema preview"));
 }
 
 #[test]
