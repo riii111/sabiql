@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::domain::QueryValue;
 use crate::model::shared::scroll::ScrollOffset;
 use serde_json::Value;
@@ -162,11 +164,8 @@ fn row_json<I>(columns: &[String], values: I) -> Value
 where
     I: IntoIterator<Item = Value>,
 {
-    if columns
-        .iter()
-        .enumerate()
-        .any(|(index, column)| columns[..index].contains(column))
-    {
+    let mut names = HashSet::with_capacity(columns.len());
+    if columns.iter().any(|column| !names.insert(column)) {
         Value::Array(
             columns
                 .iter()
