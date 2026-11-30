@@ -1,33 +1,45 @@
+use std::sync::Arc;
+
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Widget, Wrap};
 use unicode_casefold::UnicodeCaseFold;
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::detail_view::DetailDisplayMode;
 use crate::app::model::shared::flash_timer::FlashId;
+use crate::app::model::shared::render_output::CellDetailViewport;
 use crate::app::update::input::keymap::{HintSurface, KeyContext, cell_detail_hints};
 use crate::features::browse::detail_view::{render_detail_search, search_match_status};
 use crate::primitives::atoms::apply_yank_flash;
 use crate::primitives::molecules::{FooterHintBar, render_modal};
 use crate::theme::ThemePalette;
 
-pub(crate) struct CellDetailRenderMetrics {
-    pub(crate) visible_rows: usize,
-    pub(crate) viewport_width: usize,
+#[derive(Default)]
+pub(crate) struct CellDetail {
+    page: Option<DetailPage>,
 }
 
-pub(crate) struct CellDetail;
+struct DetailPage {
+    content: Arc<str>,
+    highlight: Option<(usize, String)>,
+    theme: ThemePalette,
+    flash: bool,
+    first_row: usize,
+    buffer: Buffer,
+}
 
 impl CellDetail {
     pub(crate) fn render(
+        &mut self,
         frame: &mut Frame,
         state: &AppState,
         now: std::time::Instant,
         theme: &ThemePalette,
-    ) -> Option<CellDetailRenderMetrics> {
+    ) -> Option<CellDetailViewport> {
         if !state.cell_detail.is_active() {
             return None;
         }
@@ -64,36 +76,85 @@ impl CellDetail {
             (content_area, status_area, None)
         };
 
-        Self::render_content(frame, content_area, state, now, theme);
+        self.render_content(frame, content_area, state, now, theme);
         Self::render_status(frame, status_area, state, theme);
         if let Some(search_area) = search_area {
             Self::render_search(frame, search_area, state, theme);
         }
 
-        Some(CellDetailRenderMetrics {
+        Some(CellDetailViewport {
             visible_rows: content_area.height as usize,
             viewport_width: content_area.width as usize,
         })
     }
 
     fn render_content(
+        &mut self,
         frame: &mut Frame,
         area: Rect,
         state: &AppState,
         now: std::time::Instant,
         theme: &ThemePalette,
     ) {
-        let mut lines = content_lines(state, theme);
-        let flash_active = state.flash_timers.is_active(FlashId::CellDetail, now);
-        apply_yank_flash(&mut lines, flash_active, theme);
-
-        frame.render_widget(
-            Paragraph::new(lines)
-                .wrap(Wrap { trim: false })
-                .scroll((state.cell_detail.scroll_offset() as u16, 0))
-                .style(Style::default().fg(theme.semantic.text.primary)),
-            area,
-        );
+        if area.is_empty() {
+            return;
+        }
+        let detail = &state.cell_detail;
+        let scroll = usize::from(detail.scroll_offset() as u16);
+        let search = detail.search();
+        let highlight = search
+            .matches()
+            .get(search.current_match())
+            .map(|&pos| (pos, search.input().content()));
+        let flash = state.flash_timers.is_active(FlashId::CellDetail, now);
+        let page = self
+            .page
+            .take_if(|page| {
+                Arc::ptr_eq(&page.content, detail.shared_content())
+                    && page.buffer.area.width == area.width
+                    && scroll >= page.first_row
+                    && scroll + usize::from(area.height)
+                        <= page.first_row + usize::from(page.buffer.area.height)
+                    && page.theme == *theme
+                    && page.flash == flash
+                    && page
+                        .highlight
+                        .as_ref()
+                        .map(|(pos, query)| (*pos, query.as_str()))
+                        == highlight
+            })
+            .unwrap_or_else(|| {
+                // Ratatui wraps an entire logical line at once, so retain adjacent rows for repeated scrolls.
+                let height = area.height.saturating_mul(3);
+                let padding = (height - area.height) / 2;
+                let first_row = scroll.saturating_sub(usize::from(padding));
+                let bounds = Rect::new(0, 0, area.width, height);
+                let mut buffer = Buffer::empty(bounds);
+                let mut lines = content_lines(state, theme);
+                apply_yank_flash(&mut lines, flash, theme);
+                Paragraph::new(lines)
+                    .wrap(Wrap { trim: false })
+                    .scroll((first_row as u16, 0))
+                    .style(Style::default().fg(theme.semantic.text.primary))
+                    .render(bounds, &mut buffer);
+                DetailPage {
+                    content: Arc::clone(detail.shared_content()),
+                    highlight: highlight.map(|(pos, query)| (pos, query.to_owned())),
+                    theme: *theme,
+                    flash,
+                    first_row,
+                    buffer,
+                }
+            });
+        let width = usize::from(area.width);
+        let dst = frame.buffer_mut();
+        for (row, y) in (area.top()..area.bottom()).enumerate() {
+            let source = (scroll - page.first_row + row) * width;
+            let target = dst.index_of(area.x, y);
+            dst.content[target..target + width]
+                .clone_from_slice(&page.buffer.content[source..source + width]);
+        }
+        self.page = Some(page);
     }
 
     fn render_status(frame: &mut Frame, area: Rect, state: &AppState, theme: &ThemePalette) {
@@ -123,7 +184,7 @@ impl CellDetail {
     }
 }
 
-fn content_lines(state: &AppState, theme: &ThemePalette) -> Vec<Line<'static>> {
+fn content_lines<'a>(state: &'a AppState, theme: &ThemePalette) -> Vec<Line<'a>> {
     let content = state.cell_detail.content();
     if content.is_empty() {
         return vec![Line::from(Span::styled(
@@ -153,7 +214,7 @@ fn content_lines(state: &AppState, theme: &ThemePalette) -> Vec<Line<'static>> {
                 Some(pos) if !query.is_empty() && pos >= line_start && pos < line_end => {
                     highlighted_line(line, pos - line_start, &query, theme)
                 }
-                _ => Line::from(Span::raw(line.to_string())),
+                _ => Line::from(Span::raw(line)),
             }
         })
         .collect()
@@ -212,6 +273,57 @@ fn folded_match_len(line: &str, match_start: usize, query: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_scroll_matches_a_fresh_paragraph_after_resize_and_search() {
+        use crate::app::model::shared::detail_view::ReadOnlyDetailState;
+        use crate::app::update::action::{ScrollAmount, ScrollDirection};
+        use crate::theme::DEFAULT_THEME;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let content = (0..50)
+            .map(|i| format!("row {i}: 👩‍💻 é and a line that wraps"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut state = AppState::new("test".into());
+        state.cell_detail =
+            ReadOnlyDetailState::open(0, 0, "value".into(), content.clone(), content);
+        let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        let mut detail = CellDetail::default();
+        let now = std::time::Instant::now();
+        for (width, movement, highlight) in [
+            (15, ScrollAmount::ToStart, false),
+            (15, ScrollAmount::Line, false),
+            (15, ScrollAmount::Line, true),
+            (32, ScrollAmount::ToEnd, false),
+        ] {
+            let area = Rect::new(3, 2, width, 5);
+            state
+                .cell_detail
+                .set_viewport_metrics(5, usize::from(width));
+            state.cell_detail.scroll(ScrollDirection::Down, movement);
+            if highlight {
+                let row = state.cell_detail.content().find("row 1").unwrap();
+                let pos = state.cell_detail.content()[..row].chars().count();
+                let search = state.cell_detail.search_mut();
+                search.input_mut().insert_str("row");
+                search.set_matches(vec![pos]);
+            }
+            let mut expected = Buffer::empty(Rect::new(0, 0, 60, 10));
+            Paragraph::new(content_lines(&state, &DEFAULT_THEME))
+                .wrap(Wrap { trim: false })
+                .scroll((state.cell_detail.scroll_offset() as u16, 0))
+                .style(Style::default().fg(DEFAULT_THEME.semantic.text.primary))
+                .render(area, &mut expected);
+            let frame = terminal
+                .draw(|f| {
+                    detail.render_content(f, area, &state, now, &DEFAULT_THEME);
+                })
+                .unwrap();
+            assert_eq!(frame.buffer, &expected);
+        }
+    }
 
     #[test]
     fn folded_match_len_keeps_sharp_s_to_one_original_char() {

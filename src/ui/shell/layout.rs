@@ -9,8 +9,8 @@ use crate::app::model::shared::render_output::{
     BrowseLayout, ConfirmPreviewLayout, DetailLayout, ExplorerLayout, InputLayout, InspectorLayout,
     OverlayLayout, PaneArea, PaneAreas, PickerLayouts, ResultLayout,
 };
-use crate::app::ports::outbound::{CellDetailViewport, RenderOutput};
-use crate::features::browse::cell_detail::{CellDetail, CellDetailRenderMetrics};
+use crate::app::ports::outbound::RenderOutput;
+use crate::features::browse::cell_detail::CellDetail;
 use crate::features::browse::explorer::Explorer;
 use crate::features::browse::inspector::Inspector;
 use crate::features::browse::json_detail::JsonDetail;
@@ -34,7 +34,10 @@ use crate::shell::header::Header;
 use crate::shell::motion_fx::{apply_focus_transition, apply_modal_fade, apply_modal_fade_out};
 use crate::theme::{ThemePalette, palette_for};
 
-pub struct MainLayout;
+#[derive(Default)]
+pub struct MainLayout {
+    cell_detail: CellDetail,
+}
 
 impl MainLayout {
     pub fn render(
@@ -43,10 +46,21 @@ impl MainLayout {
         time_ms: Option<u128>,
         now: Instant,
     ) -> RenderOutput {
-        Self::render_impl(frame, state, time_ms, now, palette_for(state.ui.theme_id))
+        Self::default().draw(frame, state, time_ms, now)
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        frame: &mut Frame,
+        state: &AppState,
+        time_ms: Option<u128>,
+        now: Instant,
+    ) -> RenderOutput {
+        self.render_impl(frame, state, time_ms, now, palette_for(state.ui.theme_id))
     }
 
     fn render_impl(
+        &mut self,
         frame: &mut Frame,
         state: &AppState,
         time_ms: Option<u128>,
@@ -120,17 +134,11 @@ impl MainLayout {
             _ => None,
         };
 
-        let cell_detail = match state.input_mode() {
-            InputMode::CellDetail => CellDetail::render(frame, state, now, theme).map(
-                |CellDetailRenderMetrics {
-                     visible_rows,
-                     viewport_width,
-                 }| CellDetailViewport {
-                    visible_rows,
-                    viewport_width,
-                },
-            ),
-            _ => None,
+        let cell_detail = if state.input_mode() == InputMode::CellDetail {
+            self.cell_detail.render(frame, state, now, theme)
+        } else {
+            self.cell_detail = CellDetail::default();
+            None
         };
 
         let row_detail = match state.input_mode() {
@@ -288,7 +296,7 @@ pub mod test_support {
             now: Instant,
             theme: &ThemePalette,
         ) -> RenderOutput {
-            Self::render_impl(frame, state, time_ms, now, theme)
+            Self::default().render_impl(frame, state, time_ms, now, theme)
         }
     }
 }
