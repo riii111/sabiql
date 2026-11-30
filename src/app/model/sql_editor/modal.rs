@@ -360,7 +360,9 @@ impl SqlModalContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::shared::cursor::CursorMove;
     use crate::model::sql_editor::completion::{CompletionCandidate, CompletionKind};
+    use crate::policy::sql::lexer::SqlSyntaxTokenKind;
 
     fn candidate(text: &str) -> CompletionCandidate {
         CompletionCandidate {
@@ -377,8 +379,7 @@ mod tests {
 
         let postgres_ptr =
             ctx.with_highlight_tokens(DatabaseType::PostgreSQL, |tokens, _, _, _| tokens.as_ptr());
-        ctx.editor
-            .move_cursor(crate::model::shared::cursor::CursorMove::Left);
+        ctx.editor.move_cursor(CursorMove::Left);
         let moved_ptr =
             ctx.with_highlight_tokens(DatabaseType::PostgreSQL, |tokens, _, _, _| tokens.as_ptr());
         assert_eq!(postgres_ptr, moved_ptr);
@@ -390,10 +391,7 @@ mod tests {
                 .expect("hash token should be present")
                 .kind
         });
-        assert_eq!(
-            mysql_tokens,
-            crate::policy::sql::lexer::SqlSyntaxTokenKind::Comment
-        );
+        assert_eq!(mysql_tokens, SqlSyntaxTokenKind::Comment);
 
         ctx.editor.set_cursor(ctx.editor.char_count());
         ctx.editor.insert_char('x');
