@@ -726,6 +726,27 @@ fn query_history_picker_fits_sql_after_tabs_before_the_ellipsis() {
 }
 
 #[test]
+fn scrolling_query_history_keeps_the_highlight_and_preview_on_the_same_entry() {
+    let queries: Vec<_> = (0..20)
+        .map(|i| format!("SELECT {i:02}\nFROM table_{i:02}"))
+        .collect();
+    let queries: Vec<_> = queries.iter().map(String::as_str).collect();
+    let mut state = query_history_with_entries(&queries);
+    let mut terminal = create_test_terminal();
+    render_modal_to_string(&mut terminal, &mut state);
+    for _ in 0..13 {
+        state.query_history_picker.select_next();
+    }
+
+    let output = render_modal_to_string(&mut terminal, &mut state);
+    let (list, preview) = output.split_once(" Preview ").unwrap();
+    assert!(list.contains("▸ ✓ SELECT 06 FROM table_06"), "{list}");
+    assert!(!list.contains("SELECT 19"), "{list}");
+    assert!(preview.contains("SELECT 06"), "{preview}");
+    assert!(preview.contains("FROM table_06"), "{preview}");
+}
+
+#[test]
 fn query_history_picker_highlights_the_match_after_a_combining_accent() {
     let mut state = query_history_with_entries(&["SELECT 'a\n\u{301}b', foo", "SELECT foo"]);
     let mut terminal = create_test_terminal();
