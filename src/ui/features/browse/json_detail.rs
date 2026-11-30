@@ -4,6 +4,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::flash_timer::FlashId;
@@ -124,18 +125,32 @@ impl JsonDetail {
             current_line_style: Style::default().bg(theme.component.editor.current_line_bg),
         };
 
-        // Paragraph scrolls in wrapped rows, so it still needs the prefix before the viewport.
-        let max_lines = usize::from(scroll_row as u16) + usize::from(content_area.height);
-        let line_spans = content
-            .lines()
-            .take(max_lines)
-            .map(|line| vec![Span::raw(line)]);
-        let mut lines = build_modal_text_surface_lines(surface, line_spans, theme);
-
         let flash_active = state.flash_timers.is_active(FlashId::JsonDetail, now);
-        apply_yank_flash(&mut lines, flash_active, theme);
-
-        render_modal_text_surface(frame, content_area, surface, lines);
+        if let Some(visible_content) = Self::visible_editor_content(
+            surface,
+            content_area.height as usize,
+            content_area.width as usize,
+        ) {
+            let visible_surface = Self::visible_editor_surface(
+                surface,
+                &visible_content,
+                content_area.height as usize,
+            );
+            let line_spans = visible_content.lines().map(|line| vec![Span::raw(line)]);
+            let mut lines = build_modal_text_surface_lines(visible_surface, line_spans, theme);
+            apply_yank_flash(&mut lines, flash_active, theme);
+            render_modal_text_surface(frame, content_area, visible_surface, lines);
+        } else {
+            // Paragraph scrolls in wrapped rows, so it still needs the prefix before the viewport.
+            let max_lines = usize::from(scroll_row as u16) + usize::from(content_area.height);
+            let line_spans = content
+                .lines()
+                .take(max_lines)
+                .map(|line| vec![Span::raw(line)]);
+            let mut lines = build_modal_text_surface_lines(surface, line_spans, theme);
+            apply_yank_flash(&mut lines, flash_active, theme);
+            render_modal_text_surface(frame, content_area, surface, lines);
+        }
 
         if has_vertical_scrollbar {
             render_vertical_scroll_indicator_bar(
@@ -149,6 +164,70 @@ impl JsonDetail {
                 },
                 theme,
             );
+        }
+    }
+
+    fn visible_editor_content(
+        surface: ModalTextSurface<'_>,
+        visible_rows: usize,
+        visible_width: usize,
+    ) -> Option<String> {
+        if surface.content.is_empty()
+            || visible_width == 0
+            || surface.scroll_row > u16::MAX as usize
+        {
+            return None;
+        }
+
+        let visible_end = surface.scroll_row.saturating_add(visible_rows);
+        let mut visible_lines = Vec::with_capacity(visible_rows);
+        for (row, line) in surface.content.lines().enumerate().take(visible_end) {
+            if line.chars().any(char::is_control) || UnicodeWidthStr::width(line) > visible_width {
+                return None;
+            }
+            if row >= surface.scroll_row {
+                visible_lines.push(line);
+            }
+        }
+        if visible_lines.is_empty() {
+            return None;
+        }
+
+        let has_trailing_cursor_row = surface.content.ends_with('\n')
+            && surface.cursor_row == surface.content_line_count
+            && (surface.scroll_row..visible_end).contains(&surface.cursor_row);
+        let mut content = visible_lines.join("\n");
+        if has_trailing_cursor_row {
+            content.push('\n');
+        }
+        Some(content)
+    }
+
+    fn visible_editor_surface<'a>(
+        surface: ModalTextSurface<'a>,
+        content: &'a str,
+        visible_rows: usize,
+    ) -> ModalTextSurface<'a> {
+        let cursor_visible = (surface.scroll_row..surface.scroll_row.saturating_add(visible_rows))
+            .contains(&surface.cursor_row);
+        ModalTextSurface {
+            content,
+            content_line_count: content.lines().count(),
+            cursor_row: if cursor_visible {
+                surface.cursor_row - surface.scroll_row
+            } else {
+                usize::MAX
+            },
+            cursor_col: surface.cursor_col,
+            scroll_row: 0,
+            cursor_kind: if cursor_visible {
+                surface.cursor_kind
+            } else {
+                CursorKind::Block
+            },
+            empty_placeholder: surface.empty_placeholder,
+            base_style: surface.base_style,
+            current_line_style: surface.current_line_style,
         }
     }
 
@@ -188,6 +267,81 @@ mod tests {
     use crate::theme::DEFAULT_THEME;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
+
+    fn test_surface(
+        content: &str,
+        cursor_row: usize,
+        cursor_col: usize,
+        scroll_row: usize,
+        cursor_kind: CursorKind,
+    ) -> ModalTextSurface<'_> {
+        ModalTextSurface {
+            content,
+            content_line_count: content.lines().count(),
+            cursor_row,
+            cursor_col,
+            scroll_row,
+            cursor_kind,
+            empty_placeholder: " Enter JSON...",
+            base_style: Style::default(),
+            current_line_style: Style::default().bg(Color::Blue),
+        }
+    }
+
+    fn reference_lines(surface: ModalTextSurface<'_>) -> Vec<Line<'static>> {
+        let line_spans: Vec<Vec<Span<'static>>> = surface
+            .content
+            .lines()
+            .map(|line| vec![Span::raw(line.to_owned())])
+            .collect();
+        build_modal_text_surface_lines(surface, line_spans, &DEFAULT_THEME)
+    }
+
+    #[test]
+    fn visible_lines_match_full_renderer_after_scroll_with_cursor() {
+        let surface = test_surface(
+            "one\n世界 e\u{301} 🚀\nthree\nfour",
+            1,
+            3,
+            1,
+            CursorKind::Block,
+        );
+        let expected = reference_lines(surface)
+            .into_iter()
+            .skip(surface.scroll_row)
+            .take(2)
+            .collect::<Vec<_>>();
+
+        let visible_content = JsonDetail::visible_editor_content(surface, 2, 12).unwrap();
+        let local_surface = JsonDetail::visible_editor_surface(surface, &visible_content, 2);
+        let actual = reference_lines(local_surface);
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn visible_lines_match_full_renderer_for_trailing_newline_cursor() {
+        let surface = test_surface("one\ntwo\n", 2, 0, 1, CursorKind::Insert);
+        let expected = reference_lines(surface)
+            .into_iter()
+            .skip(surface.scroll_row)
+            .take(2)
+            .collect::<Vec<_>>();
+
+        let visible_content = JsonDetail::visible_editor_content(surface, 2, 12).unwrap();
+        let local_surface = JsonDetail::visible_editor_surface(surface, &visible_content, 2);
+        let actual = reference_lines(local_surface);
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn control_characters_use_full_renderer() {
+        let surface = test_surface("a\tb\nvisible", 1, 0, 1, CursorKind::Insert);
+
+        assert!(JsonDetail::visible_editor_content(surface, 1, 8).is_none());
+    }
 
     #[test]
     fn scrolled_editor_keeps_wrapped_rows_from_an_earlier_json_line() {
