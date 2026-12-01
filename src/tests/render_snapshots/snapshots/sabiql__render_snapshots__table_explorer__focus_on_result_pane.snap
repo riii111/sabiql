@@ -5,7 +5,7 @@ expression: output
 ⌂ test_project ▸ Pg test_db ▸ -                                                                                                       connected | localhost:5432/test
 ┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   RLS   Triggers   DDL                                                             
 │▸ ▦ public.users                       │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  ▦ public.posts                       ││(select a table)                                                                                                          │
+│  ▦ public.posts                       ││                                                                                                                          │
 │  ▦ public.comments                    ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -15,7 +15,7 @@ expression: output
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
+│                                       ││                                                     (select a table)                                                     │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │

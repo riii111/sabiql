@@ -5,7 +5,7 @@ expression: output
 ⌂ test_project ▸ Pg test_db ▸ -                                                                                                           error | localhost:5432/test
 ┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   RLS   Triggers   DDL                                                             
 │ Metadata load failed                  │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ (r: retry)                            ││(select a table)                                                                                                          │
+│ (r: retry)                            ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -15,7 +15,7 @@ expression: output
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
+│                                       ││                                                     (select a table)                                                     │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -28,7 +28,6 @@ expression: output
 │                                       ││                                                                                                                          │
 │                                       │└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 │                                       │┌ [3] Result ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                       ││(select a table to preview)                                                                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -39,6 +38,7 @@ expression: output
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
+│                                       ││                                                (select a table to preview)                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │

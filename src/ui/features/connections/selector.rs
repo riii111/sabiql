@@ -1,3 +1,4 @@
+use crate::primitives::atoms::render_empty_state;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::Style;
@@ -109,40 +110,45 @@ pub(crate) fn render_connection_list(
     let content_width = area.width.saturating_sub(2) as usize;
     let source_label = "from pg_service.conf";
 
-    let items: Vec<ListItem> = if state.connection_list_items().is_empty() {
-        vec![ListItem::new(" No connections")]
-    } else {
-        state
-            .connection_list_items()
-            .iter()
-            .map(|item| match item {
-                ConnectionListItem::Profile(i) => {
-                    let conn = &state.connections()[*i];
-                    let icon =
-                        Icon::from(conn.database_type()).prefix(state.settings.saved_icon_mode());
-                    render_profile_item(
-                        &conn.id,
-                        &format!("{icon}{}", conn.display_name()),
-                        active_id,
-                        theme,
-                    )
-                }
-                ConnectionListItem::Service(i) => {
-                    let entry = &state.service_entries()[*i];
-                    let icon = Icon::from(DatabaseType::PostgreSQL)
-                        .prefix(state.settings.saved_icon_mode());
-                    render_service_item(
-                        &format!("{icon}{}", entry.display_name()),
-                        entry.connection_id(),
-                        active_id,
-                        content_width,
-                        source_label,
-                        theme,
-                    )
-                }
-            })
-            .collect()
-    };
+    if state.connection_list_items().is_empty() {
+        render_empty_state(
+            frame,
+            area,
+            "No connections",
+            Style::default().fg(theme.semantic.text.placeholder),
+        );
+        return area.height;
+    }
+    let items: Vec<ListItem> = state
+        .connection_list_items()
+        .iter()
+        .map(|item| match item {
+            ConnectionListItem::Profile(i) => {
+                let conn = &state.connections()[*i];
+                let icon =
+                    Icon::from(conn.database_type()).prefix(state.settings.saved_icon_mode());
+                render_profile_item(
+                    &conn.id,
+                    &format!("{icon}{}", conn.display_name()),
+                    active_id,
+                    theme,
+                )
+            }
+            ConnectionListItem::Service(i) => {
+                let entry = &state.service_entries()[*i];
+                let icon =
+                    Icon::from(DatabaseType::PostgreSQL).prefix(state.settings.saved_icon_mode());
+                render_service_item(
+                    &format!("{icon}{}", entry.display_name()),
+                    entry.connection_id(),
+                    active_id,
+                    content_width,
+                    source_label,
+                    theme,
+                )
+            }
+        })
+        .collect();
 
     let list = List::new(items)
         .highlight_style(theme.picker_selected_style())
@@ -153,26 +159,23 @@ pub(crate) fn render_connection_list(
         .with_offset(state.ui.connection_list_scroll_offset());
     frame.render_stateful_widget(list, area, &mut list_state);
 
-    if !state.connection_list_items().is_empty() {
-        let total_items = state.connection_list_items().len();
-        let viewport_size = area.height as usize;
+    let total_items = state.connection_list_items().len();
+    let viewport_size = area.height as usize;
 
-        if total_items > viewport_size {
-            let scroll_offset = state.ui.connection_list_scroll_offset();
+    if total_items > viewport_size {
+        let scroll_offset = state.ui.connection_list_scroll_offset();
 
-            render_vertical_scroll_indicator_bar(
-                frame,
-                area,
-                VerticalScrollParams {
-                    position: scroll_offset,
-                    viewport_size,
-                    total_items,
-                    has_horizontal_scrollbar: false,
-                },
-                theme,
-            );
-        }
+        render_vertical_scroll_indicator_bar(
+            frame,
+            area,
+            VerticalScrollParams {
+                position: scroll_offset,
+                viewport_size,
+                total_items,
+                has_horizontal_scrollbar: false,
+            },
+            theme,
+        );
     }
-
     area.height
 }

@@ -1,3 +1,4 @@
+mod empty_state;
 mod icon;
 mod key_chip;
 mod panel_border;
@@ -8,6 +9,7 @@ pub(crate) mod status_message;
 mod text_cursor;
 mod yank_flash;
 
+pub(crate) use empty_state::render_empty_state;
 pub(crate) use icon::Icon;
 pub(crate) use key_chip::{key_chip, key_text};
 pub(crate) use panel_border::{panel_block, panel_block_highlight};

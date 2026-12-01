@@ -5,17 +5,17 @@ expression: output
 ⌂ test_project ▸ Pg test_db ▸ -    connected | user: app_user | test | READ-ONLY
 ┌ [1] Explorer ────┐[Info]  Cols   Idx   FK   RLS   Trig   DDL                  
 │▸ ▦ public.users  │┌ [2] Inspector ───────────────────────────────────────────┐
-│  ▦ public.posts  ││(select a table)                                          │
+│  ▦ public.posts  ││                                                          │
 │  ▦ public.commen ││                                                          │
-│                  ││                                                          │
+│                  ││                     (select a table)                     │
 │                  ││                                                          │
 │                  ││                                                          │
 │                  ││                                                          │
 │                  │└──────────────────────────────────────────────────────────┘
 │                  │┌ [3] Result ──────────────────────────────────────────────┐
-│                  ││(select a table to preview)                               │
 │                  ││                                                          │
 │                  ││                                                          │
+│                  ││                (select a table to preview)               │
 │                  ││                                                          │
 │                  ││                                                          │
 │ x   0% ◀︎══════─▶︎ ││                                                          │

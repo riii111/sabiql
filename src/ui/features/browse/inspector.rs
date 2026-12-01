@@ -1,3 +1,4 @@
+use crate::primitives::atoms::render_empty_state;
 use std::time::Instant;
 
 use ratatui::Frame;
@@ -177,10 +178,11 @@ impl Inspector {
 
         match view_model.load_state() {
             InspectorLoadState::NoTableSelected => {
-                frame.render_widget(
-                    Paragraph::new("(select a table)")
-                        .style(Style::default().fg(theme.semantic.text.placeholder)),
+                render_empty_state(
+                    frame,
                     inner,
+                    "(select a table)",
+                    Style::default().fg(theme.semantic.text.placeholder),
                 );
                 return ViewportPlan::default();
             }
@@ -199,19 +201,21 @@ impl Inspector {
         }
 
         if let Some(empty_state) = view_model.empty_state() {
-            frame.render_widget(
-                Paragraph::new(empty_state.message())
-                    .style(Style::default().fg(theme.semantic.text.primary)),
+            render_empty_state(
+                frame,
                 inner,
+                empty_state.message(),
+                Style::default().fg(theme.semantic.text.primary),
             );
             return ViewportPlan::default();
         }
 
         if let Some(reason) = view_model.unavailable_reason() {
-            frame.render_widget(
-                Paragraph::new(reason.message())
-                    .style(Style::default().fg(theme.semantic.text.placeholder)),
+            render_empty_state(
+                frame,
                 inner,
+                reason.message(),
+                Style::default().fg(theme.semantic.text.placeholder),
             );
             return ViewportPlan::default();
         }

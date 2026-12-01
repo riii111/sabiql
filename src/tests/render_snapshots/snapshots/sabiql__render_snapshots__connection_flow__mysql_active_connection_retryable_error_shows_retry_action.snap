@@ -4,8 +4,7 @@ expression: output
 ---
 ⌂ test_project ▸ My app ▸ -                                                                                                                        not loaded | mysql
 ┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   Triggers   DDL                                                                   
-│ Press 'r' to load metadata            │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                       ││(select a table)                                                                                                          │
+│                                       │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -16,6 +15,7 @@ expression: output
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
+│                                       ││                                                     (select a table)                                                     │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -26,7 +26,7 @@ expression: output
 │                        ╭ Connection Error ───────────────────────────────────────────────────────────────────────────────────────────────╮                        │
 │                        │✗ Connection timed out                                                                                           │                        │
 │                        │                                                                                                                 │                        │
-│                        │Hint: Check network connectivity                                                                                 │────────────────────────┘
+│      Press 'r' to load │Hint: Check network connectivity                                                                                 │────────────────────────┘
 │                        │                                                                                                                 │────────────────────────┐
 │                        │▶ Details (press d to expand)                                                                                    │                        │
 │                        │                                                                                                                 │                        │
@@ -38,7 +38,7 @@ expression: output
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
+│                                       ││                                                (select a table to preview)                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │

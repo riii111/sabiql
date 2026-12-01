@@ -5,7 +5,7 @@ expression: output
 ⌂ test_project ▸ Sq test_db ▸ -                                                                                                                     connected | local
 ┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   Triggers   DDL                                                                   
 │▸ ▦ users                              │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  ▦ posts                              ││(select a table)                                                                                                          │
+│  ▦ posts                              ││                                                                                                                          │
 │  ▦ comments                           ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │

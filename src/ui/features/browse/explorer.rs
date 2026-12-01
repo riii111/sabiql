@@ -1,3 +1,4 @@
+use crate::primitives::atoms::render_empty_state;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -115,7 +116,13 @@ impl Explorer {
                     ]
                 }
                 MetadataState::Loaded => {
-                    vec![ListItem::new(" No tables found")]
+                    render_empty_state(
+                        frame,
+                        area,
+                        "No tables found",
+                        Style::default().fg(theme.semantic.text.primary),
+                    );
+                    return content_width;
                 }
                 MetadataState::NotLoaded => {
                     let context = KeyContext::for_browse_state(state);
@@ -125,8 +132,14 @@ impl Explorer {
                         (BrowseShortcut::SelectConnection, "select a connection")
                     };
                     let action_hint = browse_shortcut(shortcut, &context)
-                        .map_or_else(String::new, |key| format!(" Press '{key}' to {action}"));
-                    vec![ListItem::new(action_hint)]
+                        .map_or_else(String::new, |key| format!("Press '{key}' to {action}"));
+                    render_empty_state(
+                        frame,
+                        area,
+                        &action_hint,
+                        Style::default().fg(theme.semantic.text.primary),
+                    );
+                    return content_width;
                 }
             }
         };
