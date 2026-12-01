@@ -18,11 +18,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    env:
-      CARGO_INCREMENTAL: ${{ matrix.os == 'windows-latest' && '0' || '' }}
-      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.os == 'windows-latest' && 'line-tables-only' || '' }}
-      CARGO_PROFILE_TEST_DEBUG: ${{ matrix.os == 'windows-latest' && 'line-tables-only' || '' }}
     steps:
+      - name: Set Windows test profile
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV
+          'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> $env:GITHUB_ENV
+          'CARGO_PROFILE_TEST_DEBUG=line-tables-only' >> $env:GITHUB_ENV
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: d9b1bea066192b7393e46b05d4a3497de50abc88
@@ -127,7 +130,7 @@ jobs:
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: .bench-sccache
-          key: bench-d9b1bea0-sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}
+          key: bench-d9b1bea0-sccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}
 
   replay:
     runs-on: ${{ matrix.os }}
@@ -137,11 +140,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         input: [same, changed]
-    env:
-      CARGO_INCREMENTAL: ${{ matrix.os == 'windows-latest' && '0' || '' }}
-      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.os == 'windows-latest' && 'line-tables-only' || '' }}
-      CARGO_PROFILE_TEST_DEBUG: ${{ matrix.os == 'windows-latest' && 'line-tables-only' || '' }}
     steps:
+      - name: Set Windows test profile
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV
+          'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> $env:GITHUB_ENV
+          'CARGO_PROFILE_TEST_DEBUG=line-tables-only' >> $env:GITHUB_ENV
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ matrix.input == 'same' && 'd9b1bea066192b7393e46b05d4a3497de50abc88' || '52b9be4638fb233556b2cf9b7020deb7fc7ddd2c' }}
@@ -226,7 +232,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: .bench-sccache
-          key: bench-d9b1bea0-sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}
+          key: bench-d9b1bea0-sccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}
 
       - name: Enable compiler cache
         shell: bash
@@ -255,11 +261,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         input: [changed]
-    env:
-      CARGO_INCREMENTAL: ${{ matrix.os == 'windows-latest' && '0' || '' }}
-      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.os == 'windows-latest' && 'line-tables-only' || '' }}
-      CARGO_PROFILE_TEST_DEBUG: ${{ matrix.os == 'windows-latest' && 'line-tables-only' || '' }}
     steps:
+      - name: Set Windows test profile
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV
+          'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> $env:GITHUB_ENV
+          'CARGO_PROFILE_TEST_DEBUG=line-tables-only' >> $env:GITHUB_ENV
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ matrix.input == 'same' && 'd9b1bea066192b7393e46b05d4a3497de50abc88' || '52b9be4638fb233556b2cf9b7020deb7fc7ddd2c' }}
