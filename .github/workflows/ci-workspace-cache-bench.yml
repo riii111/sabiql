@@ -1,0 +1,62 @@
+name: CI workspace cache experiment
+
+on:
+  push:
+    branches: [bench/ci-workspace-cache-d9b1bea0]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_BACKTRACE: short
+
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cache: [deps, workspace]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: d9b1bea066192b7393e46b05d4a3497de50abc88
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          prefix-key: bench-d9b1bea0-v1
+          shared-key: ${{ matrix.cache }}
+          cache-workspace-crates: ${{ matrix.cache == 'workspace' }}
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e
+        with:
+          tool: nextest,cargo-insta
+      - run: cargo nextest run --locked --workspace --profile ci-all --all-features --show-progress=none --status-level=fail --final-status-level=fail
+      - run: cargo insta test --unreferenced=reject -p sabiql
+
+  replay:
+    runs-on: ubuntu-latest
+    needs: seed
+    strategy:
+      fail-fast: false
+      matrix:
+        cache: [deps, workspace]
+        input: [same, changed]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ matrix.input == 'same' && 'd9b1bea066192b7393e46b05d4a3497de50abc88' || '52b9be4638fb233556b2cf9b7020deb7fc7ddd2c' }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          prefix-key: bench-d9b1bea0-v1
+          shared-key: ${{ matrix.cache }}
+          cache-workspace-crates: ${{ matrix.cache == 'workspace' }}
+          save-if: false
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e
+        with:
+          tool: nextest,cargo-insta
+      - run: cargo nextest run --locked --workspace --profile ci-all --all-features --show-progress=none --status-level=fail --final-status-level=fail
+      - run: cargo insta test --unreferenced=reject -p sabiql
