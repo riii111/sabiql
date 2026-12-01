@@ -1,4 +1,4 @@
-use crate::primitives::atoms::render_empty_state;
+use crate::primitives::atoms::{render_empty_state, yank_flash_style};
 use std::sync::Arc;
 
 use ratatui::Frame;
@@ -111,7 +111,7 @@ impl CellDetail {
         if detail.content().is_empty() {
             self.page = None;
             let style = if flash {
-                crate::primitives::atoms::yank_flash_style(theme)
+                yank_flash_style(theme)
             } else {
                 Style::default().fg(theme.semantic.text.placeholder)
             };
