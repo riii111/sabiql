@@ -1,4 +1,4 @@
-name: CI sccache experiment
+name: CI Windows sccache warm-dependency experiment
 
 on:
   push:
@@ -17,13 +17,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest]
     steps:
       - name: Set Windows test profile
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV
+          'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV
           'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> $env:GITHUB_ENV
           'CARGO_PROFILE_TEST_DEBUG=line-tables-only' >> $env:GITHUB_ENV
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -130,7 +131,7 @@ jobs:
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: .bench-sccache
-          key: bench-d9b1bea0-sccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}
+          key: bench-d9b1bea0-sccache-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}
 
   replay:
     runs-on: ${{ matrix.os }}
@@ -138,7 +139,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest]
         input: [same, changed]
     steps:
       - name: Set Windows test profile
@@ -146,6 +147,7 @@ jobs:
         shell: pwsh
         run: |
           'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV
+          'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV
           'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> $env:GITHUB_ENV
           'CARGO_PROFILE_TEST_DEBUG=line-tables-only' >> $env:GITHUB_ENV
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -232,7 +234,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: .bench-sccache
-          key: bench-d9b1bea0-sccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}
+          key: bench-d9b1bea0-sccache-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}
 
       - name: Enable compiler cache
         shell: bash
@@ -259,7 +261,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest]
         input: [changed]
     steps:
       - name: Set Windows test profile
@@ -267,6 +269,7 @@ jobs:
         shell: pwsh
         run: |
           'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV
+          'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV
           'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> $env:GITHUB_ENV
           'CARGO_PROFILE_TEST_DEBUG=line-tables-only' >> $env:GITHUB_ENV
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
