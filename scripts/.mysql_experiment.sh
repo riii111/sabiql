@@ -331,7 +331,7 @@ case "${1:-test}" in
         timed prepare_run
         timed create_tls_material
         chmod 755 "$tls_dir"
-        timed run_compose up --detach --wait mysql || { run_compose logs --timestamps mysql >&2; exit 1; }
+        timed run_compose up --detach --wait mysql
         run_compose logs --timestamps mysql >&2
         timed discover_mysql_port
         timed create_server_public_key_material
@@ -339,6 +339,9 @@ case "${1:-test}" in
         timed create_option_file
         timed assert_versions
         timed reset_cache_miss_account
+        if [[ -n "${MYSQL_BENCHMARK_GATE:-}" ]]; then
+            until [[ -e "$MYSQL_BENCHMARK_GATE/ready" ]]; do sleep 0.2; done
+        fi
         timed run_tests
         ;;
     *)
