@@ -175,6 +175,7 @@ fn initialize_state(
     Ok(state)
 }
 
+#[inline]
 fn apply_app_settings(state: &mut AppState, app_settings: AppSettings) {
     state.ui.theme_id = app_settings.theme_id;
     state.settings.load_icon_mode(app_settings.icon_mode);
