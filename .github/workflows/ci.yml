@@ -161,7 +161,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-release-build
-      - run: cargo build --release --features self-update --target x86_64-pc-windows-msvc
+      # Keep release dependency artifacts compatible with the main-branch cache.
+      - name: Build the PR binary with Thin LTO
+        if: github.event_name == 'pull_request'
+        run: cargo rustc --release --bin sabiql --features self-update --target x86_64-pc-windows-msvc -- -C lto=thin -C codegen-units=16
+      - if: github.event_name != 'pull_request'
+        run: cargo build --release --features self-update --target x86_64-pc-windows-msvc
 
   integration:
     name: Integration Test
