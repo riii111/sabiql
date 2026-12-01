@@ -15,13 +15,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [current, sidecar, sharded, overlap]
+        variant: [base, candidate]
         cache: [warm, cold]
         include:
-          - variant: postgres-only
-            cache: warm
-          - variant: mysql-only
-            cache: warm
+          - variant: base
+            revision: be219274f4dcba811cc33458aaebe547d1f11da6
+          - variant: candidate
+            revision: 5723b3cdf240d325338798be74e847e2701826c1
     runs-on: ubuntu-latest
     env:
       CARGO_INCREMENTAL: 0
@@ -30,8 +30,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          ref: ${{ matrix.revision }}
       - name: Start PostgreSQL
-        if: matrix.variant != 'mysql-only'
         run: docker compose up -d postgres
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: matrix.cache == 'warm'
@@ -42,19 +42,14 @@ jobs:
         with:
           tool: nextest
       - name: Wait for PostgreSQL
-        if: matrix.variant != 'mysql-only'
         run: docker compose up -d --wait postgres
       - name: Run psql integration tests (Tier 2)
-        if: matrix.variant != 'mysql-only' && matrix.variant != 'overlap'
         run: cargo nextest run -p sabiql --run-ignored ignored-only -E 'test(tests::adapter_postgres)' --show-progress=none
       - name: Run PostgreSQL metadata provider lifecycle test
-        if: matrix.variant != 'mysql-only' && matrix.variant != 'overlap'
         run: cargo nextest run -p sabiql-infra --run-ignored ignored-only -E 'test(provider_classifies_full_and_light_missing_relations_without_losing_empty_tables)' --show-progress=none
       - name: Run PostgreSQL timeout integration test
-        if: matrix.variant != 'mysql-only' && matrix.variant != 'overlap'
         run: cargo nextest run -p sabiql-infra --run-ignored ignored-only -E 'test(timeout_with_pg_sleep_returns_timeout_error)' --show-progress=none
       - name: Run Oracle MySQL 8.4 integration tests (Tier 2)
-        if: matrix.variant != 'postgres-only'
         env:
-          MYSQL_BENCHMARK_VARIANT: ${{ matrix.variant }}
-        run: time bash scripts/.mysql_hosted_benchmark.sh "$MYSQL_BENCHMARK_VARIANT"
+          SABIQL_MYSQL_REUSE_CLIENT_CONTAINER: ${{ matrix.variant == 'candidate' && '1' || '0' }}
+        run: time bash scripts/mysql_integration.sh test
