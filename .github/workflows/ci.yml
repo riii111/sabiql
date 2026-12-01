@@ -8,20 +8,10 @@ permissions:
 
 jobs:
   windows:
-    name: Windows ${{ matrix.config.lto }} / ${{ matrix.config.cgu }}
+    name: Windows matched dependency-warm comparison
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        config:
-          - { lto: 'true', cgu: 1 }
-          - { lto: 'thin', cgu: 16 }
-          - { lto: 'true', cgu: 16 }
-          - { lto: 'off', cgu: 16 }
     env:
       CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.config.lto }}
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.config.cgu }}
       BENCH_HEAD: cb0418b204b6b2b70f784328648d03bfd9e59ef4
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -36,27 +26,39 @@ jobs:
           cargo +1.100.0 fetch --locked --target x86_64-pc-windows-msvc
           rustc +1.100.0 -vV
           Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors
-      - name: Seed and dependency-warm PR build
+      - name: Alternate profiles on one runner
         run: |
-          function Invoke-Build($phase) {
+          function Set-BuildProfile($profile) {
+            if ($profile -eq "fat") {
+              $env:CARGO_PROFILE_RELEASE_LTO = "true"
+              $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "1"
+            } else {
+              $env:CARGO_PROFILE_RELEASE_LTO = "off"
+              $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+            }
+            $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/bench-target-$profile"
+          }
+          function Invoke-Build($profile, $phase) {
             $elapsed = [System.Diagnostics.Stopwatch]::StartNew()
             cargo +1.100.0 build --release --locked --offline --features self-update --target x86_64-pc-windows-msvc
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $elapsed.Stop()
             $bytes = (Get-Item "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/sabiql.exe").Length
-            Write-Output "RESULT phase=$phase sha=$(git rev-parse HEAD) seconds=$($elapsed.Elapsed.TotalSeconds) bytes=$bytes"
+            Write-Output "MATCHED profile=$profile phase=$phase sha=$(git rev-parse HEAD) seconds=$($elapsed.Elapsed.TotalSeconds) bytes=$bytes"
           }
-          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/bench-target"
-          Invoke-Build seed
-          cargo +1.100.0 clean --release --offline --target x86_64-pc-windows-msvc -p sabiql -p sabiql-app -p sabiql-domain -p sabiql-infra -p sabiql-ui
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git switch --detach $env:BENCH_HEAD
-          Invoke-Build dependency-warm
-          $exe = "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/sabiql.exe"
-          for ($i = 0; $i -lt 21; $i++) {
-            $clock = [System.Diagnostics.Stopwatch]::StartNew()
-            $value = & $exe --version
-            if ($LASTEXITCODE -ne 0 -or $value -ne 'sabiql 3.2.0') { throw "unexpected version $value" }
-            $clock.Stop()
-            if ($i -gt 0) { Write-Output "STARTUP sample=$i milliseconds=$($clock.Elapsed.TotalMilliseconds)" }
+          foreach ($profile in @("fat", "off")) {
+            Set-BuildProfile $profile
+            Invoke-Build $profile seed
+          }
+          $sample = 0
+          foreach ($profile in @("fat", "off", "off", "fat")) {
+            Set-BuildProfile $profile
+            git switch --detach "$env:BENCH_HEAD^"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo +1.100.0 clean --release --offline --target x86_64-pc-windows-msvc -p sabiql -p sabiql-app -p sabiql-domain -p sabiql-infra -p sabiql-ui
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git switch --detach $env:BENCH_HEAD
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sample++
+            Invoke-Build $profile "dependency-warm-$sample"
           }
