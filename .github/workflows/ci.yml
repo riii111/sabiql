@@ -7,21 +7,18 @@ permissions:
   contents: read
 
 jobs:
-  windows:
-    name: Windows ${{ matrix.config.lto }} / ${{ matrix.config.cgu }}
-    runs-on: windows-latest
+  linux:
+    name: Linux ${{ matrix.lto }} / ${{ matrix.cgu }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        config:
-          - { lto: 'true', cgu: 1 }
-          - { lto: 'thin', cgu: 16 }
-          - { lto: 'false', cgu: 16 }
-          - { lto: 'off', cgu: 16 }
+        lto: ['true', 'thin', 'false', 'off']
+        cgu: [1, 16]
     env:
       CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.config.lto }}
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.config.cgu }}
+      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ matrix.cgu }}
       BENCH_HEAD: cb0418b204b6b2b70f784328648d03bfd9e59ef4
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -30,25 +27,21 @@ jobs:
           persist-credentials: false
       - name: Prepare input and toolchain
         run: |
-          git switch --detach "$env:BENCH_HEAD^"
+          git switch --detach "$BENCH_HEAD^"
           rustup toolchain install 1.100.0 --profile minimal
-          rustup target add --toolchain 1.100.0 x86_64-pc-windows-msvc
-          cargo +1.100.0 fetch --locked --target x86_64-pc-windows-msvc
+          cargo +1.100.0 fetch --locked
           rustc +1.100.0 -vV
-          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors
+          lscpu
       - name: Seed, warm PR build and cold PR build
         run: |
-          function Invoke-Build($phase) {
-            $elapsed = [System.Diagnostics.Stopwatch]::StartNew()
-            cargo +1.100.0 build --release --locked --offline --features self-update --target x86_64-pc-windows-msvc
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $elapsed.Stop()
-            $bytes = (Get-Item "$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/sabiql.exe").Length
-            Write-Output "RESULT phase=$phase sha=$(git rev-parse HEAD) seconds=$($elapsed.Elapsed.TotalSeconds) bytes=$bytes"
+          build() {
+            local phase=$1
+            /usr/bin/time -f 'ELAPSED seconds=%e peak_rss_kib=%M' cargo +1.100.0 build --workspace --release --locked --offline
+            echo "RESULT phase=$phase sha=$(git rev-parse HEAD) bytes=$(stat -c %s "$CARGO_TARGET_DIR/release/sabiql")"
           }
-          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/bench-target"
-          Invoke-Build seed
-          git switch --detach $env:BENCH_HEAD
-          Invoke-Build warm
-          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP/bench-cold-target"
-          Invoke-Build cold
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/bench-target"
+          build seed
+          git switch --detach "$BENCH_HEAD"
+          build warm
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/bench-cold-target"
+          build cold
