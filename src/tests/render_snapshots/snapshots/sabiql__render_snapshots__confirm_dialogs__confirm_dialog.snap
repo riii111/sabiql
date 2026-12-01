@@ -4,8 +4,7 @@ expression: output
 ---
 ⌂ test_project ▸ - ▸ -                                                                                                               not loaded | localhost:5432/test
 ┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   RLS   Triggers   DDL                                                             
-│ Press 'r' to load metadata            │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                       ││(select a table)                                                                                                          │
+│                                       │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -16,6 +15,7 @@ expression: output
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
+│                                       ││                                                     (select a table)                                                     │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -26,9 +26,9 @@ expression: output
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                     ╭ Confirm ─────────────────────────────╮                                                             │
-│                                       │└─────────────────────│ No connection configured.            │─────────────────────────────────────────────────────────────┘
+│      Press 'r' to load metadata       │└─────────────────────│ No connection configured.            │─────────────────────────────────────────────────────────────┘
 │                                       │┌ [3] Result ─────────│ Are you sure you want to quit?       │─────────────────────────────────────────────────────────────┐
-│                                       ││(select a table to pr│                                      │                                                             │
+│                                       ││                     │                                      │                                                             │
 │                                       ││                     │                                      │                                                             │
 │                                       ││                     ╰ Enter: Confirm │ Esc: Cancel ────────╯                                                             │
 │                                       ││                                                                                                                          │
@@ -38,7 +38,7 @@ expression: output
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
+│                                       ││                                                (select a table to preview)                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │

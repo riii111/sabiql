@@ -3,7 +3,6 @@ source: src/tests/render_snapshots/overlays.rs
 expression: output
 ---
 ╭ SQL Editor ── [SQL] [Plan] [Compare] ────────────────────────────────────────────────────────────────────────────────────────────╮
-│  Press Ctrl+E to run EXPLAIN                                                                                                     │
 │                                                                                                                                  │
 │                                                                                                                                  │
 │                                                                                                                                  │
@@ -17,6 +16,7 @@ expression: output
 │                                                                                                                                  │
 │                                                                                                                                  │
 │                                                                                                                                  │
+│                                                    Press Ctrl+E to run EXPLAIN                                                   │
 │                                                                                                                                  │
 │                                                                                                                                  │
 │                                                                                                                                  │

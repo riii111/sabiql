@@ -1,4 +1,5 @@
 use super::{PickerModal, render_picker, render_picker_list};
+use crate::primitives::atoms::render_empty_state;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Modifier, Style};
@@ -143,11 +144,12 @@ impl QueryHistoryPicker {
             } else {
                 "No matches"
             };
-            let empty_line = Line::from(Span::styled(
-                format!("  {msg}"),
+            render_empty_state(
+                frame,
+                list_area,
+                msg,
                 Style::default().fg(theme.semantic.text.secondary),
-            ));
-            frame.render_widget(Paragraph::new(empty_line), list_area);
+            );
             if let Some(pa) = preview_area {
                 render_empty_preview(frame, pa, theme);
             }
@@ -336,9 +338,10 @@ fn render_empty_preview(frame: &mut Frame, area: ratatui::layout::Rect, theme: &
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let msg = Paragraph::new(Line::styled(
+    render_empty_state(
+        frame,
+        inner,
         "No selection",
         Style::default().fg(theme.semantic.text.muted),
-    ));
-    frame.render_widget(msg, inner);
+    );
 }

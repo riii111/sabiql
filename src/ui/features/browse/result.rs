@@ -1,4 +1,5 @@
 use crate::app::model::shared::text_input::input_viewport;
+use crate::primitives::atoms::render_empty_state;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -76,7 +77,7 @@ impl ResultPane {
                 Self::render_error(frame, area, result, block, theme);
                 default_result()
             } else if result.data_row_count() == 0 {
-                Self::render_empty(frame, area, block, theme);
+                Self::render_message(frame, area, block, "No rows returned", theme);
                 default_result()
             } else {
                 let visible = block
@@ -121,7 +122,7 @@ impl ResultPane {
                 )
             }
         } else {
-            Self::render_placeholder(frame, area, block, theme);
+            Self::render_message(frame, area, block, "(select a table to preview)", theme);
             default_result()
         }
     }
@@ -149,18 +150,21 @@ impl ResultPane {
         }
     }
 
-    fn render_placeholder(frame: &mut Frame, area: Rect, block: Block, theme: &ThemePalette) {
-        let content = Paragraph::new("(select a table to preview)")
-            .block(block)
-            .style(Style::default().fg(theme.semantic.text.placeholder));
-        frame.render_widget(content, area);
-    }
-
-    fn render_empty(frame: &mut Frame, area: Rect, block: Block, theme: &ThemePalette) {
-        let content = Paragraph::new("No rows returned")
-            .block(block)
-            .style(Style::default().fg(theme.semantic.text.placeholder));
-        frame.render_widget(content, area);
+    fn render_message(
+        frame: &mut Frame,
+        area: Rect,
+        block: Block,
+        message: &str,
+        theme: &ThemePalette,
+    ) {
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        render_empty_state(
+            frame,
+            inner,
+            message,
+            Style::default().fg(theme.semantic.text.placeholder),
+        );
     }
 
     fn render_error(

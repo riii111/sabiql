@@ -1,3 +1,4 @@
+use crate::primitives::atoms::render_empty_state;
 use std::time::Instant;
 
 use ratatui::Frame;
@@ -32,11 +33,12 @@ pub(super) fn render(
 ) -> Option<ExplainViewport> {
     let feature_policy = FeaturePolicy::new(&state.session.active_engine_feature_profile());
     if !feature_policy.is_enabled(FeatureRequirement::Explain) {
-        let placeholder = Line::from(Span::styled(
-            " EXPLAIN is unavailable for this database",
+        render_empty_state(
+            frame,
+            area,
+            "EXPLAIN is unavailable for this database",
             Style::default().fg(theme.semantic.text.placeholder),
-        ));
-        frame.render_widget(Paragraph::new(vec![placeholder]), area);
+        );
         return None;
     }
 
@@ -140,11 +142,12 @@ pub(super) fn render(
         .into_iter()
         .next()
         .map_or_else(String::new, |hint| hint.key);
-        let placeholder = Line::from(Span::styled(
-            format!(" Press {explain_key} to run EXPLAIN"),
+        render_empty_state(
+            frame,
+            area,
+            &format!("Press {explain_key} to run EXPLAIN"),
             Style::default().fg(theme.semantic.text.placeholder),
-        ));
-        frame.render_widget(Paragraph::new(vec![placeholder]), area);
+        );
         None
     }
 }

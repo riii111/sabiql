@@ -1,3 +1,4 @@
+use crate::primitives::atoms::render_empty_state;
 use std::sync::Arc;
 
 use ratatui::Frame;
@@ -107,6 +108,16 @@ impl CellDetail {
             .get(search.current_match())
             .map(|&pos| (pos, search.input().content()));
         let flash = state.flash_timers.is_active(FlashId::CellDetail, now);
+        if detail.content().is_empty() {
+            self.page = None;
+            let style = if flash {
+                crate::primitives::atoms::yank_flash_style(theme)
+            } else {
+                Style::default().fg(theme.semantic.text.placeholder)
+            };
+            render_empty_state(frame, area, "No content", style);
+            return;
+        }
         let page = self
             .page
             .take_if(|page| {
@@ -244,13 +255,6 @@ fn fills_wrapped_cells(line: &str, width: usize, needed: usize) -> bool {
 
 fn content_lines<'a>(state: &'a AppState, max_lines: usize, theme: &ThemePalette) -> Vec<Line<'a>> {
     let content = state.cell_detail.content();
-    if content.is_empty() {
-        return vec![Line::from(Span::styled(
-            "No content",
-            Style::default().fg(theme.semantic.text.placeholder),
-        ))];
-    }
-
     let current_match = state
         .cell_detail
         .search()

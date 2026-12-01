@@ -1,7 +1,8 @@
+use crate::primitives::atoms::render_empty_state;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Cell, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Row, Table};
 
 use crate::primitives::atoms::scroll_indicator::{
     VerticalScrollParams, clamp_scroll_offset, render_vertical_scroll_indicator_bar,
@@ -24,7 +25,12 @@ pub(crate) fn render_striped_table<'a>(
     row_fn: impl Fn(usize) -> Vec<Cell<'a>>,
 ) {
     if config.total_items == 0 {
-        frame.render_widget(Paragraph::new(config.empty_message), area);
+        render_empty_state(
+            frame,
+            area,
+            config.empty_message,
+            Style::default().fg(theme.semantic.text.primary),
+        );
         return;
     }
 
