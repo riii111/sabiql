@@ -251,6 +251,21 @@ install_cli_wrapper() {
     ln -s "$script_dir/mysql-docker-cli.sh" "$mysql_bin_dir/mysql"
     export PATH="$mysql_bin_dir:$PATH"
     export SABIQL_MYSQL_IMAGE="$mysql_image"
+
+    if [[ "${SABIQL_MYSQL_REUSE_CLIENT_CONTAINER:-}" == 1 ]]; then
+        export SABIQL_MYSQL_CLIENT_CONTAINER="$mysql_run_label-client"
+        export SABIQL_MYSQL_TEST_MARKER_DIR="$temp_dir/shell-escape-markers"
+        mkdir -- "$SABIQL_MYSQL_TEST_MARKER_DIR"
+
+        # Each CLI invocation gets a fresh process and connection. In the run directory, only the
+        # shell-escape test marker directory is writable from the client container.
+        docker run --detach --read-only --tmpfs /var/lib/mysql:ro --entrypoint sleep \
+            --name "$SABIQL_MYSQL_CLIENT_CONTAINER" --label "$mysql_client_label" \
+            --add-host=host.docker.internal:host-gateway \
+            --volume "$temp_dir:$temp_dir:ro" \
+            --volume "$SABIQL_MYSQL_TEST_MARKER_DIR:$SABIQL_MYSQL_TEST_MARKER_DIR" \
+            "$mysql_image" infinity >/dev/null
+    fi
 }
 
 assert_versions() {

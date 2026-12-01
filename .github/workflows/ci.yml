@@ -190,6 +190,8 @@ jobs:
       - name: Run PostgreSQL timeout integration test
         run: cargo nextest run -p sabiql-infra --run-ignored ignored-only -E 'test(timeout_with_pg_sleep_returns_timeout_error)' --show-progress=none
       - name: Run Oracle MySQL 8.4 integration tests (Tier 2)
+        env:
+          SABIQL_MYSQL_REUSE_CLIENT_CONTAINER: '1'
         run: bash scripts/mysql_integration.sh test
 
   sqlite-safe-mode:
