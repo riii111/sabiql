@@ -1,4 +1,4 @@
-name: CI Cargo incremental repeated comparison
+name: CI Windows sccache repeated comparison
 
 on:
   push:
@@ -13,37 +13,129 @@ env:
 
 jobs:
   replay:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        cache: [deps, incremental]
+        os: [windows-latest]
+        cache: [deps, sccache]
         trial: [1, 2, 3]
     steps:
+      - name: Set Windows test profile
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV
+          'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV
+          'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> $env:GITHUB_ENV
+          'CARGO_PROFILE_TEST_DEBUG=line-tables-only' >> $env:GITHUB_ENV
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: 52b9be4638fb233556b2cf9b7020deb7fc7ddd2c
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7
+        if: runner.os == 'Linux'
+      - name: Select the pinned Rust compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pin = python -c "import tomllib; print(tomllib.load(open('rust-toolchain.toml', 'rb'))['toolchain']['channel'])"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $stable = rustup run stable rustc --version
+          if ($LASTEXITCODE -eq 0 -and ($stable -split ' ')[1] -ceq $pin) {
+            $env:RUSTUP_TOOLCHAIN = 'stable'
+            'RUSTUP_TOOLCHAIN=stable' >> $env:GITHUB_ENV
+          }
+          rustc --version --verbose
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        if: runner.os == 'Linux'
         with:
           prefix-key: bench-d9b1bea0-v1
           shared-key: deps
           save-if: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        if: runner.os == 'Windows'
+        with:
+          shared-key: windows-test-windows-test
+          save-if: false
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e
         with:
-          tool: nextest,cargo-insta
-      - name: Set the incremental profile
-        if: matrix.cache == 'incremental'
-        id: compiler
+          tool: ${{ runner.os == 'Linux' && 'nextest,cargo-insta' || 'nextest' }}
+      - name: Install SQLite
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
+          $sqliteVersion = '3530400'
+          $sqliteArchive = Join-Path $env:RUNNER_TEMP "sqlite-tools-win-x64-$sqliteVersion.zip"
+          $sqliteTools = Join-Path $env:RUNNER_TEMP 'sqlite-tools'
+          $sqliteUrl = "https://www.sqlite.org/2026/sqlite-tools-win-x64-$sqliteVersion.zip"
+          curl.exe --fail --location --retry 3 --output $sqliteArchive $sqliteUrl
+          $actualHash = (Get-FileHash -Path $sqliteArchive -Algorithm SHA256).Hash
+          if ($actualHash -cne 'F46EE2475DE4CBE287E6E5F7D43C838796B14E7379CD216BDBB28D391429F9FC') {
+            throw "SQLite archive checksum mismatch: $actualHash"
+          }
+          Expand-Archive -Path $sqliteArchive -DestinationPath $sqliteTools
+          $sqliteTools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $sqliteTools 'sqlite3.exe') --version
+
+      - name: Identify the compiler
+        if: matrix.cache == 'sccache'
+        id: compiler
+        shell: bash
+        run: |
+          set -euo pipefail
           echo "id=$(rustc -vV | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"
-      - name: Restore Cargo incremental state
-        if: matrix.cache == 'incremental'
+      - name: Install pinned sccache
+        if: matrix.cache == 'sccache'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Windows)
+              platform=x86_64-pc-windows-msvc
+              checksum=d96117e04c04449151a84818596356df7887026809f6fb988817ff76460d1073
+              ;;
+            Linux)
+              platform=x86_64-unknown-linux-musl
+              checksum=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
+              ;;
+          esac
+          bin_dir="$(mktemp -d)"
+          archive="sccache-v0.20.1-${platform}.tar.gz"
+          curl --fail --location --retry 3 "https://github.com/mozilla/sccache/releases/download/v0.20.1/$archive" -o "$bin_dir/$archive"
+          cd "$bin_dir"
+          echo "$checksum  $archive" | sha256sum --check --status
+          tar -xf "$archive" --strip-components=1
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            bin_dir="$(cygpath -w "$bin_dir")"
+          fi
+          echo "$bin_dir" >> "$GITHUB_PATH"
+
+      - name: Restore sccache archive
+        if: matrix.cache == 'sccache'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
-          path: target/debug/incremental
-          key: bench-d9b1bea0-incremental-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}
+          path: .bench-sccache
+          key: bench-d9b1bea0-sccache-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.compiler.outputs.id }}
+
+      - name: Enable compiler cache
+        if: matrix.cache == 'sccache'
+        shell: bash
+        run: |
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_DIR=$GITHUB_WORKSPACE/.bench-sccache" >> "$GITHUB_ENV"
+          echo "SCCACHE_CACHE_SIZE=2G" >> "$GITHUB_ENV"
+      - run: sccache --zero-stats
+        if: matrix.cache == 'sccache'
+
       - run: cargo nextest run --locked --workspace --profile ci-all --all-features --show-progress=none --status-level=fail --final-status-level=fail
       - run: cargo insta test --unreferenced=reject -p sabiql
+        if: runner.os == 'Linux'
+      - run: cargo nextest run --locked -p sabiql --profile ci-no-default --no-default-features --show-progress=none --status-level=fail --final-status-level=fail
+        if: runner.os == 'Windows'
+      - run: cargo run --locked --all-features -- --version
+        if: runner.os == 'Windows'
+
+      - name: Cache statistics
+        if: always() && matrix.cache == 'sccache'
+        run: sccache --show-stats
