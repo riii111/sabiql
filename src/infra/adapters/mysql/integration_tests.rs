@@ -42,7 +42,11 @@ mod connection {
     async fn batch_mysql_cli_does_not_execute_shell_commands() {
         with_mysql_test_db(|db| {
             Box::pin(async move {
-                let marker = NamedTempFile::new().map_err(|error| error.to_string())?;
+                let marker_dir = std::env::var_os("SABIQL_MYSQL_TEST_MARKER_DIR")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(std::env::temp_dir);
+                let marker =
+                    NamedTempFile::new_in(marker_dir).map_err(|error| error.to_string())?;
                 let marker = marker.into_temp_path();
                 std::fs::remove_file(&marker).map_err(|error| error.to_string())?;
                 let output = db
