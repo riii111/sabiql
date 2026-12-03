@@ -7,7 +7,7 @@ use ratatui::widgets::Paragraph;
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::flash_timer::FlashId;
 use crate::app::model::shared::render_output::RowDetailLayout;
-use crate::app::update::input::keybindings::{ModeRow, ROW_DETAIL_FOOTER_ROWS};
+use crate::app::update::input::keymap::{HintSurface, KeyContext, row_detail_hints};
 use crate::primitives::atoms::apply_yank_flash;
 use crate::primitives::atoms::scroll_indicator::{
     HorizontalScrollParams, VerticalScrollParams, clamp_scroll_offset,
@@ -16,10 +16,10 @@ use crate::primitives::atoms::scroll_indicator::{
 use crate::primitives::molecules::{FooterHintBar, render_modal};
 use crate::theme::ThemePalette;
 
-pub struct RowDetail;
+pub(crate) struct RowDetail;
 
 impl RowDetail {
-    pub fn render(
+    pub(crate) fn render(
         frame: &mut Frame,
         state: &AppState,
         now: std::time::Instant,
@@ -30,7 +30,7 @@ impl RowDetail {
         }
 
         let title = " Row Detail ";
-        let hints = ROW_DETAIL_FOOTER_ROWS.iter().map(ModeRow::as_hint);
+        let hints = row_detail_hints(HintSurface::Border, &KeyContext::from_state(state));
 
         let (_area, inner) = render_modal(
             frame,
@@ -60,24 +60,16 @@ impl RowDetail {
             .skip(scroll_offset)
             .take(viewport.content_area.height as usize)
             .map(|line| {
-                if line.starts_with("  ") {
-                    Line::from(Span::styled(
-                        line.to_string(),
-                        Style::default().fg(theme.semantic.text.primary),
-                    ))
+                let style = if line.starts_with("  ") {
+                    Style::default().fg(theme.semantic.text.primary)
                 } else if line.is_empty() {
-                    Line::from(Span::styled(
-                        line.to_string(),
-                        Style::default().fg(theme.semantic.text.secondary),
-                    ))
+                    Style::default().fg(theme.semantic.text.secondary)
                 } else {
-                    Line::from(Span::styled(
-                        line.to_string(),
-                        Style::default()
-                            .fg(theme.semantic.text.accent)
-                            .add_modifier(Modifier::BOLD),
-                    ))
-                }
+                    Style::default()
+                        .fg(theme.semantic.text.accent)
+                        .add_modifier(Modifier::BOLD)
+                };
+                Line::from(Span::styled(line, style))
             })
             .collect();
 

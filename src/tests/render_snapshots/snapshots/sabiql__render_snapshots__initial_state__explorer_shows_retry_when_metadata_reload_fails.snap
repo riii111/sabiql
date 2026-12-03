@@ -2,10 +2,10 @@
 source: src/tests/render_snapshots/initial_state.rs
 expression: output
 ---
-test_project ▸ test_db ▸ -                                                                                                                error | localhost:5432/test
-┌ [1] Explorer ─────────────────────────┐[Info] [Cols] [Idx] [FK] [RLS] [Trig] [DDL]                                                                                 
+⌂ test_project ▸ Pg test_db ▸ -                                                                                                           error | localhost:5432/test
+┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   RLS   Triggers   DDL                                                             
 │ Metadata load failed                  │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ (r: retry, Enter: details)            ││(select a table)                                                                                                          │
+│ (r: retry)                            ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -15,7 +15,7 @@ test_project ▸ test_db ▸ -                                                  
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
+│                                       ││                                                     (select a table)                                                     │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -28,7 +28,6 @@ test_project ▸ test_db ▸ -                                                  
 │                                       ││                                                                                                                          │
 │                                       │└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 │                                       │┌ [3] Result ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                       ││(select a table to preview)                                                                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -39,6 +38,7 @@ test_project ▸ test_db ▸ -                                                  
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
+│                                       ││                                                (select a table to preview)                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -51,4 +51,4 @@ test_project ▸ test_db ▸ -                                                  
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 └───────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-r:Reload  s:SQL  e:ER Diagram  c:Connections  ^P:Tables  ^O:History  ^R:Read-Only  f:Focus  ?:Help  F1:Palette  ,:Settings  q:Quit
+^P:Tables  f:Focus  r:Reload  s:SQL  e:ER Diagram  c:Connections  ^R:Read-Only  ^O:History  ?:Help  ,:Settings  F1:Palette  q:Quit

@@ -2,10 +2,10 @@
 source: src/tests/render_snapshots/table_explorer.rs
 expression: output
 ---
-test_project ▸ app ▸ users                                                                                                                          connected | mysql
-┌ [1] Explorer ─────────────────────────┐[Info] [Cols] [Idx] [FK] [Trig] [DDL]                                                                                       
-│> users                                │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  audit_log                            ││Comment: (none)                                                                                                           │
+⌂ test_project ▸ My app ▸ ▦ users                                                                                                                   connected | mysql
+┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   Triggers   DDL                                                                   
+│▸ ▦ users                              │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  ▦ audit_log                          ││Comment: (none)                                                                                                           │
 │                                       ││Rows:    (none)                                                                                                           │
 │                                       ││Table:   users                                                                                                            │
 │                                       ││                                                                                                                          │
@@ -28,7 +28,6 @@ test_project ▸ app ▸ users                                                  
 │                                       ││                                                                                                                          │
 │                                       │└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 │                                       │┌ [3] Result ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                       ││(select a table to preview)                                                                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -39,6 +38,7 @@ test_project ▸ app ▸ users                                                  
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
+│                                       ││                                                (select a table to preview)                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -51,4 +51,4 @@ test_project ▸ app ▸ users                                                  
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 └───────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-r:Reload  s:SQL  e:ER Diagram  c:Connections  ^P:Tables  ^O:History  ^R:Read-Only  f:Focus  ?:Help  F1:Palette  ,:Settings  q:Quit
+^P:Tables  f:Focus  r:Reload  s:SQL  e:ER Diagram  c:Connections  ^R:Read-Only  ^O:History  ?:Help  ,:Settings  F1:Palette  q:Quit

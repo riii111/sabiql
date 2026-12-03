@@ -1,3 +1,6 @@
+use std::sync::{Arc, OnceLock};
+
+use crate::model::shared::scroll::ScrollOffset;
 use unicode_width::UnicodeWidthChar;
 
 use crate::model::shared::text_input::TextInputState;
@@ -158,10 +161,11 @@ impl Default for DetailContentState {
 
 #[derive(Debug, Clone)]
 pub struct ReadOnlyDetailState {
-    content: DetailContentState,
-    scroll_offset: usize,
+    content: Arc<DetailContentState>,
+    scroll_offset: ScrollOffset,
     visible_rows: usize,
     viewport_width: usize,
+    visual_lines: OnceLock<usize>,
     search: DetailSearchState,
     active: bool,
 }
@@ -169,10 +173,11 @@ pub struct ReadOnlyDetailState {
 impl Default for ReadOnlyDetailState {
     fn default() -> Self {
         Self {
-            content: DetailContentState::default(),
-            scroll_offset: 0,
+            content: Arc::default(),
+            scroll_offset: ScrollOffset::default(),
             visible_rows: DEFAULT_VISIBLE_ROWS,
             viewport_width: DEFAULT_VIEWPORT_WIDTH,
+            visual_lines: OnceLock::new(),
             search: DetailSearchState::default(),
             active: false,
         }
@@ -206,14 +211,14 @@ impl ReadOnlyDetailState {
         display_mode: DetailDisplayMode,
     ) -> Self {
         Self {
-            content: DetailContentState::new_with_display_mode(
+            content: Arc::new(DetailContentState::new_with_display_mode(
                 row,
                 col,
                 column_name,
                 original_content,
                 display_content,
                 display_mode,
-            ),
+            )),
             active: true,
             ..Self::default()
         }
@@ -243,6 +248,10 @@ impl ReadOnlyDetailState {
         self.content.content()
     }
 
+    pub fn shared_content(&self) -> &Arc<DetailContentState> {
+        &self.content
+    }
+
     pub fn original_content(&self) -> &str {
         self.content.original_content()
     }
@@ -252,7 +261,7 @@ impl ReadOnlyDetailState {
     }
 
     pub fn scroll_offset(&self) -> usize {
-        self.scroll_offset
+        self.scroll_offset.get()
     }
 
     pub fn search(&self) -> &DetailSearchState {
@@ -264,9 +273,19 @@ impl ReadOnlyDetailState {
     }
 
     pub fn set_viewport_metrics(&mut self, visible_rows: usize, viewport_width: usize) {
-        self.visible_rows = visible_rows.max(1);
-        self.viewport_width = viewport_width.max(1);
-        self.clamp_scroll();
+        let visible_rows = visible_rows.max(1);
+        let viewport_width = viewport_width.max(1);
+        if self.visible_rows == visible_rows && self.viewport_width == viewport_width {
+            return;
+        }
+        self.visible_rows = visible_rows;
+        if self.viewport_width != viewport_width {
+            self.viewport_width = viewport_width;
+            self.visual_lines.take();
+        }
+        if self.scroll_offset.get() > 0 {
+            self.scroll_offset.clamp(self.max_scroll_offset());
+        }
     }
 
     pub fn enter_search(&mut self) {
@@ -284,63 +303,42 @@ impl ReadOnlyDetailState {
             ScrollAmount::HalfPage => (self.visible_rows / 2).max(1),
             ScrollAmount::FullPage => self.visible_rows,
             ScrollAmount::ToStart => {
-                self.scroll_offset = 0;
+                self.scroll_offset.set(0);
                 return;
             }
             ScrollAmount::ToEnd => {
-                self.scroll_offset = self.max_scroll_offset();
+                self.scroll_offset.set(self.max_scroll_offset());
                 return;
             }
             _ => return,
         };
 
-        self.scroll_offset =
-            direction.clamp_vertical_offset(self.scroll_offset, self.max_scroll_offset(), delta);
+        let max = self.max_scroll_offset();
+        self.scroll_offset.scroll(direction, delta, max);
     }
 
     pub fn scroll_to_match(&mut self) {
         let Some(&match_pos) = self.search.matches.get(self.search.current_match) else {
             return;
         };
-        self.scroll_offset =
+        let offset =
             visual_row_for_char_offset(self.content.content(), match_pos, self.viewport_width)
                 .min(self.max_scroll_offset());
-    }
-
-    fn clamp_scroll(&mut self) {
-        self.scroll_offset = self.scroll_offset.min(self.max_scroll_offset());
+        self.scroll_offset.set(offset);
     }
 
     fn max_scroll_offset(&self) -> usize {
-        visual_line_count(self.content.content(), self.viewport_width)
+        self.visual_lines
+            .get_or_init(|| visual_line_count(self.content(), self.viewport_width))
             .saturating_sub(self.visible_rows)
     }
 }
 
 fn visual_line_count(content: &str, width: usize) -> usize {
-    content
-        .split('\n')
-        .map(|line| visual_rows_for_line(line, width))
-        .sum::<usize>()
-        .max(1)
-}
-
-fn visual_rows_for_line(line: &str, width: usize) -> usize {
     if width == 0 {
-        return 1;
+        return content.split('\n').count();
     }
-
-    let mut rows = 1;
-    let mut current_width = 0;
-    for ch in line.chars() {
-        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if current_width > 0 && current_width + ch_width > width {
-            rows += 1;
-            current_width = 0;
-        }
-        current_width += ch_width;
-    }
-    rows
+    visual_row_for_char_offset(content, usize::MAX, width).saturating_add(1)
 }
 
 fn visual_row_for_char_offset(content: &str, target: usize, width: usize) -> usize {
@@ -386,6 +384,19 @@ mod tests {
             state.scroll(ScrollDirection::Down, ScrollAmount::ToEnd);
 
             assert_eq!(state.scroll_offset(), 7);
+        }
+
+        #[test]
+        fn end_scroll_counts_wrapped_and_empty_lines() {
+            let content = "ab界c\n\nx".to_string();
+            let mut state =
+                ReadOnlyDetailState::open(0, 0, "body".to_string(), content.clone(), content);
+            state.set_viewport_metrics(1, 3);
+            state.scroll(ScrollDirection::Down, ScrollAmount::ToEnd);
+            assert_eq!(state.scroll_offset(), 3);
+
+            state.set_viewport_metrics(2, 10);
+            assert_eq!(state.scroll_offset(), 1);
         }
 
         #[test]

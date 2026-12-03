@@ -1,9 +1,11 @@
+use crate::app::model::shared::text_input::input_viewport;
+use crate::primitives::atoms::render_empty_state;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
@@ -14,10 +16,11 @@ use crate::primitives::atoms::{panel_block_highlight, text_cursor_spans};
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::focused_pane::FocusedPane;
 use crate::app::model::shared::input_mode::InputMode;
+use crate::app::model::shared::motion::ScrolledPane;
 use crate::app::model::shared::ui_state::{RESULT_INNER_OVERHEAD, ResultSelection, YankFlash};
 use crate::app::model::shared::viewport::{
     ColumnWidthConfig, ColumnWidthsCache, MAX_COL_WIDTH, SelectionContext, ViewportPlan,
-    select_viewport_columns, widths_fingerprint,
+    max_scroll_offset, select_viewport_columns, widths_fingerprint,
 };
 use crate::domain::{QueryResult, QuerySource, QueryValue};
 use crate::primitives::utils::text_utils::{
@@ -25,7 +28,7 @@ use crate::primitives::utils::text_utils::{
 };
 use crate::theme::ThemePalette;
 
-pub struct ResultPane;
+pub(crate) struct ResultPane;
 
 struct EditingCellView<'a> {
     row: usize,
@@ -49,7 +52,7 @@ struct ResultTableParams<'a> {
 }
 
 impl ResultPane {
-    pub fn render(
+    pub(crate) fn render(
         frame: &mut Frame,
         area: Rect,
         state: &AppState,
@@ -74,9 +77,22 @@ impl ResultPane {
                 Self::render_error(frame, area, result, block, theme);
                 default_result()
             } else if result.data_row_count() == 0 {
-                Self::render_empty(frame, area, block, theme);
+                Self::render_message(frame, area, block, "No rows returned", theme);
                 default_result()
             } else {
+                let visible = block
+                    .inner(area)
+                    .height
+                    .saturating_sub(RESULT_INNER_OVERHEAD) as usize;
+                let actual_offset = state.result_interaction.scroll_offset();
+                let max_offset = max_scroll_offset(result.data_row_count(), visible);
+                let scroll_offset = if visible == state.result_visible_rows() {
+                    state
+                        .motion
+                        .scroll_offset(ScrolledPane::Result, actual_offset, now)
+                } else {
+                    actual_offset.min(max_offset)
+                };
                 let cell_edit = state.result_interaction.cell_edit();
                 let editing_cell = cell_edit.is_active().then(|| EditingCellView {
                     row: cell_edit.row().unwrap_or_default(),
@@ -91,22 +107,22 @@ impl ResultPane {
                     result,
                     block,
                     ResultTableParams {
-                        scroll_offset: state.result_interaction.scroll_offset(),
+                        scroll_offset,
                         horizontal_offset: state.result_interaction.horizontal_offset(),
-                        stored_plan: state.ui.result_viewport_plan(),
-                        stored_cache: state.ui.result_widths_cache(),
+                        stored_plan: &state.ui.result_viewport_plan,
+                        stored_cache: &state.ui.result_widths_cache,
                         result_generation: state.query.result_generation(),
                         selection: state.result_interaction.selection(),
                         editing_cell,
                         staged_delete_rows: state.result_interaction.staged_delete_rows(),
-                        yank_flash: state.result_interaction.yank_flash(),
+                        yank_flash: state.flash_timers.result(),
                         now,
                     },
                     theme,
                 )
             }
         } else {
-            Self::render_placeholder(frame, area, block, theme);
+            Self::render_message(frame, area, block, "(select a table to preview)", theme);
             default_result()
         }
     }
@@ -134,18 +150,21 @@ impl ResultPane {
         }
     }
 
-    fn render_placeholder(frame: &mut Frame, area: Rect, block: Block, theme: &ThemePalette) {
-        let content = Paragraph::new("(select a table to preview)")
-            .block(block)
-            .style(Style::default().fg(theme.semantic.text.placeholder));
-        frame.render_widget(content, area);
-    }
-
-    fn render_empty(frame: &mut Frame, area: Rect, block: Block, theme: &ThemePalette) {
-        let content = Paragraph::new("No rows returned")
-            .block(block)
-            .style(Style::default().fg(theme.semantic.text.placeholder));
-        frame.render_widget(content, area);
+    fn render_message(
+        frame: &mut Frame,
+        area: Rect,
+        block: Block,
+        message: &str,
+        theme: &ThemePalette,
+    ) {
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        render_empty_state(
+            frame,
+            inner,
+            message,
+            Style::default().fg(theme.semantic.text.placeholder),
+        );
     }
 
     fn render_error(
@@ -234,7 +253,7 @@ impl ResultPane {
         let ctx = SelectionContext {
             horizontal_offset: clamped_offset,
             available_width: inner.width,
-            fixed_count: Some(plan.column_count),
+            fixed_count: plan.column_count,
             max_offset: plan.max_offset,
         };
         let (viewport_indices, viewport_widths) = select_viewport_columns(&config, &ctx);
@@ -261,6 +280,10 @@ impl ResultPane {
         .height(1);
 
         let data_rows_visible = inner.height.saturating_sub(RESULT_INNER_OVERHEAD) as usize;
+        let scroll_offset = scroll_offset.min(max_scroll_offset(
+            result.data_row_count(),
+            data_rows_visible,
+        ));
         let scroll_viewport_size = data_rows_visible;
         let active_row = selection.row();
         let active_cell = selection.cell();
@@ -321,31 +344,23 @@ impl ResultPane {
                                 );
                             }
                         } else {
-                            let display = display_value_at_width(
+                            cell = result_cell(
                                 result,
                                 abs_row_idx,
                                 orig_idx,
                                 col_width as usize,
-                            )
-                            .unwrap_or_default();
-                            cell = Cell::from(display);
+                                theme,
+                            );
                         }
                         if !is_editing_cell {
                             if is_row_flash || flash_scope == Some(Some(orig_idx)) {
-                                cell = cell.style(
-                                    Style::default()
-                                        .fg(theme.component.feedback.yank_flash_fg)
-                                        .bg(theme.component.feedback.yank_flash_bg),
-                                );
+                                cell = cell
+                                    .fg(theme.component.feedback.yank_flash_fg)
+                                    .bg(theme.component.feedback.yank_flash_bg);
                             } else if is_staged_for_delete {
-                                cell = cell.style(
-                                    Style::default().fg(theme.component.table.staged_delete_fg),
-                                );
+                                cell = cell.fg(theme.component.table.staged_delete_fg);
                             } else if is_active_row && active_cell == Some(orig_idx) {
-                                cell = cell.style(
-                                    Style::default()
-                                        .bg(theme.component.table.result_cell_active_bg),
-                                );
+                                cell = cell.bg(theme.component.table.result_cell_active_bg);
                             }
                         }
                         cell
@@ -420,30 +435,44 @@ fn format_row_count(row_count: usize) -> String {
     }
 }
 
-fn display_value_at_width(
+const NULL_LABEL: &str = "(null)";
+const EMPTY_LABEL: &str = "(empty)";
+
+fn result_cell(
     result: &QueryResult,
     row: usize,
     col: usize,
     max_width: usize,
-) -> Option<String> {
-    if result.has_typed_values() {
-        result
-            .value_at(row, col)
-            .map(|value| query_value_display_at_width(value, max_width))
-    } else {
-        result
+    theme: &ThemePalette,
+) -> Cell<'static> {
+    if !result.has_typed_values() {
+        let text = result
             .display_value_ref_at(row, col)
-            .map(|value| truncate_display_text(value.as_ref(), false, max_width))
+            .map(|value| truncate_display_text(value.as_ref(), false, max_width));
+        return Cell::from(text.unwrap_or_default());
     }
+    let Some(value) = result.value_at(row, col) else {
+        return Cell::default();
+    };
+    query_value_cell(value, max_width, theme)
 }
 
-fn query_value_display_at_width(value: &QueryValue, max_width: usize) -> String {
+fn query_value_cell(value: &QueryValue, max_width: usize, theme: &ThemePalette) -> Cell<'static> {
+    let placeholder = |label: &'static str, compact| {
+        let text = if label.width() <= max_width {
+            label
+        } else {
+            compact
+        };
+        Cell::from(text).fg(theme.semantic.text.secondary).italic()
+    };
     match value {
-        QueryValue::Null => truncate_display_text("NULL", false, max_width),
+        QueryValue::Null => placeholder(NULL_LABEL, "∅"),
+        QueryValue::Text(text) if text.is_empty() => placeholder(EMPTY_LABEL, "''"),
         QueryValue::Text(value) | QueryValue::SqlLiteral(value) => {
-            truncate_display_text(value, true, max_width)
+            Cell::from(truncate_display_text(value, true, max_width))
         }
-        QueryValue::Blob(_) => blob_display_value_at_width(value, max_width),
+        QueryValue::Blob(_) => Cell::from(blob_display_value_at_width(value, max_width)),
     }
 }
 
@@ -459,7 +488,8 @@ fn display_width_at(result: &QueryResult, row: usize, col: usize) -> Option<usiz
 
 fn query_value_display_width(value: &QueryValue) -> usize {
     match value {
-        QueryValue::Null => UnicodeWidthStr::width("NULL"),
+        QueryValue::Null => UnicodeWidthStr::width(NULL_LABEL),
+        QueryValue::Text(text) if text.is_empty() => UnicodeWidthStr::width(EMPTY_LABEL),
         QueryValue::Text(value) | QueryValue::SqlLiteral(value) => {
             display_width_of_first_line(value, true)
         }
@@ -489,20 +519,22 @@ fn display_grapheme_info(value: &str, escape_nul: bool) -> (&str, usize) {
 }
 
 fn truncate_display_text(value: &str, escape_nul: bool, max_width: usize) -> String {
-    let first_line = value.split('\n').next().unwrap_or(value);
     let budget = max_width.saturating_sub(3);
     let mut display = String::new();
     let mut display_width = 0usize;
 
-    for (offset, grapheme) in first_line.grapheme_indices(true) {
-        let (display_grapheme, width) = display_grapheme_info(grapheme, escape_nul);
+    for (offset, grapheme) in value.grapheme_indices(true) {
+        // LF ends the first line. In the CRLF grapheme, CR still belongs to it.
+        let line_ending = grapheme.strip_suffix('\n');
+        let (display_grapheme, width) =
+            display_grapheme_info(line_ending.unwrap_or(grapheme), escape_nul);
         if display_width.saturating_add(width) > max_width {
             if max_width < 3 {
                 return ".".repeat(max_width);
             }
             display.clear();
             let mut truncated_width = 0usize;
-            for grapheme in first_line[..offset].graphemes(true) {
+            for grapheme in value[..offset].graphemes(true) {
                 let (display_grapheme, width) = display_grapheme_info(grapheme, escape_nul);
                 if truncated_width.saturating_add(width) <= budget {
                     display.push_str(display_grapheme);
@@ -515,6 +547,9 @@ fn truncate_display_text(value: &str, escape_nul: bool, max_width: usize) -> Str
 
         display.push_str(display_grapheme);
         display_width += width;
+        if line_ending.is_some() {
+            break;
+        }
     }
 
     display
@@ -583,34 +618,19 @@ fn calculate_ideal_widths_with(
         .collect()
 }
 
-// TODO: cursor windowing is char-based; editing a CJK cell can render wider
-// than the column until text_cursor_spans becomes display-width aware
 fn cell_edit_line_with_cursor(
     text: &str,
     cursor: usize,
-    max_chars: usize,
+    max_width: usize,
     theme: &ThemePalette,
 ) -> Line<'static> {
-    let total = text.chars().count();
-
-    // For narrow columns, try to keep cursor visible
-    if max_chars == 0 {
-        return Line::from(vec![]);
-    }
-
-    // Determine viewport window to keep cursor visible
-    let view_start = if cursor >= total {
-        // Cursor at end: need space for block cursor
-        let effective = max_chars.saturating_sub(1);
-        total.saturating_sub(effective)
-    } else if cursor < max_chars {
-        0
-    } else {
-        cursor.saturating_sub(max_chars / 2)
-    };
-
+    let (start, visible) = input_viewport(text, cursor, 0, max_width, true);
     Line::from(text_cursor_spans(
-        text, cursor, view_start, max_chars, theme,
+        visible,
+        cursor - start,
+        0,
+        max_width,
+        theme,
     ))
 }
 
@@ -623,6 +643,224 @@ fn truncate_cell(s: &str, max_width: usize) -> String {
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    mod scrolling {
+        use super::*;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use crate::app::model::shared::render_output::PaneArea;
+        use crate::app::update::action::{Action, ScrollAmount, ScrollDirection, ScrollTarget};
+        use crate::app::update::reducer::reduce;
+        use crate::shell::layout::MainLayout;
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        fn state_with_rows(count: usize) -> AppState {
+            let mut state = AppState::new("test".to_string());
+            let rows = (1..=count).map(|i| vec![format!("row_{i:02}")]).collect();
+            state
+                .query
+                .set_current_result(Arc::new(QueryResult::success(
+                    String::new(),
+                    vec!["id".to_string()],
+                    rows,
+                    1,
+                    QuerySource::Preview,
+                )));
+            state
+        }
+
+        fn scroll(
+            state: &mut AppState,
+            amount: ScrollAmount,
+            direction: ScrollDirection,
+            now: Instant,
+        ) {
+            reduce(
+                state,
+                Action::Scroll {
+                    target: ScrollTarget::Result,
+                    direction,
+                    amount,
+                },
+                now,
+            );
+        }
+
+        fn draw_layout(state: &mut AppState, height: u16, now: Instant) -> (Vec<String>, PaneArea) {
+            let mut terminal = Terminal::new(TestBackend::new(100, height)).unwrap();
+            let mut output = None;
+            terminal
+                .draw(|frame| output = Some(MainLayout::render(frame, state, None, now)))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let lines = (0..height)
+                .map(|y| {
+                    (0..100)
+                        .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                        .collect()
+                })
+                .collect();
+            let output = output.unwrap();
+            let area = output.browse.pane_areas.result.unwrap();
+            state.apply_render_output(output);
+            (lines, area)
+        }
+
+        #[rstest]
+        #[case(12, 36, 11)]
+        #[case(3, 17, 2)]
+        fn half_page_with_one_hidden_row_moves_rows_and_thumb_to_bottom(
+            #[case] rows: usize,
+            #[case] height: u16,
+            #[case] visible: u16,
+        ) {
+            let now = Instant::now();
+            let mut state = state_with_rows(rows);
+            let (top, area) = draw_layout(&mut state, height, now);
+            assert_eq!(area.height, visible + 5);
+
+            scroll(
+                &mut state,
+                ScrollAmount::HalfPage,
+                ScrollDirection::Down,
+                now,
+            );
+            let (bottom, _) = draw_layout(&mut state, height, now);
+
+            assert!(top[usize::from(area.y + 2)].contains("row_01"));
+            assert!(top[usize::from(area.y + visible + 1)].contains(&format!("row_{visible:02}")));
+            assert!(bottom[usize::from(area.y + 2)].contains("row_02"));
+            assert!(bottom[usize::from(area.y + visible + 1)].contains(&format!("row_{rows:02}")));
+            let thumb_row = |lines: &[String]| {
+                (area.y..area.y + area.height)
+                    .position(|y| {
+                        lines[usize::from(y)]
+                            .chars()
+                            .nth(usize::from(area.x + area.width - 2))
+                            == Some('┃')
+                    })
+                    .unwrap()
+            };
+            assert!(thumb_row(&top) < thumb_row(&bottom));
+        }
+
+        #[test]
+        fn horizontal_scroll_reaches_the_last_column_when_total_width_exceeds_u16() {
+            let mut state = AppState::new("test".to_string());
+            let columns: Vec<_> = (0..327).map(|i| format!("field_{i:03}")).collect();
+            // Including padding and separators, the row needs 65,558 cells (22 after u16 wrap).
+            let mut row = vec!["x".repeat(198); columns.len()];
+            row[326] = "z".repeat(30);
+            state
+                .query
+                .set_current_result(Arc::new(QueryResult::success(
+                    String::new(),
+                    columns,
+                    vec![row],
+                    0,
+                    QuerySource::Adhoc,
+                )));
+
+            let now = Instant::now();
+            let (first, _) = draw_layout(&mut state, 36, now);
+            assert!(first.iter().any(|line| line.contains("field_000")));
+            assert!(!first.iter().any(|line| line.contains("field_326")));
+            for _ in 0..327 {
+                scroll(&mut state, ScrollAmount::Line, ScrollDirection::Right, now);
+            }
+            let (last, _) = draw_layout(&mut state, 36, now);
+            assert!(last.iter().any(|line| line.contains("field_326")));
+            assert!(last.iter().any(|line| line.contains("zzzzz")));
+        }
+
+        #[test]
+        fn focus_and_terminal_resize_fill_the_expanded_result_pane() {
+            let now = Instant::now();
+            for focus in [true, false] {
+                let mut state = state_with_rows(31);
+                let (_, area) = draw_layout(&mut state, 36, now);
+                assert_eq!(area.height, 16);
+                scroll(&mut state, ScrollAmount::ToEnd, ScrollDirection::Down, now);
+                let (bottom, area) = draw_layout(&mut state, 36, now);
+                assert!(bottom[usize::from(area.y + 2)].contains("row_21"));
+                assert!(bottom[usize::from(area.y + 12)].contains("row_31"));
+
+                if focus {
+                    reduce(&mut state, Action::ToggleFocus, now);
+                }
+                let (expanded, area) = draw_layout(&mut state, if focus { 36 } else { 70 }, now);
+                assert_eq!(area.height, 33);
+                assert!(expanded[usize::from(area.y + 2)].contains("row_04"));
+                assert!(expanded[usize::from(area.y + 29)].contains("row_31"));
+                assert_eq!(state.result_interaction.scroll_offset(), 3);
+
+                scroll(&mut state, ScrollAmount::Line, ScrollDirection::Up, now);
+                let (scrolled, area) = draw_layout(&mut state, if focus { 36 } else { 70 }, now);
+                assert!(scrolled[usize::from(area.y + 2)].contains("row_03"));
+                assert!(scrolled[usize::from(area.y + 29)].contains("row_30"));
+            }
+        }
+
+        #[test]
+        fn enlarging_during_scroll_animation_matches_next_scroll_origin() {
+            let now = Instant::now();
+            let mut state = state_with_rows(31);
+            state.motion.enable();
+            draw_layout(&mut state, 36, now);
+            scroll(&mut state, ScrollAmount::ToEnd, ScrollDirection::Down, now);
+            let expanded_at = now + Duration::from_millis(1);
+            reduce(&mut state, Action::ToggleFocus, expanded_at);
+
+            let (expanded, area) = draw_layout(&mut state, 36, expanded_at);
+            assert!(expanded[usize::from(area.y + 2)].contains("row_04"));
+            assert!(expanded[usize::from(area.y + 29)].contains("row_31"));
+            assert_eq!(state.result_interaction.scroll_offset(), 3);
+
+            scroll(
+                &mut state,
+                ScrollAmount::Line,
+                ScrollDirection::Up,
+                expanded_at,
+            );
+            let (scrolled, area) = draw_layout(&mut state, 36, expanded_at);
+            assert!(scrolled[usize::from(area.y + 2)].contains("row_03"));
+            assert!(scrolled[usize::from(area.y + 29)].contains("row_30"));
+        }
+
+        #[test]
+        fn enlarging_during_scroll_to_start_stops_at_its_target() {
+            let now = Instant::now();
+            let mut state = state_with_rows(31);
+            state.motion.enable();
+            draw_layout(&mut state, 36, now);
+            scroll(&mut state, ScrollAmount::ToEnd, ScrollDirection::Down, now);
+            let later = now + Duration::from_secs(1);
+            draw_layout(&mut state, 36, later);
+            scroll(
+                &mut state,
+                ScrollAmount::ToStart,
+                ScrollDirection::Up,
+                later,
+            );
+            let expanded_at = later + Duration::from_millis(1);
+            reduce(&mut state, Action::ToggleFocus, expanded_at);
+
+            let (expanded, area) = draw_layout(&mut state, 36, expanded_at);
+            assert!(expanded[usize::from(area.y + 2)].contains("row_01"));
+            let (next_frame, area) = draw_layout(&mut state, 36, expanded_at);
+            assert!(next_frame[usize::from(area.y + 2)].contains("row_01"));
+            scroll(
+                &mut state,
+                ScrollAmount::Line,
+                ScrollDirection::Down,
+                expanded_at,
+            );
+            let (scrolled, area) = draw_layout(&mut state, 36, expanded_at);
+            assert!(scrolled[usize::from(area.y + 2)].contains("row_02"));
+        }
+    }
 
     fn calculate_ideal_widths(headers: &[String], rows: &[Vec<String>]) -> Vec<u16> {
         calculate_ideal_widths_with(headers, rows.len(), |row_idx, col_idx| {
@@ -646,12 +884,72 @@ mod tests {
 
     mod display_values {
         use super::*;
+        use crate::theme::DEFAULT_THEME;
+
+        #[test]
+        fn only_typed_null_and_empty_text_get_grid_labels() {
+            let typed = QueryResult::success_with_values(
+                String::new(),
+                vec!["v".into()],
+                vec![
+                    vec![QueryValue::Null],
+                    vec![QueryValue::text("")],
+                    vec![QueryValue::text("NULL")],
+                    vec![QueryValue::text(EMPTY_LABEL)],
+                ],
+                0,
+                QuerySource::Preview,
+            );
+            let marker = |label| {
+                Cell::from(label)
+                    .fg(DEFAULT_THEME.semantic.text.secondary)
+                    .italic()
+            };
+            assert_eq!(
+                result_cell(&typed, 0, 0, 20, &DEFAULT_THEME),
+                marker("(null)")
+            );
+            assert_eq!(
+                result_cell(&typed, 1, 0, 20, &DEFAULT_THEME),
+                marker("(empty)")
+            );
+            assert_eq!(result_cell(&typed, 0, 0, 4, &DEFAULT_THEME), marker("∅"));
+            assert_eq!(result_cell(&typed, 1, 0, 4, &DEFAULT_THEME), marker("''"));
+            assert_eq!(
+                result_cell(&typed, 2, 0, 20, &DEFAULT_THEME),
+                Cell::from("NULL")
+            );
+            assert_eq!(
+                result_cell(&typed, 3, 0, 20, &DEFAULT_THEME),
+                Cell::from(EMPTY_LABEL)
+            );
+            assert_eq!(display_width_at(&typed, 1, 0), Some(EMPTY_LABEL.width()));
+
+            let plain = QueryResult::success(
+                String::new(),
+                vec!["v".into()],
+                vec![vec![String::new()], vec!["NULL".into()]],
+                0,
+                QuerySource::Preview,
+            );
+            assert_eq!(
+                result_cell(&plain, 0, 0, 20, &DEFAULT_THEME),
+                Cell::from("")
+            );
+            assert_eq!(
+                result_cell(&plain, 1, 0, 20, &DEFAULT_THEME),
+                Cell::from("NULL")
+            );
+        }
 
         #[test]
         fn width_limited_display_avoids_materializing_the_full_nul_text() {
             let value = QueryValue::text("a\0bcdef");
 
-            assert_eq!(query_value_display_at_width(&value, 6), "a\\0...");
+            assert_eq!(
+                query_value_cell(&value, 6, &DEFAULT_THEME),
+                Cell::from("a\\0...")
+            );
         }
 
         #[rstest]
@@ -661,6 +959,10 @@ mod tests {
         #[case("ab\u{200b}cde", false, 4, "a\u{200b}...")]
         #[case("日\0abc", true, 6, "日a...")]
         #[case("لاabc", false, 4, "ل...")]
+        #[case("abc\nhidden", false, 3, "abc")]
+        #[case("abc\r\nhidden", true, 4, "abc\r")]
+        #[case("abc\r\nhidden", false, 3, "...")]
+        #[case("\nignored", true, 0, "")]
         fn truncation_preserves_mixed_width_selection(
             #[case] value: &str,
             #[case] escape_nul: bool,
@@ -908,57 +1210,5 @@ mod tests {
         let result = truncate_cell("hello world", max);
 
         assert_eq!(result, expected);
-    }
-
-    #[test]
-    #[ignore = "local-only dev benchmark, not tied to a CI issue"]
-    #[allow(clippy::print_stderr, reason = "benchmark result output")]
-    fn bench_ideal_widths_cache_speedup() {
-        use crate::app::model::shared::viewport::ColumnWidthsCache;
-        use crate::primitives::utils::text_utils::calculate_header_min_widths;
-        use std::time::Instant;
-
-        let cols = 20;
-        let rows = 50;
-        let headers: Vec<String> = (0..cols).map(|i| format!("column_{i}")).collect();
-        let data: Vec<Vec<String>> = (0..rows)
-            .map(|r| {
-                (0..cols)
-                    .map(|c| format!("value_r{r}_c{c}_padding"))
-                    .collect()
-            })
-            .collect();
-
-        let iterations = 1000;
-
-        // Baseline: compute both widths every iteration (pre-optimization path)
-        let start = Instant::now();
-        for _ in 0..iterations {
-            std::hint::black_box(calculate_ideal_widths(&headers, &data));
-            std::hint::black_box(calculate_header_min_widths(&headers));
-        }
-        let baseline = start.elapsed();
-
-        // Cached: is_valid check + clone (actual cache-hit path)
-        let ideal = calculate_ideal_widths(&headers, &data);
-        let min = calculate_header_min_widths(&headers);
-        let cache = ColumnWidthsCache::new(ideal, min, 1);
-        let start = Instant::now();
-        for _ in 0..iterations {
-            let valid = std::hint::black_box(cache.is_valid(1));
-            if valid {
-                std::hint::black_box(cache.clone());
-            }
-        }
-        let cached = start.elapsed();
-
-        eprintln!(
-            "Baseline: {:?} ({:.1} µs/iter), Cached (is_valid+clone): {:?} ({:.1} µs/iter), Speedup: {:.0}x",
-            baseline,
-            baseline.as_micros() as f64 / iterations as f64,
-            cached,
-            cached.as_micros() as f64 / iterations as f64,
-            baseline.as_secs_f64() / cached.as_secs_f64(),
-        );
     }
 }

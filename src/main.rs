@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -10,25 +9,20 @@ use tokio::time::sleep_until;
 use sabiql_app::cmd::cli_sqlite::{
     CliSqliteTarget, activate_cli_sqlite_connection, resolve_cli_sqlite_target,
 };
-use sabiql_app::cmd::completion_engine::CompletionEngine;
 use sabiql_app::cmd::effect::Effect;
 use sabiql_app::cmd::render_schedule::next_animation_deadline;
 use sabiql_app::cmd::runner::{ConnectionDeps, EffectRunner, ErDeps, QueryDeps, UtilityDeps};
 use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::input_mode::InputMode;
 use sabiql_app::ports::outbound::{
-    AppSettings, ConnectionStore, ConnectionStoreError, MySqlConnectionProbe, PgServiceEntryReader,
-    ServiceFileError, SqliteDiagnosticsProvider,
+    AppSettings, ConnectionStore, ConnectionStoreError, PgServiceEntryReader, ServiceFileError,
 };
-use sabiql_app::services::AppServices;
 use sabiql_app::update::action::Action;
 use sabiql_app::update::input::handle_event;
 use sabiql_app::update::reducer::reduce;
-use sabiql_infra::adapters::mysql::MySqlAdapter;
 use sabiql_infra::adapters::{
-    ArboardClipboard, CsvCachedResultExporter, DbAdapterRegistry, FileConfigWriter,
-    FileQueryHistoryStore, FsErLogWriter, FsSqlitePathValidator, NativeFolderOpener,
-    PgServiceFileReader, SqliteAdapter, TomlConnectionStore, TomlSettingsStore,
+    ArboardClipboard, CsvCachedResultExporter, DbAdapterRegistry, FileQueryHistoryStore,
+    FsSqlitePathValidator, NativeFolderOpener, PgServiceFileReader, TomlConfigStore,
 };
 use sabiql_infra::config::project_root::{find_project_root, get_project_name};
 use sabiql_infra::export::DotExporter;
@@ -80,7 +74,6 @@ enum Command {
     reason = "CLI error output before TUI initialization"
 )]
 async fn main() -> Result<()> {
-    dotenvy::dotenv().ok();
     panic_hooks::install_hooks()?;
 
     let args = Args::parse();
@@ -100,7 +93,7 @@ async fn main() -> Result<()> {
     let project_root = find_project_root()?;
     let project_name = get_project_name(&project_root);
     let infrastructure = build_infrastructure()?;
-    let app_settings = infrastructure.settings_store.load().unwrap_or_default();
+    let app_settings = infrastructure.config_store.load_settings();
     let state = initialize_state(
         project_name,
         app_settings,
@@ -119,16 +112,14 @@ fn resolve_cli_database(database: Option<String>) -> Result<Option<CliSqliteTarg
 
 struct Infrastructure {
     adapter_registry: Arc<DbAdapterRegistry>,
-    connection_store: Arc<TomlConnectionStore>,
-    settings_store: Arc<TomlSettingsStore>,
+    config_store: Arc<TomlConfigStore>,
     pg_service_entry_reader: Arc<dyn PgServiceEntryReader>,
 }
 
 fn build_infrastructure() -> Result<Infrastructure> {
     Ok(Infrastructure {
         adapter_registry: Arc::new(DbAdapterRegistry::new()),
-        connection_store: Arc::new(TomlConnectionStore::new()?),
-        settings_store: Arc::new(TomlSettingsStore::new()?),
+        config_store: Arc::new(TomlConfigStore::new()?),
         pg_service_entry_reader: Arc::new(PgServiceFileReader::new()),
     })
 }
@@ -145,9 +136,10 @@ fn initialize_state(
     infrastructure: &Infrastructure,
 ) -> Result<AppState> {
     let mut state = AppState::new(project_name);
+    state.motion.enable();
     apply_app_settings(&mut state, app_settings);
 
-    match infrastructure.connection_store.load_all() {
+    match infrastructure.config_store.load_all() {
         Ok(mut profiles) => {
             let has_saved_profiles = !profiles.is_empty();
             profiles.sort_by(|a, b| {
@@ -165,7 +157,7 @@ fn initialize_state(
                  Please delete {} and reconfigure.",
                 found,
                 expected,
-                infrastructure.connection_store.storage_path().display()
+                infrastructure.config_store.storage_path().display()
             );
             std::process::exit(1);
         }
@@ -184,11 +176,11 @@ fn initialize_state(
 }
 
 fn apply_app_settings(state: &mut AppState, app_settings: AppSettings) {
-    state.ui.set_theme(app_settings.theme_id);
+    state.ui.theme_id = app_settings.theme_id;
+    state.settings.load_icon_mode(app_settings.icon_mode);
     state
         .settings
         .load_keymap_preset(app_settings.keymap_preset);
-    state.settings.load_er_browser(app_settings.er_browser);
 }
 
 fn load_service_entries(state: &mut AppState, reader: &dyn PgServiceEntryReader) {
@@ -293,7 +285,6 @@ fn self_update_disabled_message() -> String {
     )
 }
 
-const MAX_DEPTH: usize = 16;
 const MAX_DRAIN: usize = 32;
 
 struct Runtime {
@@ -301,8 +292,6 @@ struct Runtime {
     tui: TuiRunner,
     action_rx: mpsc::Receiver<Action>,
     effect_runner: EffectRunner,
-    completion_engine: RefCell<CompletionEngine>,
-    services: AppServices,
 }
 
 #[expect(
@@ -313,48 +302,36 @@ impl Runtime {
     fn new(state: AppState, infrastructure: Infrastructure) -> Result<Self> {
         let (action_tx, action_rx) = mpsc::channel::<Action>(256);
         let adapter_registry = infrastructure.adapter_registry;
-        let mysql_connection_probe: Arc<dyn MySqlConnectionProbe> = Arc::new(MySqlAdapter::new());
-        let sqlite_diagnostics: Arc<dyn SqliteDiagnosticsProvider> = Arc::new(SqliteAdapter::new());
-        let completion_engine = RefCell::new(CompletionEngine::new());
         let effect_runner = EffectRunner::new(
             Arc::clone(&adapter_registry) as _,
             ConnectionDeps {
-                dsn_builder: Arc::clone(&adapter_registry) as _,
-                mysql_connection_probe,
-                connection_store: Arc::clone(&infrastructure.connection_store) as _,
+                mysql_connection_probe: Arc::clone(&adapter_registry) as _,
+                connection_store: Arc::clone(&infrastructure.config_store) as _,
                 pg_service_entry_reader: Arc::clone(&infrastructure.pg_service_entry_reader),
                 sqlite_path_validator: Arc::new(FsSqlitePathValidator),
             },
             QueryDeps {
                 query_executor: Arc::clone(&adapter_registry) as _,
                 query_history_store: Arc::new(FileQueryHistoryStore::new()),
-                sqlite_diagnostics,
+                sqlite_diagnostics: Arc::clone(&adapter_registry) as _,
                 cached_result_exporter: Arc::new(CsvCachedResultExporter),
             },
             ErDeps {
                 er_exporter: Arc::new(DotExporter::new()),
-                config_writer: Arc::new(FileConfigWriter::new()),
-                er_log_writer: Arc::new(FsErLogWriter),
             },
             UtilityDeps {
                 clipboard: Arc::new(ArboardClipboard::new()),
                 folder_opener: Arc::new(NativeFolderOpener),
             },
-            Arc::clone(&infrastructure.settings_store) as _,
+            Arc::clone(&infrastructure.config_store) as _,
             action_tx,
         );
-        let services = AppServices {
-            ddl_generator: Arc::clone(&adapter_registry) as _,
-            dsn_builder: Arc::clone(&adapter_registry) as _,
-        };
 
         Ok(Self {
             state,
             tui: TuiRunner::new()?,
             action_rx,
             effect_runner,
-            completion_engine,
-            services,
         })
     }
 
@@ -363,9 +340,9 @@ impl Runtime {
 
         let initial_size = self.tui.terminal().size()?;
         self.state.ui.set_terminal_width(initial_size.width);
-        self.state.ui.set_terminal_height(initial_size.height);
+        self.state.ui.terminal_height = initial_size.height;
 
-        if self.state.session.dsn().is_some() && self.state.input_mode() == InputMode::Normal {
+        if self.state.session.endpoint().is_some() && self.state.input_mode() == InputMode::Normal {
             self.process_action(Action::TryConnect).await?;
         }
 
@@ -408,18 +385,20 @@ impl Runtime {
         }
 
         self.tui.exit()?;
+        // Nothing reads the action queue after the loop, so it is closed first and pending saves can write without blocking on a full queue.
+        drop(self.action_rx);
+        self.effect_runner.finish_settings_saves().await;
         Ok(())
     }
 
     async fn process_terminal_event_burst(&mut self, first_action: Action) -> Result<()> {
+        self.state.dismiss_input_error();
         if !first_action.is_scroll() {
-            self.state.messages.clear_error();
             return self.process_action(first_action).await;
         }
 
-        self.state.messages.clear_error();
         let now = Instant::now();
-        let mut effects = reduce(&mut self.state, first_action, now, &self.services);
+        let mut effects = reduce(&mut self.state, first_action, now);
         if !effects.is_empty() {
             self.append_render_if_dirty(&mut effects, now);
             return self.flush_effects(effects).await;
@@ -439,9 +418,9 @@ impl Runtime {
             }
 
             if action.is_scroll() {
-                self.state.messages.clear_error();
+                self.state.dismiss_input_error();
                 let now = Instant::now();
-                let mut effects = reduce(&mut self.state, action, now, &self.services);
+                let mut effects = reduce(&mut self.state, action, now);
                 if !effects.is_empty() {
                     self.append_render_if_dirty(&mut effects, now);
                     self.flush_effects(effects).await?;
@@ -449,10 +428,9 @@ impl Runtime {
                 }
             } else {
                 if self.state.render_dirty {
-                    self.state.clear_dirty();
                     self.process_action(Action::Render).await?;
                 }
-                self.state.messages.clear_error();
+                self.state.dismiss_input_error();
                 self.process_action(action).await?;
                 if self.state.should_quit {
                     return Ok(());
@@ -461,7 +439,6 @@ impl Runtime {
         }
 
         if self.state.render_dirty {
-            self.state.clear_dirty();
             self.process_action(Action::Render).await?;
         }
 
@@ -474,55 +451,21 @@ impl Runtime {
         if is_animation_tick {
             self.state.clear_expired_timers(now);
         }
-        let mut effects = reduce(&mut self.state, action, now, &self.services);
-        if is_animation_tick {
-            if self.state.render_dirty {
-                effects.push(Effect::Render);
-            }
-        } else {
+        let mut effects = reduce(&mut self.state, action, now);
+        // An explicit Render already produces one draw, including when state is dirty.
+        if !is_animation_tick {
             self.append_render_if_dirty(&mut effects, now);
         }
         self.flush_effects(effects).await
     }
 
     async fn flush_effects(&mut self, effects: Vec<Effect>) -> Result<()> {
-        let mut pending = self.run_effects(effects).await?;
-
-        let mut depth = 0;
-        while !pending.is_empty() && depth < MAX_DEPTH {
-            depth += 1;
-            let mut next = Vec::new();
-            for action in pending {
-                let now = Instant::now();
-                let mut effects = reduce(&mut self.state, action, now, &self.services);
-                self.append_render_if_dirty(&mut effects, now);
-                next.extend(self.run_effects(effects).await?);
-            }
-            pending = next;
-        }
-        if depth >= MAX_DEPTH && !pending.is_empty() {
-            dispatch_overflow_fallback(&mut self.state, self.effect_runner.action_tx(), pending);
-            // Render immediately so the overflow error is visible before the next
-            // event-loop pass; errors do not have an expiry wake-up anymore.
-            self.run_effects(vec![Effect::Render]).await?;
-        }
-        Ok(())
-    }
-
-    async fn run_effects(&mut self, effects: Vec<Effect>) -> Result<Vec<Action>> {
         let mut tui_adapter = TuiAdapter::new(&mut self.tui);
-        let pending = self
-            .effect_runner
-            .execute_effects(
-                effects,
-                &mut tui_adapter,
-                &mut self.state,
-                &self.completion_engine,
-                &self.services,
-            )
+        self.effect_runner
+            .execute_effects(effects, &mut tui_adapter, &mut self.state)
             .await?;
         self.state.clear_dirty();
-        Ok(pending)
+        Ok(())
     }
 
     fn append_render_if_dirty(&mut self, effects: &mut Vec<Effect>, now: Instant) {
@@ -531,31 +474,4 @@ impl Runtime {
             effects.push(Effect::Render);
         }
     }
-}
-
-/// Last-resort handling when DispatchActions recursion exceeds the depth
-/// limit: re-queue through the action channel and surface the failure as a
-/// UI error message (stderr would corrupt the TUI-owned screen).
-fn dispatch_overflow_fallback(
-    state: &mut AppState,
-    action_tx: &mpsc::Sender<Action>,
-    pending: Vec<Action>,
-) {
-    let deferred = pending.len();
-    let mut dropped = 0usize;
-    for action in pending {
-        if action_tx.try_send(action).is_err() {
-            dropped += 1;
-        }
-    }
-    let message = if dropped > 0 {
-        format!(
-            "Internal error: action dispatch depth exceeded ({MAX_DEPTH}); {dropped} actions dropped"
-        )
-    } else {
-        format!(
-            "Internal error: action dispatch depth exceeded ({MAX_DEPTH}); {deferred} actions deferred"
-        )
-    };
-    state.messages.set_error(message);
 }

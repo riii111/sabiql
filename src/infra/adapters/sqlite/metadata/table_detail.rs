@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::app::ports::outbound::DbOperationError;
 use crate::domain::{
     Column, ColumnAttributes, FkAction, ForeignKey, Index, IndexAttributes, IndexType, Table,
-    TableStorageAttributes, UNRESOLVED_FK_COLUMN,
+    TableStorageAttributes, Trigger, UNRESOLVED_FK_COLUMN,
 };
 
 use super::{
@@ -17,7 +17,6 @@ use super::{
         },
     },
     kind_info::table_kind_info_from_raw,
-    trigger::parse_sqlite_trigger,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,15 +109,17 @@ pub(super) fn table_from_metadata(
     let kind_info = metadata
         .table
         .as_ref()
-        .map(table_kind_info_from_raw)
-        .unwrap_or_default();
+        .map_or_default(table_kind_info_from_raw);
     let foreign_keys =
         foreign_keys_from_batch(table, metadata.foreign_keys, &metadata.referenced_columns)?;
     let mut triggers = Vec::new();
     if mode.include_full_detail() {
         for raw in metadata.triggers {
             if let Some(sql) = raw.sql {
-                triggers.push(parse_sqlite_trigger(&raw.name, &sql)?);
+                triggers.push(Trigger {
+                    name: raw.name,
+                    definition: sql,
+                });
             }
         }
         triggers.sort_by(|left, right| left.name.cmp(&right.name));
@@ -309,7 +310,7 @@ fn primary_key_target_column(
 fn parse_fk_action(action: &str) -> Result<FkAction, DbOperationError> {
     action
         .parse::<FkAction>()
-        .map_err(|error| DbOperationError::MetadataParseFailed(error.to_string()))
+        .map_err(|error| DbOperationError::QueryFailed(error.to_string()))
 }
 
 #[cfg(test)]

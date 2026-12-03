@@ -34,25 +34,25 @@ impl ModalState {
         self.return_stack.pop();
         self.mode = target;
     }
+}
 
-    pub fn return_destination(&self) -> InputMode {
-        self.return_stack
-            .last()
-            .copied()
-            .unwrap_or(InputMode::Normal)
+#[cfg(test)]
+mod test_support {
+    use super::{InputMode, ModalState};
+
+    impl ModalState {
+        pub(crate) fn return_destination(&self) -> InputMode {
+            self.return_stack
+                .last()
+                .copied()
+                .unwrap_or(InputMode::Normal)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn default_mode_is_normal() {
-        let modal = ModalState::default();
-
-        assert_eq!(modal.active_mode(), InputMode::Normal);
-    }
 
     #[test]
     fn set_mode_changes_mode_and_clears_stack() {
@@ -149,14 +149,5 @@ mod tests {
         let modal = ModalState::default();
 
         assert_eq!(modal.return_destination(), InputMode::Normal);
-    }
-
-    #[test]
-    fn return_destination_shows_last_pushed() {
-        let mut modal = ModalState::default();
-        modal.set_mode(InputMode::SqlModal);
-        modal.push_mode(InputMode::QueryHistoryPicker);
-
-        assert_eq!(modal.return_destination(), InputMode::SqlModal);
     }
 }

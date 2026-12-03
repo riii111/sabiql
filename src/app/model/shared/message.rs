@@ -1,3 +1,4 @@
+use super::flash_timer::clear_expired;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Default)]
@@ -39,11 +40,8 @@ impl MessageState {
     }
 
     pub fn clear_expired_at(&mut self, now: Instant) {
-        if let Some(expires) = self.expires_at
-            && expires <= now
-        {
+        if clear_expired(&mut self.expires_at, now, |deadline| *deadline) {
             self.last_success = None;
-            self.expires_at = None;
         }
     }
 
@@ -73,6 +71,7 @@ mod tests {
 
         assert_eq!(state.last_error(), Some("Error!"));
         assert!(state.last_success().is_none());
+        assert!(state.expires_at().is_none());
     }
 
     #[test]
@@ -86,16 +85,6 @@ mod tests {
 
         assert_eq!(state.last_success(), Some("Success!"));
         assert!(state.last_error().is_none());
-    }
-
-    #[test]
-    fn set_error_does_not_set_expiration_time() {
-        let mut state = MessageState::default();
-        assert!(state.expires_at().is_none());
-
-        state.set_error("Error!".to_string());
-
-        assert!(state.expires_at().is_none());
     }
 
     #[test]

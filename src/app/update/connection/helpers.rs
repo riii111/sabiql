@@ -1,11 +1,14 @@
 use crate::cmd::effect::Effect;
+use crate::update::browse::metadata::loading::metadata_loaded;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::domain::DatabaseMetadata;
+use crate::domain::connection::ConnectionEndpoint;
 use crate::model::app_state::AppState;
 use crate::model::connection::cache::ConnectionCache;
 use crate::model::shared::inspector_tab::InspectorTab;
-use crate::update::action::{Action, ConnectionTarget};
+use crate::update::action::ConnectionTarget;
 use crate::update::query_context::termination_effects;
 
 fn reset_connection_scoped_state(state: &mut AppState) {
@@ -15,8 +18,8 @@ fn reset_connection_scoped_state(state: &mut AppState) {
     state.explain.reset_for_connection_change();
     state.er_preparation.reset();
     state.ui.reset_er_picker_request();
-    state.ui.set_inspector_scroll_offset(0);
-    state.ui.set_inspector_horizontal_offset(0);
+    state.ui.inspector_scroll_offset = 0;
+    state.ui.inspector_horizontal_offset = 0;
     state.sqlite_diagnostics.clear();
 }
 
@@ -25,57 +28,52 @@ fn reconcile_connection_state(state: &mut AppState, inspector_tab: InspectorTab)
     let inspector_tab = profile.normalize_inspector_tab(inspector_tab);
     let sql_modal_tab = profile.normalize_sql_modal_tab(state.sql_modal.active_tab());
 
-    state.ui.set_inspector_tab(inspector_tab);
+    state.ui.inspector_tab = inspector_tab;
     state.sql_modal.set_active_tab(sql_modal_tab);
 }
 
 pub(super) fn reset_for_new_connection(state: &mut AppState, target: &ConnectionTarget) {
-    let inspector_tab = state.ui.inspector_tab();
+    let inspector_tab = state.ui.inspector_tab;
     let sql_modal_tab = state.sql_modal.active_tab();
     reset_state_before_connection_reconciliation(state);
-    state.ui.set_inspector_tab(inspector_tab);
+    state.ui.inspector_tab = inspector_tab;
     state.sql_modal.set_active_tab(sql_modal_tab);
-    state.session.activate_connection_with_target(
-        &target.id,
-        &target.name,
-        target.database_type,
-        &target.dsn,
-        target.database.as_deref(),
-    );
+    state
+        .session
+        .activate_connection(&target.id, &target.name, &target.endpoint);
     reconcile_connection_state(state, inspector_tab);
 }
 
 pub(super) fn connection_save_fetch_effects(
-    state: &AppState,
-    dsn: &str,
+    state: &mut AppState,
+    endpoint: &Arc<ConnectionEndpoint>,
     run_id: u64,
     metadata: Option<Arc<DatabaseMetadata>>,
+    now: Instant,
 ) -> Vec<Effect> {
-    let metadata_effect = if let Some(metadata) = metadata {
-        Effect::DispatchActions(vec![Action::MetadataLoaded { run_id, metadata }])
-    } else {
-        Effect::FetchMetadata {
-            dsn: dsn.to_string(),
+    state.table_detail_cache.clear();
+    let mut effects = termination_effects(&state.query, vec![]);
+    match metadata {
+        Some(metadata) => effects.extend(metadata_loaded(state, run_id, Ok(metadata), now)),
+        None => effects.push(Effect::FetchMetadata {
+            endpoint: Arc::clone(endpoint),
             run_id,
-        }
-    };
-
-    termination_effects(
-        &state.query,
-        vec![Effect::ClearCompletionEngineCache, metadata_effect],
-    )
+        }),
+    }
+    effects
 }
 
-pub(super) fn mysql_connection_completion_effects(state: &mut AppState, dsn: &str) -> Vec<Effect> {
+pub(super) fn mysql_connection_completion_effects(
+    state: &mut AppState,
+    endpoint: &Arc<ConnectionEndpoint>,
+) -> Vec<Effect> {
     state.session.mark_connecting();
     let run_id = state.session.begin_metadata_refresh();
-    let effects = vec![
-        Effect::ClearCompletionEngineCache,
-        Effect::FetchMetadata {
-            dsn: dsn.to_string(),
-            run_id,
-        },
-    ];
+    state.table_detail_cache.clear();
+    let effects = vec![Effect::FetchMetadata {
+        endpoint: Arc::clone(endpoint),
+        run_id,
+    }];
     termination_effects(&state.query, effects)
 }
 
@@ -86,7 +84,7 @@ pub(super) fn save_current_connection_cache(state: &mut AppState) {
 
     let cache = state.session.to_cache(
         state.ui.explorer_selected(),
-        state.ui.inspector_tab(),
+        state.ui.inspector_tab,
         state.query.current_result().cloned(),
         state.query.pagination.clone(),
     );
@@ -95,17 +93,15 @@ pub(super) fn save_current_connection_cache(state: &mut AppState) {
 
 pub(super) fn cancel_connection_task_effects(state: &mut AppState) -> Vec<Effect> {
     let had_pending_probe = state.session.pending_mysql_connection_probe().is_some();
-    let table_detail_retry =
-        state
-            .session
-            .retry_table_detail_after_probe_failure()
-            .map(|(dsn, generation, run_id)| Effect::FetchTableDetail {
-                dsn,
-                schema: state.query.pagination.schema().to_string(),
-                table: state.query.pagination.table().to_string(),
-                generation,
-                run_id,
-            });
+    let table_detail_retry = state.session.retry_table_detail_after_probe_failure().map(
+        |(endpoint, generation, run_id)| Effect::FetchTableDetail {
+            endpoint,
+            schema: state.query.pagination.schema().to_string(),
+            table: state.query.pagination.table().to_string(),
+            generation,
+            run_id,
+        },
+    );
     state.session.clear_mysql_connection_probe();
     if had_pending_probe {
         state.table_prefetch.reset_prefetch();
@@ -120,7 +116,7 @@ pub(super) fn cancel_connection_task_effects(state: &mut AppState) -> Vec<Effect
 }
 
 pub(super) fn reset_active_connection_state(state: &mut AppState) {
-    let inspector_tab = state.ui.inspector_tab();
+    let inspector_tab = state.ui.inspector_tab;
     reset_state_before_connection_reconciliation(state);
     reconcile_connection_state(state, inspector_tab);
 }
@@ -142,9 +138,7 @@ pub(super) fn restore_cache(
         &mut state.query,
         &target.id,
         &target.name,
-        target.database_type,
-        &target.dsn,
-        target.database.as_deref(),
+        &target.endpoint,
     );
     reconcile_connection_state(state, cache.inspector_tab);
     state

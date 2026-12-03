@@ -1,20 +1,20 @@
-use std::fmt;
 use std::sync::Arc;
 
 use crate::domain::connection::{
-    ConnectionId, ConnectionProfile, ConnectionProfileError, DatabaseType, ServiceEntry,
+    ConnectionEndpoint, ConnectionId, ConnectionProfile, ConnectionProfileError, DatabaseType,
+    ServiceEntry,
 };
 use crate::domain::query_history::{QueryHistoryEntry, QueryHistoryScope};
 use crate::model::app_state::AppState;
-use crate::model::browse::json_detail::JsonDetailMode;
+use crate::model::shared::flash_timer::FlashId;
 use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::input_mode::InputMode;
+use crate::model::shared::inspector_tab::InspectorTab;
 use crate::model::shared::key_sequence::Prefix;
-use crate::model::sql_editor::completion::CompletionCandidate;
-use crate::policy::{FeatureRequirement, mask_password};
+use crate::model::shared::render_output::ModalTab;
+use crate::policy::FeatureRequirement;
 use crate::ports::outbound::clipboard::ClipboardError;
 use crate::ports::outbound::{AppSettings, DbOperationError};
-use std::collections::HashMap;
 
 use crate::domain::SqliteDiagnosticsSnapshot;
 use crate::domain::{
@@ -54,6 +54,29 @@ pub enum ScrollTarget {
     CellDetail,
     SqliteDiagnostics,
     RowDetail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailTarget {
+    JsonDetail,
+    CellDetail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchStep {
+    Enter,
+    Exit,
+    Next,
+    Prev,
+    Submit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyTarget {
+    Panel(FlashId),
+    ResultCell { row: usize, col: usize },
+    ResultRow { row: usize },
+    ConnectionError,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +136,34 @@ pub enum CursorPosition {
     Bottom,
 }
 
+impl CursorPosition {
+    pub(crate) fn viewport_item(self, offset: usize, visible: usize, total: usize) -> usize {
+        let displayed = visible.min(total.saturating_sub(offset));
+        match self {
+            Self::Top => offset,
+            Self::Center => offset + displayed / 2,
+            Self::Bottom => offset + displayed.saturating_sub(1),
+        }
+    }
+
+    pub(crate) fn scroll_offset(
+        self,
+        selected: usize,
+        visible: usize,
+        max: usize,
+    ) -> Option<usize> {
+        if visible == 0 {
+            return None;
+        }
+        let offset = match self {
+            Self::Center => selected.saturating_sub(visible / 2),
+            Self::Top => selected,
+            Self::Bottom => selected.saturating_sub(visible - 1),
+        };
+        Some(offset.min(max))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputTarget {
     SqlModal,
@@ -123,7 +174,6 @@ pub enum InputTarget {
     CommandLine,
     Filter,
     ErFilter,
-    SettingsErBrowser,
     QueryHistoryFilter,
     JsonEdit,
     JsonSearch,
@@ -131,7 +181,7 @@ pub enum InputTarget {
     HelpFilter,
 }
 
-pub use crate::model::shared::text_input::TextKillDirection;
+pub use crate::model::shared::text_input::{TextEdit, TextKillDirection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectMotion {
@@ -185,39 +235,61 @@ pub enum ModalKind {
     SqliteDiagnostics,
 }
 
-#[derive(Debug, Clone)]
-pub struct SmartErRefreshResult {
-    pub dsn: String,
-    pub run_id: u64,
-    pub new_metadata: Arc<DatabaseMetadata>,
-    pub stale_tables: Vec<String>,
-    pub removed_tables: Vec<String>,
-    pub missing_in_cache: Vec<String>,
-    pub new_signatures: HashMap<String, String>,
+impl ModalKind {
+    pub fn feature_requirement(self) -> FeatureRequirement {
+        match self {
+            Self::ErTablePicker => FeatureRequirement::ErDiagram,
+            Self::SqliteDiagnostics => FeatureRequirement::SqliteDiagnostics,
+            Self::JsonDetail => FeatureRequirement::JsonDocumentDetail,
+            _ => FeatureRequirement::None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
-pub struct SmartErRefreshFetched {
-    pub dsn: String,
-    pub run_id: u64,
+pub struct SmartErRefreshSnapshot {
     pub new_metadata: Arc<DatabaseMetadata>,
     pub signature_snapshot: Arc<TableSignatureSnapshot>,
 }
 
 #[derive(Debug, Clone)]
 pub struct SmartErRefreshError {
-    pub dsn: String,
-    pub run_id: u64,
     pub error: DbOperationError,
     pub new_metadata: Option<Arc<DatabaseMetadata>>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ErDiagramInfo {
-    pub run_id: u64,
     pub path: String,
     pub table_count: usize,
     pub total_tables: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct SavedConnection {
+    pub target: ConnectionTarget,
+    pub mysql_lower_case_table_names: Option<u8>,
+    pub metadata: Option<Arc<DatabaseMetadata>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExplainPlan {
+    pub database_type: DatabaseType,
+    pub query: String,
+    pub plan_text: String,
+    pub execution_time_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct WriteOutcome {
+    pub affected_rows: usize,
+    pub diagnostics: Vec<DatabaseDiagnostic>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CsvExport {
+    pub path: String,
+    pub row_count: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -230,45 +302,19 @@ pub struct ConnectionsLoadedPayload {
 }
 
 #[derive(Debug, Clone)]
-pub struct TableTarget {
-    pub schema: String,
-    pub table: String,
-    pub generation: u64,
-}
-
-#[derive(Clone)]
 pub struct ConnectionTarget {
     pub id: ConnectionId,
-    pub dsn: String,
     pub name: String,
-    pub database_type: DatabaseType,
-    pub database: Option<String>,
+    pub endpoint: Arc<ConnectionEndpoint>,
 }
 
 impl ConnectionTarget {
-    pub fn from_profile(profile: &ConnectionProfile, dsn: String) -> Self {
+    pub fn from_profile(profile: &ConnectionProfile) -> Self {
         Self {
             id: profile.id.clone(),
-            dsn,
             name: profile.display_name().to_string(),
-            database_type: profile.database_type(),
-            database: profile
-                .mysql_config()
-                .and_then(|config| config.database.clone()),
+            endpoint: Arc::new(ConnectionEndpoint::from(&profile.config)),
         }
-    }
-}
-
-impl fmt::Debug for ConnectionTarget {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ConnectionTarget")
-            .field("id", &self.id)
-            .field("dsn", &mask_password(&self.dsn))
-            .field("name", &self.name)
-            .field("database_type", &self.database_type)
-            .field("database", &self.database)
-            .finish()
     }
 }
 
@@ -281,15 +327,9 @@ impl fmt::Debug for ConnectionTarget {
 // Product groups follow the object in the action sentence, not UI/reducer names
 // (e.g., MetadataLoaded -> Database structure, QueryCompleted -> Query results).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueryCompletionContext {
+pub enum QueryContext {
     Adhoc,
     Preview { generation: u64, target_page: usize },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueryFailureContext {
-    Adhoc,
-    Preview { generation: u64 },
 }
 
 #[derive(Debug, Clone)]
@@ -339,14 +379,17 @@ pub enum Action {
         target: ListTarget,
         motion: ListMotion,
     },
-    Paste(String),
+    Paste {
+        target: InputTarget,
+        text: String,
+    },
     BeginKeySequence(Prefix),
     CancelKeySequence,
 
     // Modal shell
     OpenModal(ModalKind),
     CloseModal(ModalKind),
-    ToggleModal(ModalKind),
+    ToggleHelp,
     Escape,
     ConfirmSelection,
     ConfirmDialogConfirm,
@@ -359,7 +402,6 @@ pub enum Action {
 
     // Connections
     TryConnect,
-    SwitchConnection(ConnectionTarget),
     ConnectionsLoaded(ConnectionsLoadedPayload),
     ConfirmConnectionSelection,
     ConnectionSetupNextField,
@@ -371,38 +413,23 @@ pub enum Action {
     ConnectionSetupDropdownCancel,
     ConnectionSetupSave,
     ConnectionSetupCancel,
-    ConnectionSaveCompleted {
+    ConnectionSaved {
+        run_id: u64,
+        outcome: Result<SavedConnection, ConnectionSaveError>,
+    },
+    MySqlConnectionProbed {
         target: ConnectionTarget,
         run_id: u64,
-        mysql_lower_case_table_names: Option<u8>,
-        metadata: Option<Arc<DatabaseMetadata>>,
+        outcome: Result<u8, DbOperationError>,
     },
-    ConnectionSaveFailed {
-        error: ConnectionSaveError,
-        run_id: u64,
-    },
-    MySqlConnectionProbeCompleted {
-        target: ConnectionTarget,
-        run_id: u64,
-        lower_case_table_names: u8,
-    },
-    MySqlConnectionProbeFailed {
-        target: ConnectionTarget,
-        run_id: u64,
-        error: DbOperationError,
-    },
-    ConnectionEditLoaded(Box<ConnectionProfile>),
-    ConnectionEditLoadFailed(String),
+    ConnectionEditLoaded(Result<Box<ConnectionProfile>, String>),
     CloseConnectionError,
     ToggleConnectionErrorDetails,
     CopyConnectionError,
-    ConnectionErrorCopied,
     ReenterConnectionSetup,
     RetryConnection,
     RequestDeleteSelectedConnection,
-    DeleteConnection(ConnectionId),
-    ConnectionDeleted(ConnectionId),
-    ConnectionDeleteFailed(String),
+    ConnectionDeleted(Result<ConnectionId, String>),
     RequestEditSelectedConnection,
 
     // SQLite diagnostics
@@ -419,68 +446,35 @@ pub enum Action {
     // Settings
     SettingsSelectNext,
     SettingsSelectPrevious,
+    SelectModalTab(ModalTab),
     SettingsNextSection,
     SettingsPreviousSection,
-    SettingsStartCustomBrowserEdit,
-    SettingsStopCustomBrowserEdit,
     SettingsApply,
     SettingsCancel,
-    SettingsSaved(AppSettings),
-    SettingsSaveFailed(String),
+    SettingsSaved(Result<AppSettings, String>),
 
     // Database structure
     ReloadMetadata,
     MetadataLoaded {
         run_id: u64,
-        metadata: Arc<DatabaseMetadata>,
-    },
-    MetadataFailed {
-        run_id: u64,
-        error: DbOperationError,
+        outcome: Result<Arc<DatabaseMetadata>, DbOperationError>,
     },
     EffectiveUserLoaded {
         run_id: u64,
         effective_user: Option<String>,
     },
     TableDetailLoaded {
-        dsn: String,
+        endpoint: Arc<ConnectionEndpoint>,
         run_id: u64,
         outcome: Result<Box<Table>, DbOperationError>,
         generation: u64,
     },
-    PrefetchTableDetail {
+    TableDetailsCached {
+        endpoint: Arc<ConnectionEndpoint>,
         run_id: u64,
-        schema: String,
-        table: String,
+        outcome: Result<Vec<Table>, DbOperationError>,
     },
-    TableDetailCached {
-        dsn: String,
-        run_id: u64,
-        schema: String,
-        table: String,
-        detail: Option<Box<Table>>,
-    },
-    TableDetailCacheFailed {
-        dsn: String,
-        run_id: u64,
-        schema: String,
-        table: String,
-        error: DbOperationError,
-    },
-    StartErPrefetchAll,
-    StartErPrefetchScoped {
-        tables: Vec<String>,
-    },
-    StartCompletionPrefetch {
-        tables: Vec<String>,
-    },
-    FkNeighborsDiscovered {
-        run_id: u64,
-        tables: Vec<String>,
-    },
-    ProcessPrefetchQueue {
-        run_id: u64,
-    },
+    OpenInspectorTab(InspectorTab),
     InspectorNextTab,
     InspectorPrevTab,
 
@@ -489,7 +483,6 @@ pub enum Action {
     SqlModalEnterInsert,
     SqlModalEnterNormal,
     SqlModalYank,
-    SqlModalYankSuccess,
     SqlModalNewLine,
     SqlModalInsertTab,
     SqlModalSubmit,
@@ -499,15 +492,6 @@ pub enum Action {
     SqlModalNextTab,
     SqlModalPrevTab,
     CompletionRequest,
-    CompletionUpdated {
-        candidates: Vec<CompletionCandidate>,
-        trigger_position: usize,
-        visible: bool,
-        dsn: Option<String>,
-        connection_generation: u64,
-        database_generation: u64,
-        metadata_generation: u64,
-    },
     CompletionAccept,
     CompletionDismiss,
     CompletionNext,
@@ -519,45 +503,22 @@ pub enum Action {
     ExplainAnalyzeConfirm,
     ExplainAnalyzeCancel,
     ExplainCompleted {
-        database_type: DatabaseType,
         database_generation: u64,
         run_id: u64,
-        query: String,
-        plan_text: String,
         is_analyze: bool,
-        execution_time_ms: u64,
-    },
-    ExplainFailed {
-        database_generation: u64,
-        run_id: u64,
-        error: DbOperationError,
-        is_analyze: bool,
+        outcome: Result<ExplainPlan, DbOperationError>,
     },
     CompareEditQuery,
 
     // Query results
-    ExecutePreview(TableTarget),
     QueryCompleted {
         run_id: u64,
-        result: Arc<QueryResult>,
-        context: QueryCompletionContext,
+        context: QueryContext,
+        outcome: Result<Arc<QueryResult>, DbOperationError>,
     },
-    QueryFailed {
+    WriteExecuted {
         run_id: u64,
-        error: DbOperationError,
-        context: QueryFailureContext,
-    },
-    RevealPendingPreview {
-        generation: u64,
-    },
-    ExecuteWriteSucceeded {
-        run_id: u64,
-        affected_rows: usize,
-        diagnostics: Vec<DatabaseDiagnostic>,
-    },
-    ExecuteWriteFailed {
-        run_id: u64,
-        error: DbOperationError,
+        outcome: Result<WriteOutcome, DbOperationError>,
     },
     ResultNextPage,
     ResultPrevPage,
@@ -566,17 +527,9 @@ pub enum Action {
     ResultCellLeft,
     ResultCellRight,
     ResultCellYank,
-    ResultCellYankSuccess {
-        row: usize,
-        col: usize,
-    },
     ResultRowYankOperatorPending,
     ResultRowYank,
-    ResultRowYankSuccess {
-        row: usize,
-    },
     DdlYank,
-    DdlYankSuccess,
     ResultDeleteOperatorPending,
     StageRowForDelete,
     UnstageLastStagedRow,
@@ -586,78 +539,77 @@ pub enum Action {
     ResultCancelCellEdit,
     ResultDiscardCellEdit,
     SubmitCellEditWrite,
-    CopyFailed(ClipboardError),
+    Copied {
+        target: CopyTarget,
+        outcome: Result<(), ClipboardError>,
+    },
     OpenFolderFailed(Arc<std::io::Error>),
     ToggleFocus,
     ToggleReadOnly,
 
     // Query history
-    QueryHistoryLoaded(QueryHistoryScope, Vec<QueryHistoryEntry>),
-    QueryHistoryLoadFailed(QueryHistoryScope, String),
+    QueryHistoryLoaded(QueryHistoryScope, Result<Vec<QueryHistoryEntry>, String>),
     QueryHistoryConfirmSelection,
 
     // CSV export
     RequestCsvExport,
-    CsvExportSucceeded {
+    CsvExported {
         run_id: u64,
-        path: String,
-        row_count: Option<usize>,
-    },
-    CsvExportFailed {
-        run_id: u64,
-        error: DbOperationError,
+        outcome: Result<CsvExport, DbOperationError>,
     },
 
-    // JSON detail
-    JsonYankAll,
-    JsonYankSuccess,
+    // JSON and cell detail
+    DetailSearch {
+        target: DetailTarget,
+        step: SearchStep,
+    },
+    DetailYankAll(DetailTarget),
     JsonEnterEdit,
     JsonAppendInsert,
     JsonExitEdit,
-    JsonEnterSearch,
-    JsonExitSearch,
-    JsonSearchNext,
-    JsonSearchPrev,
-    JsonSearchSubmit,
-
-    // Cell detail
-    CellDetailYankAll,
-    CellDetailYankSuccess,
-    CellDetailEnterSearch,
-    CellDetailExitSearch,
-    CellDetailSearchNext,
-    CellDetailSearchPrev,
-    CellDetailSearchSubmit,
 
     // Row Detail
     RowDetailYank,
     RowDetailYankJson,
-    RowDetailYankSuccess,
 
     // ER diagrams
     ErToggleSelection,
     ErSelectAll,
     ErConfirmSelection,
-    ErOpenDiagram,
-    ErGenerateFromCache,
-    SmartErRefreshFetched(SmartErRefreshFetched),
-    SmartErRefreshCompleted(SmartErRefreshResult),
-    SmartErRefreshFailed(SmartErRefreshError),
-    ErDiagramOpened(ErDiagramInfo),
-    ErDiagramFailed {
+    SmartErRefreshFetched {
+        endpoint: Arc<ConnectionEndpoint>,
         run_id: u64,
-        error: String,
+        outcome: Result<SmartErRefreshSnapshot, SmartErRefreshError>,
     },
-    ErLogWriteFailed(String),
+    ErDiagramOpened {
+        run_id: u64,
+        outcome: Result<ErDiagramInfo, String>,
+    },
 }
 
 impl Action {
+    pub fn text_edit(&self) -> Option<(InputTarget, TextEdit)> {
+        let (target, edit) = match *self {
+            Self::TextInput { target, ch } => (target, TextEdit::Insert(ch)),
+            Self::TextBackspace { target } => (target, TextEdit::Backspace),
+            Self::TextDelete { target } => (target, TextEdit::Delete),
+            Self::TextKill { target, direction } => (target, TextEdit::Kill(direction)),
+            Self::TextYank { target } => (target, TextEdit::Yank),
+            Self::TextMoveCursor { target, direction } => (target, TextEdit::MoveCursor(direction)),
+            _ => return None,
+        };
+        Some((target, edit))
+    }
+
     pub fn is_none(&self) -> bool {
         matches!(self, Self::None)
     }
 
     pub fn is_scroll(&self) -> bool {
-        matches!(self, Self::Scroll { .. })
+        matches!(
+            self,
+            Self::Scroll { .. } | Self::ResultCellLeft | Self::ResultCellRight
+        )
     }
 
     pub fn feature_requirement(&self) -> FeatureRequirement {
@@ -666,104 +618,41 @@ impl Action {
             PlanComparison, SqliteDiagnostics,
         };
 
+        if let Some((target, edit)) = self.text_edit() {
+            return text_feature_requirement(target, edit);
+        }
+        if let Self::Paste { target, .. } = *self {
+            return text_feature_requirement(target, TextEdit::Insert(' '));
+        }
+
         match self {
-            Self::OpenModal(ModalKind::ErTablePicker)
-            | Self::ToggleModal(ModalKind::ErTablePicker)
-            | Self::ErToggleSelection
+            Self::OpenModal(kind) => kind.feature_requirement(),
+            Self::ErToggleSelection
             | Self::ErSelectAll
             | Self::ErConfirmSelection
-            | Self::ErOpenDiagram
-            | Self::ErGenerateFromCache
-            | Self::SmartErRefreshFetched(_)
-            | Self::SmartErRefreshCompleted(_)
-            | Self::SmartErRefreshFailed(_)
-            | Self::ErDiagramOpened(_)
-            | Self::ErDiagramFailed { .. }
-            | Self::ErLogWriteFailed(_)
-            | Self::TextInput {
-                target: InputTarget::ErFilter,
-                ..
-            }
-            | Self::TextBackspace {
-                target: InputTarget::ErFilter,
-            }
-            | Self::TextDelete {
-                target: InputTarget::ErFilter,
-            }
-            | Self::TextKill {
-                target: InputTarget::ErFilter,
-                ..
-            }
-            | Self::TextYank {
-                target: InputTarget::ErFilter,
-            }
-            | Self::TextMoveCursor {
-                target: InputTarget::ErFilter,
-                ..
-            }
+            | Self::SmartErRefreshFetched { .. }
+            | Self::ErDiagramOpened { .. }
             | Self::ListSelect {
                 target: ListTarget::ErTablePicker,
                 ..
             } => ErDiagram,
-            Self::OpenModal(ModalKind::SqliteDiagnostics)
-            | Self::ToggleModal(ModalKind::SqliteDiagnostics)
-            | Self::RunSqliteDiagnosticsQuickCheck
+            Self::RunSqliteDiagnosticsQuickCheck
             | Self::SqliteDiagnosticsCoreLoaded { .. }
             | Self::SqliteDiagnosticsQuickCheckLoaded { .. }
             | Self::Scroll {
                 target: ScrollTarget::SqliteDiagnostics,
                 ..
             } => SqliteDiagnostics,
-            Self::OpenModal(ModalKind::JsonDetail)
-            | Self::ToggleModal(ModalKind::JsonDetail)
-            | Self::JsonYankAll
-            | Self::JsonYankSuccess
-            | Self::JsonEnterSearch
-            | Self::JsonExitSearch
-            | Self::JsonSearchNext
-            | Self::JsonSearchPrev
-            | Self::JsonSearchSubmit
-            | Self::TextInput {
-                target: InputTarget::JsonSearch,
+            Self::DetailYankAll(DetailTarget::JsonDetail)
+            | Self::Copied {
+                target: CopyTarget::Panel(FlashId::JsonDetail),
                 ..
             }
-            | Self::TextBackspace {
-                target: InputTarget::JsonSearch,
-            }
-            | Self::TextDelete {
-                target: InputTarget::JsonSearch,
-            }
-            | Self::TextKill {
-                target: InputTarget::JsonSearch,
-                ..
-            }
-            | Self::TextYank {
-                target: InputTarget::JsonSearch,
-            }
-            | Self::TextMoveCursor {
-                target: InputTarget::JsonEdit | InputTarget::JsonSearch,
+            | Self::DetailSearch {
+                target: DetailTarget::JsonDetail,
                 ..
             } => JsonDocumentDetail,
-            Self::JsonEnterEdit
-            | Self::JsonAppendInsert
-            | Self::JsonExitEdit
-            | Self::TextInput {
-                target: InputTarget::JsonEdit,
-                ..
-            }
-            | Self::TextBackspace {
-                target: InputTarget::JsonEdit,
-            }
-            | Self::TextDelete {
-                target: InputTarget::JsonEdit,
-            }
-            | Self::TextKill {
-                target: InputTarget::JsonEdit,
-                ..
-            }
-            | Self::TextYank {
-                target: InputTarget::JsonEdit,
-            } => JsonDocumentEdit,
+            Self::JsonEnterEdit | Self::JsonAppendInsert | Self::JsonExitEdit => JsonDocumentEdit,
             Self::ExplainRequest
             | Self::Scroll {
                 target: ScrollTarget::ExplainPlan,
@@ -771,42 +660,15 @@ impl Action {
             }
             | Self::ExplainCompleted {
                 is_analyze: false, ..
-            }
-            | Self::ExplainFailed {
-                is_analyze: false, ..
             } => Explain,
             Self::ExplainAnalyzeRequest
             | Self::ExplainAnalyzeConfirm
             | Self::ExplainAnalyzeCancel
-            | Self::TextInput {
-                target: InputTarget::SqlModalAnalyzeHighRisk,
-                ..
-            }
-            | Self::TextBackspace {
-                target: InputTarget::SqlModalAnalyzeHighRisk,
-            }
-            | Self::TextDelete {
-                target: InputTarget::SqlModalAnalyzeHighRisk,
-            }
-            | Self::TextKill {
-                target: InputTarget::SqlModalAnalyzeHighRisk,
-                ..
-            }
-            | Self::TextYank {
-                target: InputTarget::SqlModalAnalyzeHighRisk,
-            }
-            | Self::TextMoveCursor {
-                target: InputTarget::SqlModalAnalyzeHighRisk,
-                ..
-            }
             | Self::Scroll {
                 target: ScrollTarget::ExplainConfirm,
                 ..
             }
             | Self::ExplainCompleted {
-                is_analyze: true, ..
-            }
-            | Self::ExplainFailed {
                 is_analyze: true, ..
             } => ExplainAnalyze,
             Self::CompareEditQuery
@@ -819,27 +681,25 @@ impl Action {
     }
 
     pub fn feature_requirement_for_state(&self, state: &AppState) -> FeatureRequirement {
+        self.feature_requirement_for_context(
+            state.input_mode(),
+            state.json_detail.search().is_active(),
+        )
+    }
+
+    pub(crate) fn feature_requirement_for_context(
+        &self,
+        mode: InputMode,
+        json_searching: bool,
+    ) -> FeatureRequirement {
         match self {
-            Self::JsonExitEdit if state.input_mode() == InputMode::JsonEdit => {
-                FeatureRequirement::None
-            }
-            Self::JsonExitSearch
-                if state.input_mode() == InputMode::JsonDetail
-                    && state.json_detail.mode() == JsonDetailMode::Searching =>
-            {
-                FeatureRequirement::None
-            }
-            Self::Paste(_) => match state.input_mode() {
-                InputMode::ErTablePicker => FeatureRequirement::ErDiagram,
-                InputMode::JsonDetail => FeatureRequirement::JsonDocumentDetail,
-                InputMode::JsonEdit => FeatureRequirement::JsonDocumentEdit,
-                _ => FeatureRequirement::None,
-            },
+            Self::JsonExitEdit if mode == InputMode::JsonEdit => FeatureRequirement::None,
+            Self::DetailSearch {
+                target: DetailTarget::JsonDetail,
+                step: SearchStep::Exit,
+            } if mode == InputMode::JsonDetail && json_searching => FeatureRequirement::None,
             Self::BeginKeySequence(Prefix::G)
-                if matches!(
-                    state.input_mode(),
-                    InputMode::JsonDetail | InputMode::JsonEdit
-                ) =>
+                if matches!(mode, InputMode::JsonDetail | InputMode::JsonEdit) =>
             {
                 FeatureRequirement::JsonDocumentDetail
             }
@@ -848,10 +708,31 @@ impl Action {
     }
 }
 
+fn text_feature_requirement(target: InputTarget, edit: TextEdit) -> FeatureRequirement {
+    match target {
+        InputTarget::ErFilter => FeatureRequirement::ErDiagram,
+        InputTarget::JsonSearch => FeatureRequirement::JsonDocumentDetail,
+        InputTarget::JsonEdit if matches!(edit, TextEdit::MoveCursor(_)) => {
+            FeatureRequirement::JsonDocumentDetail
+        }
+        InputTarget::JsonEdit => FeatureRequirement::JsonDocumentEdit,
+        InputTarget::SqlModalAnalyzeHighRisk => FeatureRequirement::ExplainAnalyze,
+        InputTarget::SqlModal
+        | InputTarget::SqlModalHighRisk
+        | InputTarget::ResultCellEdit
+        | InputTarget::ConnectionSetup
+        | InputTarget::CommandLine
+        | InputTarget::Filter
+        | InputTarget::QueryHistoryFilter
+        | InputTarget::CellDetailSearch
+        | InputTarget::HelpFilter => FeatureRequirement::None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::connection::MySqlSslMode;
+    use crate::domain::connection::{MySqlConnectionConfig, MySqlSslMode};
     use rstest::rstest;
 
     #[test]
@@ -866,29 +747,35 @@ mod tests {
             MySqlSslMode::Required,
         )
         .unwrap();
-        let target = ConnectionTarget::from_profile(&profile, "mysql://dsn".to_string());
+        let target = ConnectionTarget::from_profile(&profile);
 
         assert_eq!(target.id, profile.id);
-        assert_eq!(target.dsn, "mysql://dsn");
+        assert_eq!(*target.endpoint, ConnectionEndpoint::from(&profile.config));
         assert_eq!(target.name, profile.display_name());
-        assert_eq!(target.database_type, profile.database_type());
-        assert_eq!(target.database.as_deref(), Some("app"));
+        assert_eq!(target.endpoint.engine(), profile.database_type());
+        assert_eq!(target.endpoint.selected_database(), Some("app"));
     }
 
     #[test]
     fn connection_target_debug_masks_mysql_password() {
         let target = ConnectionTarget {
             id: ConnectionId::from_string("mysql"),
-            dsn: "mysql://user:secret@localhost:3306/app".to_string(),
             name: "MySQL".to_string(),
-            database_type: DatabaseType::MySQL,
-            database: Some("app".to_string()),
+            endpoint: Arc::new(ConnectionEndpoint::MySQL(MySqlConnectionConfig::new(
+                "localhost",
+                3306,
+                Some("app".to_string()),
+                "user",
+                "secret",
+                MySqlSslMode::Required,
+            ))),
         };
 
         let debug = format!("{target:?}");
 
         assert!(!debug.contains("secret"));
-        assert!(debug.contains("mysql://user:****@localhost"));
+        assert!(debug.contains(r#"password: "****""#));
+        assert!(debug.contains(r#"host: "localhost""#));
     }
 
     #[test]
@@ -899,6 +786,8 @@ mod tests {
             amount: ScrollAmount::Line,
         };
         assert!(action.is_scroll());
+        assert!(Action::ResultCellLeft.is_scroll());
+        assert!(Action::ResultCellRight.is_scroll());
     }
 
     #[rstest]
@@ -917,23 +806,25 @@ mod tests {
     fn completion_actions_keep_feature_requirements() {
         assert_eq!(
             Action::ExplainCompleted {
-                database_type: DatabaseType::PostgreSQL,
                 database_generation: 0,
                 run_id: 1,
-                query: "SELECT 1".to_string(),
-                plan_text: "plan".to_string(),
                 is_analyze: true,
-                execution_time_ms: 1,
+                outcome: Ok(ExplainPlan {
+                    database_type: DatabaseType::PostgreSQL,
+                    query: "SELECT 1".to_string(),
+                    plan_text: "plan".to_string(),
+                    execution_time_ms: 1
+                })
             }
             .feature_requirement(),
             FeatureRequirement::ExplainAnalyze
         );
         assert_eq!(
-            Action::ExplainFailed {
+            Action::ExplainCompleted {
                 database_generation: 0,
                 run_id: 1,
-                error: DbOperationError::QueryFailed("error".to_string()),
                 is_analyze: false,
+                outcome: Err(DbOperationError::QueryFailed("error".to_string()))
             }
             .feature_requirement(),
             FeatureRequirement::Explain
@@ -982,7 +873,11 @@ mod tests {
         search_state.modal.set_mode(InputMode::JsonDetail);
         search_state.json_detail.enter_search();
         assert_eq!(
-            Action::JsonExitSearch.feature_requirement_for_state(&search_state),
+            Action::DetailSearch {
+                target: DetailTarget::JsonDetail,
+                step: SearchStep::Exit,
+            }
+            .feature_requirement_for_state(&search_state),
             FeatureRequirement::None
         );
 
@@ -991,6 +886,296 @@ mod tests {
             Action::JsonExitEdit.feature_requirement_for_state(&normal_state),
             FeatureRequirement::JsonDocumentEdit
         );
+    }
+
+    mod feature_requirement_by_action_shape {
+        use super::*;
+
+        const TEXT_REQUIREMENTS: [(InputTarget, FeatureRequirement); 13] = [
+            (InputTarget::SqlModal, FeatureRequirement::None),
+            (InputTarget::SqlModalHighRisk, FeatureRequirement::None),
+            (
+                InputTarget::SqlModalAnalyzeHighRisk,
+                FeatureRequirement::ExplainAnalyze,
+            ),
+            (InputTarget::ResultCellEdit, FeatureRequirement::None),
+            (InputTarget::ConnectionSetup, FeatureRequirement::None),
+            (InputTarget::CommandLine, FeatureRequirement::None),
+            (InputTarget::Filter, FeatureRequirement::None),
+            (InputTarget::ErFilter, FeatureRequirement::ErDiagram),
+            (InputTarget::QueryHistoryFilter, FeatureRequirement::None),
+            (InputTarget::JsonEdit, FeatureRequirement::JsonDocumentEdit),
+            (
+                InputTarget::JsonSearch,
+                FeatureRequirement::JsonDocumentDetail,
+            ),
+            (InputTarget::CellDetailSearch, FeatureRequirement::None),
+            (InputTarget::HelpFilter, FeatureRequirement::None),
+        ];
+
+        const JSON_EDIT_MOVE_CURSOR_REQUIREMENT: FeatureRequirement =
+            FeatureRequirement::JsonDocumentDetail;
+
+        fn text_actions(target: InputTarget) -> [(&'static str, Action); 7] {
+            [
+                ("Insert", Action::TextInput { target, ch: 'x' }),
+                ("Backspace", Action::TextBackspace { target }),
+                ("Delete", Action::TextDelete { target }),
+                (
+                    "Kill",
+                    Action::TextKill {
+                        target,
+                        direction: TextKillDirection::ToLineEnd,
+                    },
+                ),
+                ("Yank", Action::TextYank { target }),
+                (
+                    "MoveCursor",
+                    Action::TextMoveCursor {
+                        target,
+                        direction: CursorMove::Left,
+                    },
+                ),
+                (
+                    "Paste",
+                    Action::Paste {
+                        target,
+                        text: "x".to_string(),
+                    },
+                ),
+            ]
+        }
+
+        fn stateless_actions() -> Vec<(&'static str, Action)> {
+            vec![
+                (
+                    "copied SqlModal",
+                    Action::Copied {
+                        target: CopyTarget::Panel(FlashId::SqlModal),
+                        outcome: Ok(()),
+                    },
+                ),
+                (
+                    "copied Ddl",
+                    Action::Copied {
+                        target: CopyTarget::Panel(FlashId::Ddl),
+                        outcome: Ok(()),
+                    },
+                ),
+                (
+                    "copied JsonDetail",
+                    Action::Copied {
+                        target: CopyTarget::Panel(FlashId::JsonDetail),
+                        outcome: Ok(()),
+                    },
+                ),
+                (
+                    "copied CellDetail",
+                    Action::Copied {
+                        target: CopyTarget::Panel(FlashId::CellDetail),
+                        outcome: Ok(()),
+                    },
+                ),
+                (
+                    "copied RowDetail",
+                    Action::Copied {
+                        target: CopyTarget::Panel(FlashId::RowDetail),
+                        outcome: Ok(()),
+                    },
+                ),
+                (
+                    "copied ResultCell",
+                    Action::Copied {
+                        target: CopyTarget::ResultCell { row: 0, col: 0 },
+                        outcome: Ok(()),
+                    },
+                ),
+                (
+                    "copied ResultRow",
+                    Action::Copied {
+                        target: CopyTarget::ResultRow { row: 0 },
+                        outcome: Ok(()),
+                    },
+                ),
+                (
+                    "copied ConnectionError",
+                    Action::Copied {
+                        target: CopyTarget::ConnectionError,
+                        outcome: Ok(()),
+                    },
+                ),
+                (
+                    "search JsonDetail Enter",
+                    Action::DetailSearch {
+                        target: DetailTarget::JsonDetail,
+                        step: SearchStep::Enter,
+                    },
+                ),
+                (
+                    "search JsonDetail Exit",
+                    Action::DetailSearch {
+                        target: DetailTarget::JsonDetail,
+                        step: SearchStep::Exit,
+                    },
+                ),
+                (
+                    "search JsonDetail Next",
+                    Action::DetailSearch {
+                        target: DetailTarget::JsonDetail,
+                        step: SearchStep::Next,
+                    },
+                ),
+                (
+                    "search JsonDetail Prev",
+                    Action::DetailSearch {
+                        target: DetailTarget::JsonDetail,
+                        step: SearchStep::Prev,
+                    },
+                ),
+                (
+                    "search JsonDetail Submit",
+                    Action::DetailSearch {
+                        target: DetailTarget::JsonDetail,
+                        step: SearchStep::Submit,
+                    },
+                ),
+                (
+                    "search CellDetail Enter",
+                    Action::DetailSearch {
+                        target: DetailTarget::CellDetail,
+                        step: SearchStep::Enter,
+                    },
+                ),
+                (
+                    "search CellDetail Exit",
+                    Action::DetailSearch {
+                        target: DetailTarget::CellDetail,
+                        step: SearchStep::Exit,
+                    },
+                ),
+                (
+                    "search CellDetail Next",
+                    Action::DetailSearch {
+                        target: DetailTarget::CellDetail,
+                        step: SearchStep::Next,
+                    },
+                ),
+                (
+                    "search CellDetail Prev",
+                    Action::DetailSearch {
+                        target: DetailTarget::CellDetail,
+                        step: SearchStep::Prev,
+                    },
+                ),
+                (
+                    "search CellDetail Submit",
+                    Action::DetailSearch {
+                        target: DetailTarget::CellDetail,
+                        step: SearchStep::Submit,
+                    },
+                ),
+                (
+                    "yank all JsonDetail",
+                    Action::DetailYankAll(DetailTarget::JsonDetail),
+                ),
+                (
+                    "yank all CellDetail",
+                    Action::DetailYankAll(DetailTarget::CellDetail),
+                ),
+                ("toggle Help", Action::ToggleHelp),
+            ]
+        }
+
+        fn state_in(mode: InputMode) -> AppState {
+            let mut state = AppState::new("test".to_string());
+            state.modal.set_mode(mode);
+            state
+        }
+
+        fn stateful_actions() -> Vec<(&'static str, AppState, Action)> {
+            let mut searching = state_in(InputMode::JsonDetail);
+            searching.json_detail.enter_search();
+            vec![(
+                "search JsonDetail Exit while searching",
+                searching,
+                Action::DetailSearch {
+                    target: DetailTarget::JsonDetail,
+                    step: SearchStep::Exit,
+                },
+            )]
+        }
+
+        fn report() -> String {
+            let normal_state = AppState::new("test".to_string());
+            let stateless = stateless_actions().into_iter().map(|(label, action)| {
+                format!(
+                    "{label} => {:?}",
+                    action.feature_requirement_for_state(&normal_state)
+                )
+            });
+            let stateful = stateful_actions()
+                .into_iter()
+                .map(|(label, state, action)| {
+                    format!(
+                        "{label} => {:?}",
+                        action.feature_requirement_for_state(&state)
+                    )
+                });
+            stateless.chain(stateful).collect::<Vec<_>>().join("\n")
+        }
+
+        #[test]
+        fn text_actions_keep_requirements_per_target() {
+            let state = AppState::new("test".to_string());
+            for (target, requirement) in TEXT_REQUIREMENTS {
+                for (op, action) in text_actions(target) {
+                    let expected = if target == InputTarget::JsonEdit
+                        && matches!(action, Action::TextMoveCursor { .. })
+                    {
+                        JSON_EDIT_MOVE_CURSOR_REQUIREMENT
+                    } else {
+                        requirement
+                    };
+
+                    assert_eq!(
+                        action.feature_requirement_for_state(&state),
+                        expected,
+                        "text {target:?} {op}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn keeps_requirements_for_each_shape() {
+            let report = report();
+
+            assert_eq!(report, EXPECTED_REPORT, "\n{report}\n");
+        }
+
+        const EXPECTED_REPORT: &str = "\
+copied SqlModal => None\n\
+copied Ddl => None\n\
+copied JsonDetail => JsonDocumentDetail\n\
+copied CellDetail => None\n\
+copied RowDetail => None\n\
+copied ResultCell => None\n\
+copied ResultRow => None\n\
+copied ConnectionError => None\n\
+search JsonDetail Enter => JsonDocumentDetail\n\
+search JsonDetail Exit => JsonDocumentDetail\n\
+search JsonDetail Next => JsonDocumentDetail\n\
+search JsonDetail Prev => JsonDocumentDetail\n\
+search JsonDetail Submit => JsonDocumentDetail\n\
+search CellDetail Enter => None\n\
+search CellDetail Exit => None\n\
+search CellDetail Next => None\n\
+search CellDetail Prev => None\n\
+search CellDetail Submit => None\n\
+yank all JsonDetail => JsonDocumentDetail\n\
+yank all CellDetail => None\n\
+toggle Help => None\n\
+search JsonDetail Exit while searching => None";
     }
 
     mod shared_scroll_helpers {

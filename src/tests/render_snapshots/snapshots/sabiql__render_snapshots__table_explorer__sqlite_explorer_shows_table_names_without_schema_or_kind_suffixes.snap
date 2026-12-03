@@ -2,12 +2,12 @@
 source: src/tests/render_snapshots/table_explorer.rs
 expression: output
 ---
-test_project ▸ app.db ▸ -                                                                                                                          connected | app.db
-┌ [1] Explorer ─────────────────────────┐[Info] [Cols] [Idx] [FK] [Trig] [DDL]                                                                                       
-│> users                                │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  settings                             ││(select a table)                                                                                                          │
-│  notes_fts                            ││                                                                                                                          │
-│  typed_users                          ││                                                                                                                          │
+⌂ test_project ▸ Sq app.db ▸ -                                                                                                                     connected | app.db
+┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   Triggers   DDL                                                                   
+│▸ ▦ users                              │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  ▦ settings                           ││                                                                                                                          │
+│  ▦ notes_fts                          ││                                                                                                                          │
+│  ▦ typed_users                        ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -15,7 +15,7 @@ test_project ▸ app.db ▸ -                                                   
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
+│                                       ││                                                     (select a table)                                                     │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -28,7 +28,6 @@ test_project ▸ app.db ▸ -                                                   
 │                                       ││                                                                                                                          │
 │                                       │└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 │                                       │┌ [3] Result ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                       ││(select a table to preview)                                                                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -39,6 +38,7 @@ test_project ▸ app.db ▸ -                                                   
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
+│                                       ││                                                (select a table to preview)                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -51,4 +51,4 @@ test_project ▸ app.db ▸ -                                                   
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 └───────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-r:Reload  s:SQL  ^⇧D:Diagnostics  c:Connections  ^P:Tables  ^O:History  ^R:Read-Only  f:Focus  ?:Help  F1:Palette  ,:Settings  q:Quit
+^P:Tables  f:Focus  r:Reload  s:SQL  c:Connections  ^⇧D:Diagnostics  ^R:Read-Only  ^O:History  ?:Help  ,:Settings  F1:Palette  q:Quit

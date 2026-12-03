@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
 use crate::domain::DatabaseType;
 use crate::domain::explain_plan::{self, ExplainPlan};
+use crate::model::shared::render_output::ExplainViewport;
+use crate::model::shared::scroll::ScrollOffset;
 use crate::model::sql_editor::modal::sql_modal_visible_rows;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,17 +37,61 @@ enum ExplainSurface {
     Error(String),
 }
 
+/// Cumulative visual row counts for logical lines rendered at one terminal width.
+#[derive(Debug, Clone)]
+pub struct ExplainLineLayout {
+    width: u16,
+    row_ends: Arc<[usize]>,
+}
+
+impl ExplainLineLayout {
+    pub fn new(width: u16, line_heights: impl IntoIterator<Item = usize>) -> Self {
+        let mut rows: usize = 0;
+        let row_ends = line_heights
+            .into_iter()
+            .map(|height| {
+                rows = rows.saturating_add(height);
+                rows
+            })
+            .collect();
+        Self { width, row_ends }
+    }
+
+    pub fn width(&self) -> u16 {
+        self.width
+    }
+
+    pub fn max_scroll(&self, height: u16) -> usize {
+        if height == 0 || self.width == 0 {
+            return 0;
+        }
+        self.row_ends
+            .last()
+            .copied()
+            .unwrap_or(0)
+            .saturating_sub(usize::from(height))
+    }
+
+    /// Locate the logical line and the wrapped row at the top of the viewport.
+    pub fn position(&self, offset: usize) -> (usize, usize) {
+        let line = self.row_ends.partition_point(|&end| end <= offset);
+        let start = line.checked_sub(1).map_or(0, |i| self.row_ends[i]);
+        (line, offset.saturating_sub(start))
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ExplainContext {
     surface: ExplainSurface,
-    pub(crate) scroll_offset: usize,
+    pub(crate) scroll_offset: ScrollOffset,
 
     pub(crate) left: Option<CompareSlot>,
     pub(crate) right: Option<CompareSlot>,
-    pub(crate) compare_scroll_offset: usize,
+    pub(crate) compare_scroll_offset: ScrollOffset,
 
-    pub(crate) compare_viewport_height: Option<u16>,
-    pub(crate) confirm_scroll_offset: usize,
+    plan_viewport: Option<ExplainViewport>,
+    compare_viewport: Option<ExplainViewport>,
+    pub(crate) confirm_scroll_offset: ScrollOffset,
 }
 
 impl ExplainContext {
@@ -76,7 +124,7 @@ impl ExplainContext {
     }
 
     pub fn scroll_offset(&self) -> usize {
-        self.scroll_offset
+        self.scroll_offset.get()
     }
 
     pub fn compare_slots(&self) -> (Option<&CompareSlot>, Option<&CompareSlot>) {
@@ -88,11 +136,11 @@ impl ExplainContext {
     }
 
     pub fn compare_scroll_offset(&self) -> usize {
-        self.compare_scroll_offset
+        self.compare_scroll_offset.get()
     }
 
     pub fn confirm_scroll_offset(&self) -> usize {
-        self.confirm_scroll_offset
+        self.confirm_scroll_offset.get()
     }
 
     pub fn set_plan(
@@ -103,6 +151,8 @@ impl ExplainContext {
         execution_time_ms: u64,
         query: &str,
     ) {
+        self.plan_viewport = None;
+        self.compare_viewport = None;
         let parsed = match database_type {
             DatabaseType::PostgreSQL | DatabaseType::SQLite => {
                 explain_plan::parse_explain_text(&text, is_analyze, execution_time_ms)
@@ -126,25 +176,38 @@ impl ExplainContext {
         self.right = Some(new_slot);
 
         self.surface = ExplainSurface::Current;
-        self.scroll_offset = 0;
-        self.compare_scroll_offset = 0;
+        self.scroll_offset.set(0);
+        self.compare_scroll_offset.set(0);
     }
 
     pub fn set_error(&mut self, error: String) {
+        self.plan_viewport = None;
         self.surface = ExplainSurface::Error(error);
-        self.scroll_offset = 0;
+        self.scroll_offset.set(0);
     }
 
-    pub fn set_compare_viewport_height(&mut self, height: u16) {
-        self.compare_viewport_height = Some(height);
+    pub fn plan_line_layout(&self, width: u16) -> Option<&ExplainLineLayout> {
+        self.plan_viewport
+            .as_ref()
+            .map(|v| &v.layout)
+            .filter(|l| l.width() == width)
     }
 
-    pub fn scroll_plan_to(&mut self, offset: usize) {
-        self.scroll_offset = offset;
+    pub fn compare_line_layout(&self, width: u16) -> Option<&ExplainLineLayout> {
+        self.compare_viewport
+            .as_ref()
+            .map(|v| &v.layout)
+            .filter(|l| l.width() == width)
     }
 
-    pub fn scroll_compare_to(&mut self, offset: usize) {
-        self.compare_scroll_offset = offset;
+    pub(super) fn set_plan_viewport(&mut self, viewport: ExplainViewport) {
+        self.scroll_offset.clamp(viewport.max_scroll);
+        self.plan_viewport = Some(viewport);
+    }
+
+    pub(super) fn set_compare_viewport(&mut self, viewport: ExplainViewport) {
+        self.compare_scroll_offset.clamp(viewport.max_scroll);
+        self.compare_viewport = Some(viewport);
     }
 
     pub fn reset_for_new_run(&mut self) {
@@ -190,11 +253,24 @@ impl ExplainContext {
         sql_modal_visible_rows(terminal_height)
     }
 
+    pub fn plan_max_scroll(&self, terminal_height: u16) -> usize {
+        self.plan_viewport.as_ref().map_or_else(
+            || {
+                self.line_count()
+                    .saturating_sub(Self::modal_inner_height(terminal_height))
+            },
+            |v| v.max_scroll,
+        )
+    }
+
     pub fn compare_max_scroll(&self, terminal_height: u16) -> usize {
-        let viewport = self
-            .compare_viewport_height
-            .map_or_else(|| Self::modal_inner_height(terminal_height), |h| h as usize);
-        self.compare_line_count().saturating_sub(viewport)
+        self.compare_viewport.as_ref().map_or_else(
+            || {
+                self.compare_line_count()
+                    .saturating_sub(Self::modal_inner_height(terminal_height))
+            },
+            |v| v.max_scroll,
+        )
     }
 
     fn current_slot(&self) -> Option<&CompareSlot> {
@@ -225,16 +301,6 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn default_has_no_content() {
-        let ctx = ExplainContext::default();
-
-        assert!(ctx.plan_text().is_none());
-        assert!(ctx.error().is_none());
-        assert!(ctx.left().is_none());
-        assert!(ctx.right().is_none());
-    }
 
     #[test]
     fn first_explain_sets_right_only() {
@@ -340,8 +406,8 @@ mod tests {
             0,
             "B",
         );
-        ctx.scroll_plan_to(10);
-        ctx.scroll_compare_to(5);
+        ctx.scroll_offset.set(10);
+        ctx.compare_scroll_offset.set(5);
 
         ctx.reset_for_new_run();
 

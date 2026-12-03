@@ -48,13 +48,14 @@ impl SqliteAdapter {
         metadata
     }
 
-    pub(in crate::adapters::sqlite) async fn fetch_table_signature_rows(
+    pub(in crate::adapters::sqlite) async fn fetch_table_signature_rows_for_tables(
         &self,
         path: &str,
+        table_names: &[&str],
     ) -> Result<Vec<RawNamedTableMetadata>, DbOperationError> {
         let rows: Vec<RawNamedJsonPayload> = self
             .cli
-            .execute_json_read_only(path, &sql::table_signatures_query())
+            .execute_json_read_only(path, &sql::table_signatures_query_for_tables(table_names))
             .await?;
         rows.into_iter()
             .map(|row| {
@@ -75,7 +76,7 @@ impl SqliteAdapter {
     ) -> Result<T, DbOperationError> {
         let rows: Vec<RawJsonPayload> = self.cli.execute_json_read_only(path, query).await?;
         let payload = rows.into_iter().next().ok_or_else(|| {
-            DbOperationError::MetadataParseFailed("SQLite metadata payload was empty".to_string())
+            DbOperationError::QueryFailed("SQLite metadata payload was empty".to_string())
         })?;
         serde_json::from_str(&payload.payload).map_err(DbOperationError::from)
     }

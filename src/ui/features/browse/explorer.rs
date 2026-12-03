@@ -1,25 +1,33 @@
+use crate::primitives::atoms::render_empty_state;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{List, ListItem, ListState};
-use unicode_width::UnicodeWidthChar;
+use ratatui::style::Style;
+use ratatui::widgets::{List, ListItem};
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::focused_pane::FocusedPane;
 use crate::app::model::shared::ui_state::{
     explorer_content_width_from_inner_width, scroll_max_offset, text_display_width,
 };
-use crate::app::policy::table_kind::{explorer_table_label, max_explorer_table_label_width};
-use crate::app::update::input::keybindings::global;
+use crate::app::policy::table_kind::explorer_table_label;
+use crate::app::update::input::keymap::{BrowseShortcut, KeyContext, browse_shortcut};
 use crate::domain::MetadataState;
+use crate::primitives::atoms::Icon;
+use crate::primitives::utils::list_window::visible_table_rows;
+use crate::primitives::utils::text_utils::truncate_with_offset;
 use crate::theme::ThemePalette;
 
 use crate::primitives::atoms::panel_block;
 
-pub struct Explorer;
+pub(crate) struct Explorer;
 
 impl Explorer {
-    pub fn render(frame: &mut Frame, area: Rect, state: &AppState, theme: &ThemePalette) {
+    pub(crate) fn render(
+        frame: &mut Frame,
+        area: Rect,
+        state: &AppState,
+        theme: &ThemePalette,
+    ) -> usize {
         let is_focused = state.ui.focused_pane() == FocusedPane::Explorer;
         let block = panel_block(" [1] Explorer ", is_focused, theme);
         let inner = block.inner(area);
@@ -28,7 +36,7 @@ impl Explorer {
         let is_error = matches!(state.session.metadata_state(), MetadataState::Error);
         let has_cached_data =
             !is_error && state.session.metadata().is_some() && !state.tables().is_empty();
-        Self::render_tables_section(frame, inner, state, has_cached_data, theme);
+        Self::render_tables_section(frame, inner, state, has_cached_data, theme)
     }
 
     fn render_tables_section(
@@ -37,33 +45,44 @@ impl Explorer {
         state: &AppState,
         has_cached_data: bool,
         theme: &ThemePalette,
-    ) {
-        let content_width = explorer_content_width_from_inner_width(area.width);
+    ) -> usize {
+        let mode = state.settings.saved_icon_mode();
+        let available_width = explorer_content_width_from_inner_width(area.width);
+        let icon_width = text_display_width(Icon::Table.prefix(mode));
+        let show_icons = available_width >= icon_width + 2;
+        let content_width = if show_icons {
+            available_width - icon_width
+        } else {
+            available_width
+        };
 
-        let table_names: Vec<String> = if has_cached_data {
-            state
-                .tables()
+        let max_name_width = state
+            .session
+            .max_explorer_label_width(state.session.active_database_type_or_default());
+        let max_offset = scroll_max_offset(max_name_width, content_width);
+        let h_offset = state.ui.explorer_horizontal_offset.min(max_offset);
+
+        let (visible, mut list_state) = visible_table_rows(
+            if has_cached_data { state.tables() } else { &[] },
+            area.height,
+            state.ui.explorer_selected(),
+            state.ui.explorer_scroll_offset,
+        );
+        let items: Vec<ListItem> = if has_cached_data {
+            visible
                 .iter()
                 .map(|summary| {
-                    explorer_table_label(summary, state.session.active_database_type_or_default())
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let max_name_width = max_explorer_table_label_width(
-            state.tables(),
-            state.session.active_database_type_or_default(),
-        );
-        let max_offset = scroll_max_offset(max_name_width, content_width);
-        let h_offset = state.ui.explorer_horizontal_offset().min(max_offset);
-
-        let items: Vec<ListItem> = if has_cached_data {
-            table_names
-                .iter()
-                .map(|name| {
-                    let displayed = truncate_with_offset(name, h_offset, content_width);
-                    ListItem::new(displayed)
+                    let name = explorer_table_label(
+                        summary,
+                        state.session.active_database_type_or_default(),
+                    );
+                    let displayed = truncate_with_offset(&name, h_offset, content_width);
+                    let icon = if show_icons {
+                        Icon::from(summary.kind_info.kind).prefix(mode)
+                    } else {
+                        ""
+                    };
+                    ListItem::new(format!("{icon}{displayed}"))
                 })
                 .collect()
         } else {
@@ -72,10 +91,24 @@ impl Explorer {
                     vec![ListItem::new(" Loading metadata...")]
                 }
                 MetadataState::Error => {
-                    let action_hint = if state.session.dsn().is_some() {
-                        " (r: retry, Enter: details)".to_string()
+                    let context = KeyContext::for_browse_state(state);
+                    let action_hint = if state.session.endpoint().is_some() {
+                        let mut hints = Vec::new();
+                        if let Some(key) = browse_shortcut(BrowseShortcut::ReloadMetadata, &context)
+                        {
+                            hints.push(format!("{key}: retry"));
+                        }
+                        if let Some(key) = browse_shortcut(BrowseShortcut::ErrorDetails, &context) {
+                            hints.push(format!("{key}: details"));
+                        }
+                        if hints.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({})", hints.join(", "))
+                        }
                     } else {
-                        format!(" ({}: select connection)", global::CONNECTIONS.key_short)
+                        browse_shortcut(BrowseShortcut::SelectConnection, &context)
+                            .map_or_else(String::new, |key| format!(" ({key}: select connection)"))
                     };
                     vec![
                         ListItem::new(" Metadata load failed"),
@@ -83,39 +116,39 @@ impl Explorer {
                     ]
                 }
                 MetadataState::Loaded => {
-                    vec![ListItem::new(" No tables found")]
+                    render_empty_state(
+                        frame,
+                        area,
+                        "No tables found",
+                        Style::default().fg(theme.semantic.text.primary),
+                    );
+                    return content_width;
                 }
                 MetadataState::NotLoaded => {
-                    let action_hint = if state.session.dsn().is_some() {
-                        " Press 'r' to load metadata".to_string()
+                    let context = KeyContext::for_browse_state(state);
+                    let (shortcut, action) = if state.session.endpoint().is_some() {
+                        (BrowseShortcut::ReloadMetadata, "load metadata")
                     } else {
-                        format!(
-                            " Press '{}' to select a connection",
-                            global::CONNECTIONS.key_short
-                        )
+                        (BrowseShortcut::SelectConnection, "select a connection")
                     };
-                    vec![ListItem::new(action_hint)]
+                    let action_hint = browse_shortcut(shortcut, &context)
+                        .map_or_else(String::new, |key| format!("Press '{key}' to {action}"));
+                    render_empty_state(
+                        frame,
+                        area,
+                        &action_hint,
+                        Style::default().fg(theme.semantic.text.primary),
+                    );
+                    return content_width;
                 }
             }
         };
 
         let list = List::new(items)
             .style(Style::default().fg(theme.semantic.text.primary))
-            .highlight_style(
-                Style::default()
-                    .fg(theme.semantic.text.accent)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol("> ");
+            .highlight_style(theme.picker_selected_style())
+            .highlight_symbol("▸ ");
 
-        let selected = if has_cached_data {
-            Some(state.ui.explorer_selected())
-        } else {
-            None
-        };
-        let mut list_state = ListState::default()
-            .with_selected(selected)
-            .with_offset(state.ui.explorer_scroll_offset());
         frame.render_stateful_widget(list, area, &mut list_state);
 
         // Render scrollbars
@@ -124,7 +157,7 @@ impl Explorer {
             let viewport_size = area.height.saturating_sub(1) as usize; // Reserve for horizontal scrollbar
 
             if total_items > viewport_size {
-                let scroll_offset = state.ui.explorer_scroll_offset();
+                let scroll_offset = state.ui.explorer_scroll_offset;
 
                 use crate::primitives::atoms::scroll_indicator::{
                     VerticalScrollParams, render_vertical_scroll_indicator_bar,
@@ -160,40 +193,8 @@ impl Explorer {
                 );
             }
         }
+        content_width
     }
-}
-
-fn truncate_with_offset(s: &str, offset: usize, max_width: usize) -> String {
-    if max_width == 0 || offset >= text_display_width(s) {
-        return String::new();
-    }
-
-    let mut skipped_width = 0;
-    let mut visible_width = 0;
-    let mut truncated = String::new();
-
-    for ch in s.chars() {
-        let char_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-
-        if skipped_width + char_width <= offset {
-            skipped_width += char_width;
-            continue;
-        }
-
-        if skipped_width < offset {
-            skipped_width = offset;
-            continue;
-        }
-
-        if visible_width + char_width > max_width {
-            break;
-        }
-
-        truncated.push(ch);
-        visible_width += char_width;
-    }
-
-    truncated
 }
 
 #[cfg(test)]
@@ -227,6 +228,8 @@ mod tests {
         #[case("日本語テスト", 0, 1, "")]
         #[case("public.日本語_table", 0, 10, "public.日")]
         #[case("🎉table🎊", 0, 6, "🎉tabl")]
+        #[case("👩‍💻table", 0, 3, "👩‍💻t")]
+        #[case("👩‍💻table", 1, 3, "tab")]
         fn unicode_input_truncates_visible_columns(
             #[case] input: &str,
             #[case] offset: usize,

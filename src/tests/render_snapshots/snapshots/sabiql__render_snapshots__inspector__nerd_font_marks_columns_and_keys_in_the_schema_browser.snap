@@ -1,0 +1,28 @@
+---
+source: src/tests/render_snapshots/inspector.rs
+expression: output
+---
+ test_project ▸  test_db ▸  public.users                                              connected | localhost:5432/test
+┌ [1] Explorer ──────────────┐ Info  [Columns]  Indexes   Foreign keys   RLS   Triggers   DDL
+│▸  public.users            │┌ [2] Inspector ─────────────────────────────────────────────────────────────────────────┐
+│   public.posts            ││Name              Type           Null   PK   Default   Comment                          │
+│   public.comments         ││ id              integer               ✓              Primary key                      │
+│                            ││ name            varchar(255)                                                          │
+│                            ││ email           varchar(255)   ✓                                                      │
+│                            ││ department_id   integer        ✓                                                      │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            │└────────────────────────────────────────────────────────────────────────────────────────┘
+│                            │┌ [3] Result (2 rows, 15ms) ─────────────────────────────────────────────────────────────┐
+│                            ││id   name    email                                                                      │
+│                            ││1    Alice   alice@example.com                                                          │
+│                            ││2    Bob     bob@example.com                                                            │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+│                            ││                                                                                        │
+└────────────────────────────┘└────────────────────────────────────────────────────────────────────────────────────────┘
+^P:Tables  f:Focus  r:Reload  s:SQL  e:ER Diagram  c:Connections  ^E:Export  ^R:Read-Only  ^O:History  ?:Help  ,:Setting

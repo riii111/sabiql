@@ -2,9 +2,9 @@
 source: src/tests/render_snapshots/result_pane.rs
 expression: output
 ---
-test_project ▸ test_db ▸ -                                                                                                            connected | localhost:5432/test
-┌ [1] Explorer ─────────────────────────┐[Info] [Cols] [Idx] [FK] [RLS] [Trig] [DDL]                                                                                 
-│> public.notes                         │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+⌂ test_project ▸ Pg test_db ▸ -                                                                                                       connected | localhost:5432/test
+┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   RLS   Triggers   DDL                                                             
+│▸ ▦ public.notes                       │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │                                       ││Owner:   (none)                                                                                                           │
 │                                       ││Comment: (none)                                                                                                           │
 │                                       ││Rows:    (none)                                                                                                           │
@@ -44,11 +44,11 @@ test_project ▸ test_db ▸ -                                                  
 │                │                                                                                                                                  │               │
 │                │                                                                                                                                  │               │
 │                │149 chars                                                                                                                         │               │
-│                ╰ y: Copy │ /: Search │ Esc: Close ────────────────────────────────────────────────────────────────────────────────────────────────╯               │
+│                ╰ y: Copy │ /: Search │ Esc/q: Close ──────────────────────────────────────────────────────────────────────────────────────────────╯               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 └───────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-n/N:Next/Prev  j/k/↑↓:Scroll
+n/N:Next/Prev  j/k:Scroll

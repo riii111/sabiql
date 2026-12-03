@@ -7,9 +7,6 @@ description = "Infrastructure layer for sabiql"
 license.workspace = true
 repository.workspace = true
 
-[features]
-test-support = []
-
 [lib]
 path = "lib.rs"
 
@@ -40,6 +37,7 @@ arboard.workspace = true
 
 [dev-dependencies]
 rstest.workspace = true
+sabiql-domain = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

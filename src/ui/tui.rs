@@ -1,4 +1,9 @@
 use std::io::{self, Stdout, stdout};
+use std::time::Instant;
+
+use crate::app::model::app_state::AppState;
+use crate::app::model::shared::render_output::RenderOutput;
+use crate::shell::layout::MainLayout;
 
 use color_eyre::eyre::{Result, eyre};
 use crossterm::cursor::SetCursorStyle;
@@ -67,6 +72,7 @@ impl TerminalMode {
 
 pub struct TuiRunner {
     terminal: Tui,
+    layout: MainLayout,
     event_rx: UnboundedReceiver<TerminalEvent>,
     event_tx: UnboundedSender<TerminalEvent>,
     task: Option<JoinHandle<()>>,
@@ -82,6 +88,7 @@ impl TuiRunner {
 
         Ok(Self {
             terminal,
+            layout: MainLayout::default(),
             event_rx,
             event_tx,
             task: None,
@@ -144,6 +151,12 @@ impl TuiRunner {
                     {
                         InputEvent::Key(super::event::key_translator::translate(key))
                     }
+                    CrosstermEvent::Mouse(mouse) => {
+                        match super::event::mouse_translator::translate(mouse) {
+                            Some(input) => InputEvent::Mouse(input),
+                            None => continue,
+                        }
+                    }
                     CrosstermEvent::Resize(x, y) => InputEvent::Resize(x, y),
                     CrosstermEvent::Paste(text) => InputEvent::Paste(text),
                     _ => continue,
@@ -175,6 +188,14 @@ impl TuiRunner {
                 Err(eyre!("terminal event channel closed unexpectedly"))
             }
         }
+    }
+
+    pub(crate) fn draw_app(&mut self, state: &AppState, now: Instant) -> io::Result<RenderOutput> {
+        let mut output = RenderOutput::default();
+        self.terminal.draw(|frame| {
+            output = self.layout.draw(frame, state, None, now);
+        })?;
+        Ok(output)
     }
 
     pub fn terminal(&mut self) -> &mut Tui {

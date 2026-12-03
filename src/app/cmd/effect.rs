@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use crate::domain::connection::{ConnectionConfig, ConnectionId, DatabaseType};
+use crate::domain::connection::{ConnectionConfig, ConnectionEndpoint, ConnectionId};
 use crate::domain::query_history::QueryHistoryScope;
-use crate::domain::{DatabaseMetadata, QueryValue, Table, TableSignatureSnapshot};
+use crate::domain::{ErTableInfo, QueryResult};
 use crate::model::browse::session::ConnectionSaveGuard;
 use crate::ports::outbound::{AccessMode, AppSettings};
-use crate::update::action::{Action, ConnectionTarget};
+use crate::update::action::{ConnectionTarget, CopyTarget};
 
 #[derive(Debug, Clone)]
 pub enum Effect {
@@ -31,38 +31,30 @@ pub enum Effect {
     },
 
     FetchMetadata {
-        dsn: String,
+        endpoint: Arc<ConnectionEndpoint>,
         run_id: u64,
     },
     FetchEffectiveUser {
-        dsn: String,
+        endpoint: Arc<ConnectionEndpoint>,
         run_id: u64,
     },
     // Updates state.table_detail on completion
     FetchTableDetail {
-        dsn: String,
+        endpoint: Arc<ConnectionEndpoint>,
         schema: String,
         table: String,
         generation: u64,
         run_id: u64,
     },
-    // Only caches in completion_engine, does NOT update state.table_detail
+    // Only fills the table detail cache, does NOT update state.table_detail
     PrefetchTableColumnsAndFks {
-        dsn: String,
+        endpoint: Arc<ConnectionEndpoint>,
         run_id: u64,
-        schema: String,
-        table: String,
-    },
-    SchedulePrefetchQueueProcessing {
-        run_id: u64,
-    },
-    DelayedProcessPrefetchQueue {
-        run_id: u64,
-        delay_secs: u64,
+        tables: Vec<(String, String)>,
     },
 
     ExecutePreview {
-        dsn: String,
+        endpoint: Arc<ConnectionEndpoint>,
         schema: String,
         table: String,
         generation: u64,
@@ -71,15 +63,25 @@ pub enum Effect {
         offset: usize,
         target_page: usize,
     },
+    LoadTable {
+        endpoint: Arc<ConnectionEndpoint>,
+        schema: String,
+        table: String,
+        generation: u64,
+        detail_run_id: u64,
+        preview_run_id: u64,
+        limit: usize,
+        offset: usize,
+        target_page: usize,
+    },
     ExecuteAdhoc {
-        dsn: String,
+        endpoint: Arc<ConnectionEndpoint>,
         run_id: u64,
         query: String,
         access_mode: AccessMode,
     },
     ExecuteExplain {
-        dsn: String,
-        database_type: DatabaseType,
+        endpoint: Arc<ConnectionEndpoint>,
         database_generation: u64,
         run_id: u64,
         query: String,
@@ -88,71 +90,38 @@ pub enum Effect {
         access_mode: AccessMode,
     },
     ExecuteWrite {
-        dsn: String,
+        endpoint: Arc<ConnectionEndpoint>,
         run_id: u64,
         query: String,
         access_mode: AccessMode,
     },
     CancelConnectionTask,
+    // A smart ER refresh reads metadata through the same provider, so this also stops it.
     CancelMetadataTasks,
+    CancelTableDetail,
     CancelSqliteDiagnostics,
     CancelTrackedTasks,
-    ExportCsv {
-        dsn: String,
-        run_id: u64,
-        query: String,
-        file_name: String,
-    },
     ExportCsvFromCache {
-        dsn: String,
         run_id: u64,
         file_name: String,
-        columns: Vec<String>,
-        values: Vec<Vec<QueryValue>>,
-        row_count: Option<usize>,
+        result: Arc<QueryResult>,
     },
 
-    CacheTableInCompletionEngine {
-        qualified_name: String,
-        table: Box<Table>,
-    },
-    EvictTablesFromCompletionCache {
-        tables: Vec<String>,
-    },
-    ClearCompletionEngineCache,
-    ResizeCompletionCache {
-        capacity: usize,
-    },
-    TriggerCompletion,
-
-    GenerateErDiagramFromCache {
+    GenerateErDiagram {
         run_id: u64,
         total_tables: usize,
         project_name: String,
-        target_tables: Vec<String>,
-    },
-    WriteErFailureLog {
-        failed_tables: Vec<(String, String)>,
-    },
-    ExtractFkNeighbors {
-        run_id: u64,
-        seed_tables: Vec<String>,
+        tables: Vec<ErTableInfo>,
+        filename: String,
     },
     SmartErRefresh {
-        dsn: String,
+        endpoint: Arc<ConnectionEndpoint>,
         run_id: u64,
-    },
-    SmartErRefreshCacheAndDiff {
-        dsn: String,
-        run_id: u64,
-        new_metadata: Arc<DatabaseMetadata>,
-        signature_snapshot: Arc<TableSignatureSnapshot>,
     },
 
     CopyToClipboard {
         content: String,
-        on_success: Box<Action>,
-        on_failure: Option<Box<Action>>,
+        target: CopyTarget,
     },
     OpenFolder {
         path: std::path::PathBuf,
@@ -168,20 +137,12 @@ pub enum Effect {
     },
 
     FetchSqliteDiagnosticsCore {
-        dsn: String,
+        endpoint: Arc<ConnectionEndpoint>,
         run_id: u64,
     },
 
     FetchSqliteDiagnosticsQuickCheck {
-        dsn: String,
+        endpoint: Arc<ConnectionEndpoint>,
         run_id: u64,
-    },
-
-    DispatchActions(Vec<Action>),
-    SwitchConnection {
-        connection_index: usize,
-    },
-    SwitchToService {
-        service_index: usize,
     },
 }

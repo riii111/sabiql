@@ -1,5 +1,5 @@
 use crate::model::shared::cursor::CursorMove;
-use crate::model::shared::text_input::{TextInputState, TextKillDirection};
+use crate::model::shared::text_input::{TextEdit, TextInputState, TextKillDirection};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CellEditState {
@@ -65,12 +65,12 @@ impl CellEditState {
         self.input.move_cursor(direction);
     }
 
-    pub fn replace_draft(&mut self, content: String) {
-        self.input.set_content(content);
+    pub fn apply_edit(&mut self, edit: TextEdit, yank_text: Option<&str>) -> String {
+        self.input.apply_edit(edit, yank_text)
     }
 
-    pub fn set_cursor(&mut self, cursor: usize) {
-        self.input.set_cursor(cursor);
+    pub fn replace_draft(&mut self, content: String) {
+        self.input.set_content(content);
     }
 
     pub fn has_pending_draft(&self) -> bool {
@@ -160,7 +160,7 @@ mod tests {
         let mut state = CellEditState::default();
         state.begin(0, 0, "hello".to_string());
 
-        state.move_cursor(CursorMove::Home);
+        state.move_cursor(CursorMove::LineStart);
         assert_eq!(state.input().cursor(), 0);
 
         state.insert_char('X');
@@ -186,7 +186,7 @@ mod tests {
         let mut state = CellEditState::default();
         state.begin(0, 0, "abcd".to_string());
 
-        state.move_cursor(CursorMove::Home);
+        state.move_cursor(CursorMove::LineStart);
         state.delete();
 
         assert_eq!(state.draft_value(), "bcd");

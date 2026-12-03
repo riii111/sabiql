@@ -4,13 +4,10 @@ use crossterm::cursor::SetCursorStyle;
 use crossterm::execute;
 
 use crate::app::model::app_state::AppState;
-use crate::app::model::browse::json_detail::JsonDetailMode;
 use crate::app::model::shared::help::HelpMode;
 use crate::app::model::shared::input_mode::InputMode;
 use crate::app::model::sql_editor::modal::SqlModalStatus;
 use crate::app::ports::outbound::renderer::{RenderOutput, RenderResult, Renderer};
-use crate::app::services::AppServices;
-use crate::shell::layout::MainLayout;
 use crate::tui::TuiRunner;
 
 pub struct TuiAdapter<'a> {
@@ -28,16 +25,8 @@ impl<'a> TuiAdapter<'a> {
 }
 
 impl Renderer for TuiAdapter<'_> {
-    fn draw(
-        &mut self,
-        state: &AppState,
-        services: &AppServices,
-        now: Instant,
-    ) -> RenderResult<RenderOutput> {
-        let mut output = RenderOutput::default();
-        self.tui.terminal().draw(|frame| {
-            output = MainLayout::render(frame, state, None, services, now);
-        })?;
+    fn draw(&mut self, state: &AppState, now: Instant) -> RenderResult<RenderOutput> {
+        let output = self.tui.draw_app(state, now)?;
         let uses_insert = uses_insert_cursor(state);
         if self.last_cursor_insert != Some(uses_insert) {
             execute!(
@@ -57,7 +46,7 @@ impl Renderer for TuiAdapter<'_> {
 fn uses_insert_cursor(state: &AppState) -> bool {
     match state.input_mode() {
         InputMode::JsonEdit => true,
-        InputMode::JsonDetail => matches!(state.json_detail.mode(), JsonDetailMode::Searching),
+        InputMode::JsonDetail => state.json_detail.search().is_active(),
         InputMode::CellDetail => state.cell_detail.search().is_active(),
         InputMode::Help => matches!(state.ui.help().mode(), HelpMode::EditingFilter),
         InputMode::SqlModal => matches!(state.sql_modal.status(), SqlModalStatus::Editing),

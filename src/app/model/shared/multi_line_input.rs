@@ -1,9 +1,7 @@
 use crate::model::shared::cursor::CursorMove;
 
-use super::text_input::{
-    TextInputState, TextKillDirection, char_to_byte_index, next_word_start, previous_word_start,
-    readline_forward_word_end, readline_previous_whitespace_boundary, readline_previous_word_start,
-};
+use super::text_input::{TextInputState, char_to_byte_index, next_word_start, previous_word_start};
+use crate::model::shared::text_input::TextEdit;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct LineSpan {
@@ -18,23 +16,31 @@ struct MultiLineDerivedState {
     cursor_col: usize,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MultiLineInputState {
     inner: TextInputState,
     scroll_row: usize,
     preferred_col: Option<usize>,
     derived: MultiLineDerivedState,
+    content_revision: u64,
+}
+
+impl Default for MultiLineInputState {
+    fn default() -> Self {
+        Self::new("", 0)
+    }
 }
 
 impl MultiLineInputState {
     pub fn new(content: impl Into<String>, cursor: usize) -> Self {
-        let inner = TextInputState::new(content, cursor);
+        let inner = TextInputState::new_scalar(content, cursor);
         let derived = MultiLineDerivedState::new(inner.content(), inner.cursor());
         Self {
             inner,
             scroll_row: 0,
             preferred_col: None,
             derived,
+            content_revision: 0,
         }
     }
 
@@ -46,12 +52,22 @@ impl MultiLineInputState {
         self.inner.content()
     }
 
+    /// Number of lines yielded by `content().lines()`, excluding the empty editor row at EOF.
+    pub fn content_line_count(&self) -> usize {
+        self.line_spans().len()
+            - usize::from(self.content().is_empty() || self.content().ends_with('\n'))
+    }
+
     pub fn cursor(&self) -> usize {
         self.inner.cursor()
     }
 
     pub fn char_count(&self) -> usize {
         self.inner.char_count()
+    }
+
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
     }
 
     pub fn set_cursor(&mut self, pos: usize) {
@@ -69,12 +85,16 @@ impl MultiLineInputState {
 
     pub fn insert_char(&mut self, c: char) {
         self.inner.insert_char(c);
+        self.content_revision = self.content_revision.wrapping_add(1);
         self.preferred_col = None;
         self.rebuild_derived();
     }
 
     pub fn insert_str(&mut self, text: &str) {
         self.inner.insert_str(text);
+        if !text.is_empty() {
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
         self.preferred_col = None;
         self.rebuild_derived();
     }
@@ -85,6 +105,7 @@ impl MultiLineInputState {
         if self.inner.char_count() == previous_char_count {
             return;
         }
+        self.content_revision = self.content_revision.wrapping_add(1);
         self.preferred_col = None;
         self.rebuild_derived();
     }
@@ -95,50 +116,14 @@ impl MultiLineInputState {
         if self.inner.char_count() == previous_char_count {
             return;
         }
+        self.content_revision = self.content_revision.wrapping_add(1);
         self.preferred_col = None;
         self.rebuild_derived();
     }
 
-    pub fn kill_to_line_end(&mut self) -> String {
-        let (line, _) = self.current_line_col();
-        let end = self.line_spans()[line].start + self.line_spans()[line].len;
-        self.remove_range(self.cursor(), end)
-    }
-
-    pub fn kill_to_line_start(&mut self) -> String {
-        let (line, _) = self.current_line_col();
-        self.remove_range(self.line_spans()[line].start, self.cursor())
-    }
-
-    pub fn kill_next_word(&mut self) -> String {
-        self.remove_range(
-            self.cursor(),
-            readline_forward_word_end(self.content(), self.cursor()),
-        )
-    }
-
-    pub fn kill_previous_word(&mut self) -> String {
-        self.remove_range(
-            readline_previous_whitespace_boundary(self.content(), self.cursor()),
-            self.cursor(),
-        )
-    }
-
-    pub fn kill(&mut self, direction: TextKillDirection) -> String {
-        match direction {
-            TextKillDirection::ToLineEnd => self.kill_to_line_end(),
-            TextKillDirection::ToLineStart => self.kill_to_line_start(),
-            TextKillDirection::ReadlineWordEnd => self.kill_next_word(),
-            TextKillDirection::ReadlinePreviousWhitespace => self.kill_previous_word(),
-        }
-    }
-
-    pub fn yank(&mut self, text: &str) {
-        self.insert_str(text);
-    }
-
     pub fn set_content(&mut self, s: String) {
         self.inner.set_content(s);
+        self.content_revision = self.content_revision.wrapping_add(1);
         self.scroll_row = 0;
         self.preferred_col = None;
         self.rebuild_derived();
@@ -146,6 +131,7 @@ impl MultiLineInputState {
 
     pub fn set_content_with_cursor(&mut self, s: String, cursor: usize) {
         self.inner.set_content(s);
+        self.content_revision = self.content_revision.wrapping_add(1);
         // set_content resets the cursor to the end, so restore the requested position here.
         self.inner.set_cursor(cursor);
         self.scroll_row = 0;
@@ -154,10 +140,45 @@ impl MultiLineInputState {
     }
 
     pub fn clear(&mut self) {
+        if !self.content().is_empty() {
+            self.content_revision = self.content_revision.wrapping_add(1);
+        }
         self.inner.clear();
         self.scroll_row = 0;
         self.preferred_col = None;
         self.rebuild_derived();
+    }
+
+    /// Applies an editor action and returns whether it was a text edit.
+    pub(crate) fn apply_editor_edit(&mut self, edit: TextEdit, visible_rows: usize) -> bool {
+        let edited = match edit {
+            TextEdit::Insert(ch) => {
+                self.insert_char(ch);
+                true
+            }
+            TextEdit::Backspace => {
+                self.backspace();
+                true
+            }
+            TextEdit::Delete => {
+                self.delete();
+                true
+            }
+            TextEdit::MoveCursor(movement) => {
+                match movement {
+                    CursorMove::ViewportTop
+                    | CursorMove::ViewportMiddle
+                    | CursorMove::ViewportBottom => {
+                        self.move_cursor_to_viewport_position(movement, visible_rows);
+                    }
+                    _ => self.move_cursor(movement),
+                }
+                false
+            }
+            TextEdit::Kill(_) | TextEdit::Yank => return false,
+        };
+        self.update_scroll(visible_rows);
+        edited
     }
 
     pub fn move_cursor(&mut self, movement: CursorMove) {
@@ -184,12 +205,12 @@ impl MultiLineInputState {
                 }
                 self.preferred_col = Some(preferred_col);
             }
-            CursorMove::Home | CursorMove::LineStart => {
+            CursorMove::LineStart => {
                 let (current_line, _) = self.current_line_col();
                 self.set_cursor_from_line(current_line, 0);
                 self.preferred_col = None;
             }
-            CursorMove::End | CursorMove::LineEnd => {
+            CursorMove::LineEnd => {
                 let (current_line, _) = self.current_line_col();
                 let current = self.line_spans()[current_line];
                 self.set_cursor_from_line(current_line, current.len);
@@ -203,26 +224,6 @@ impl MultiLineInputState {
             CursorMove::WordBackward => {
                 let previous = previous_word_start(self.content(), self.cursor());
                 self.set_cursor_and_sync(previous);
-                self.preferred_col = None;
-            }
-            CursorMove::ReadlineWordStart => {
-                let previous = readline_previous_word_start(self.content(), self.cursor());
-                self.set_cursor_and_sync(previous);
-                self.preferred_col = None;
-            }
-            CursorMove::ReadlineWordEnd => {
-                let next = readline_forward_word_end(self.content(), self.cursor());
-                self.set_cursor_and_sync(next);
-                self.preferred_col = None;
-            }
-            CursorMove::BufferStart => {
-                self.set_cursor_from_line(0, 0);
-                self.preferred_col = None;
-            }
-            CursorMove::BufferEnd => {
-                let last_row = self.line_spans().len().saturating_sub(1);
-                let last = self.line_spans()[last_row];
-                self.set_cursor_from_line(last_row, last.len);
                 self.preferred_col = None;
             }
             CursorMove::FirstLine => {
@@ -240,11 +241,15 @@ impl MultiLineInputState {
                 self.set_cursor_from_line(last_row, preferred_col.min(last.len));
                 self.preferred_col = Some(preferred_col);
             }
-            CursorMove::ViewportTop | CursorMove::ViewportMiddle | CursorMove::ViewportBottom => {}
+            CursorMove::ReadlineWordStart
+            | CursorMove::ReadlineWordEnd
+            | CursorMove::ViewportTop
+            | CursorMove::ViewportMiddle
+            | CursorMove::ViewportBottom => {}
         }
     }
 
-    pub fn move_cursor_to_viewport_position(&mut self, movement: CursorMove, visible_rows: usize) {
+    fn move_cursor_to_viewport_position(&mut self, movement: CursorMove, visible_rows: usize) {
         if visible_rows == 0 {
             return;
         }
@@ -285,15 +290,6 @@ impl MultiLineInputState {
 
     fn rebuild_derived(&mut self) {
         self.derived = MultiLineDerivedState::new(self.content(), self.cursor());
-    }
-
-    fn remove_range(&mut self, start: usize, end: usize) -> String {
-        let removed = self.inner.remove_range(start, end);
-        if !removed.is_empty() {
-            self.preferred_col = None;
-            self.rebuild_derived();
-        }
-        removed
     }
 
     fn current_line_col(&self) -> (usize, usize) {
@@ -402,15 +398,33 @@ fn find_cursor_position(line_spans: &[LineSpan], cursor: usize) -> (usize, usize
 }
 
 #[cfg(test)]
-mod perf_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiline_cursor_retains_scalar_editing_behavior() {
+        let mut input = MultiLineInputState::new("e\u{301}x", 0);
+        input.move_cursor(CursorMove::Right);
+        assert_eq!(input.cursor(), 1);
+        input.backspace();
+        assert_eq!(input.content(), "\u{301}x");
+    }
+
     use rstest::rstest;
 
     fn ml(content: &str, cursor: usize) -> MultiLineInputState {
         MultiLineInputState::new(content, cursor)
+    }
+
+    #[test]
+    fn content_line_count_tracks_edits_and_final_line_endings() {
+        let mut input = ml("", 0);
+        for addition in ["", "日", "\r\n", "\n", "x", "\r"] {
+            input.insert_str(addition);
+            assert_eq!(input.content_line_count(), input.content().lines().count());
+        }
+        input.clear();
+        assert_eq!(input.content_line_count(), 0);
     }
 
     mod cursor_to_position {
@@ -628,7 +642,6 @@ mod tests {
             use super::*;
 
             #[rstest]
-            #[case(CursorMove::Home)]
             #[case(CursorMove::LineStart)]
             fn returns_current_line_start(#[case] movement: CursorMove) {
                 // "abc\ndef" → cursor at 5 (on 'e'), col=1
@@ -639,7 +652,6 @@ mod tests {
             }
 
             #[rstest]
-            #[case(CursorMove::End)]
             #[case(CursorMove::LineEnd)]
             fn returns_current_line_end(#[case] movement: CursorMove) {
                 // "abc\ndef" → cursor at 4 (on 'd'), col=0
@@ -650,7 +662,6 @@ mod tests {
             }
 
             #[rstest]
-            #[case(CursorMove::Home)]
             #[case(CursorMove::LineStart)]
             fn first_line_start_returns_zero(#[case] movement: CursorMove) {
                 let mut s = ml("abc\ndef", 2);
@@ -659,7 +670,6 @@ mod tests {
             }
 
             #[rstest]
-            #[case(CursorMove::End)]
             #[case(CursorMove::LineEnd)]
             fn first_line_end_returns_line_length(#[case] movement: CursorMove) {
                 let mut s = ml("abc\ndef", 0);
@@ -668,9 +678,7 @@ mod tests {
             }
 
             #[rstest]
-            #[case(CursorMove::Home, 4)]
             #[case(CursorMove::LineStart, 4)]
-            #[case(CursorMove::End, 4)]
             #[case(CursorMove::LineEnd, 4)]
             fn empty_line_returns_same_position(
                 #[case] movement: CursorMove,
@@ -684,9 +692,7 @@ mod tests {
             }
 
             #[rstest]
-            #[case(CursorMove::Home, 4)]
             #[case(CursorMove::LineStart, 4)]
-            #[case(CursorMove::End, 6)]
             #[case(CursorMove::LineEnd, 6)]
             fn multibyte_returns_line_boundaries(
                 #[case] movement: CursorMove,
@@ -782,20 +788,6 @@ mod tests {
             use super::*;
 
             #[test]
-            fn start_returns_position_zero() {
-                let mut s = ml("abc\ndef", 5);
-                s.move_cursor(CursorMove::BufferStart);
-                assert_eq!(s.cursor(), 0);
-            }
-
-            #[test]
-            fn end_returns_last_position() {
-                let mut s = ml("abc\ndef", 1);
-                s.move_cursor(CursorMove::BufferEnd);
-                assert_eq!(s.cursor(), 7);
-            }
-
-            #[test]
             fn first_line_preserves_column() {
                 let mut s = ml("abcd\nxy\nwxyz12", 10);
                 s.move_cursor(CursorMove::FirstLine);
@@ -875,6 +867,7 @@ mod tests {
             s.backspace();
             assert_eq!(s.content(), "abcdef");
             assert_eq!(s.cursor(), 3);
+            assert_eq!(s.cursor_to_position(), (0, 3));
         }
 
         #[test]
@@ -918,16 +911,6 @@ mod tests {
             s.move_cursor(CursorMove::Down);
 
             assert_eq!(s.cursor_to_position(), (2, 3));
-        }
-
-        #[test]
-        fn backspace_rebuilds_cached_cursor_position() {
-            let mut s = ml("abc\ndef", 4);
-
-            s.backspace();
-
-            assert_eq!(s.content(), "abcdef");
-            assert_eq!(s.cursor_to_position(), (0, 3));
         }
     }
 
@@ -1061,21 +1044,6 @@ mod tests {
             assert_eq!(s.content(), "");
             assert_eq!(s.cursor(), 0);
             assert_eq!(s.scroll_row(), 0);
-        }
-    }
-
-    mod kill {
-        use super::*;
-
-        #[test]
-        fn to_line_end_preserves_following_lines() {
-            let mut input = ml("select\nfrom users", 2);
-
-            let killed = input.kill_to_line_end();
-
-            assert_eq!(killed, "lect");
-            assert_eq!(input.content(), "se\nfrom users");
-            assert_eq!(input.cursor_to_position(), (0, 2));
         }
     }
 

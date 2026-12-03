@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use crate::cmd::effect::Effect;
 use crate::domain::{DatabaseDiagnostic, DiagnosticLevel, RefreshScope};
 use crate::model::app_state::AppState;
 use crate::model::browse::query_execution::{DeleteRefreshTarget, PostDeleteRowSelection};
@@ -15,12 +16,11 @@ use crate::policy::write::write_guardrails::{
     ColumnDiff, RiskLevel, TargetSummary, WriteOperation, WritePreview, evaluate_guardrails,
 };
 use crate::policy::write::write_update::escape_preview_value;
-use crate::sql_builder::build_update_sql;
-use crate::update::action::Action;
+use crate::ports::outbound::DbOperationError;
+use crate::update::action::WriteOutcome;
 use crate::update::browse::query::{
     execution::refresh_effects_for_scope, preview_effect_for_current_table,
 };
-use crate::update::dispatch_result::DispatchResult;
 use crate::update::helpers::{
     EditGuardrailError, build_bulk_delete_preview, editable_preview_base, ensure_column_writable,
     reject_pending_mysql_connection_probe, reject_sqlite_null_pk,
@@ -111,14 +111,17 @@ fn build_update_preview(state: &AppState) -> Result<WritePreview, EditGuardrailE
         return Err(EditGuardrailError::GuardrailBlocked(reason));
     }
 
-    let sql = build_update_sql(
-        state.session.active_database_type_or_default(),
-        &target.schema,
-        &target.table,
-        &column_name,
-        &new_value,
-        &identity_pairs.unwrap_or_default(),
-    );
+    let sql = state
+        .session
+        .active_database_type_or_default()
+        .dialect()
+        .update_sql(
+            &target.schema,
+            &target.table,
+            &column_name,
+            &new_value,
+            &identity_pairs.unwrap_or_default(),
+        );
     let preview = WritePreview {
         operation: WriteOperation::Update,
         sql,
@@ -166,174 +169,171 @@ fn build_write_preview_fallback_message(preview: &WritePreview) -> String {
     lines.join("\n")
 }
 
-pub(in crate::update) fn reduce_write(
+pub(in crate::update) fn submit_cell_edit_write(state: &mut AppState) -> Vec<Effect> {
+    if reject_pending_mysql_connection_probe(state) {
+        return vec![];
+    }
+    if !state.result_interaction.staged_delete_rows().is_empty() {
+        match build_bulk_delete_preview(state) {
+            Ok(result) => {
+                let staged_count = state.result_interaction.staged_delete_rows().len();
+                state.query.set_delete_refresh_target(
+                    result.target_page,
+                    result.target_row,
+                    staged_count,
+                );
+                return open_write_preview_confirm(state, &result.preview);
+            }
+            Err(err) => {
+                state.messages.set_error(err.to_string());
+                return vec![];
+            }
+        }
+    }
+
+    if state.query.is_running() {
+        state
+            .messages
+            .set_error(EditGuardrailError::WriteUnavailableWhileQueryRunning.to_string());
+        return vec![];
+    }
+
+    match build_update_preview(state) {
+        Ok(preview) => open_write_preview_confirm(state, &preview),
+        Err(err) => {
+            state.messages.set_error(err.to_string());
+            vec![]
+        }
+    }
+}
+
+pub(in crate::update) fn execute_write_succeeded(
     state: &mut AppState,
-    action: &Action,
+    run_id: u64,
+    WriteOutcome {
+        affected_rows,
+        diagnostics,
+    }: WriteOutcome,
     now: Instant,
-) -> DispatchResult {
-    match action {
-        Action::SubmitCellEditWrite => {
-            if reject_pending_mysql_connection_probe(state) {
-                return DispatchResult::handled();
-            }
-            if !state.result_interaction.staged_delete_rows().is_empty() {
-                match build_bulk_delete_preview(state) {
-                    Ok(result) => {
-                        let staged_count = state.result_interaction.staged_delete_rows().len();
-                        state.query.set_delete_refresh_target(
-                            result.target_page,
-                            result.target_row,
-                            staged_count,
-                        );
-                        return open_write_preview_confirm(state, &result.preview);
-                    }
-                    Err(err) => {
-                        state.messages.set_error(err.to_string());
-                        return DispatchResult::handled();
-                    }
-                }
-            }
+) -> Vec<Effect> {
+    if !state.query.is_current_run(run_id) {
+        return vec![];
+    }
 
-            if state.query.is_running() {
-                state
-                    .messages
-                    .set_error(EditGuardrailError::WriteUnavailableWhileQueryRunning.to_string());
-                return DispatchResult::handled();
-            }
-
-            match build_update_preview(state) {
-                Ok(preview) => open_write_preview_confirm(state, &preview),
-                Err(err) => {
-                    state.messages.set_error(err.to_string());
-                    DispatchResult::handled()
-                }
-            }
-        }
-
-        Action::ExecuteWriteSucceeded {
-            run_id,
-            affected_rows,
-            diagnostics,
-        } => {
-            if !state.query.is_current_run(*run_id) {
-                return DispatchResult::handled();
-            }
-
-            state.query.mark_idle();
-            let operation = state
-                .result_interaction
-                .pending_write_preview()
-                .map_or(WriteOperation::Update, |p| p.operation);
-            state.result_interaction.clear_write_preview();
-            match operation {
-                WriteOperation::Update => {
-                    if *affected_rows == 1 {
-                        state.messages.set_success_at(
-                            write_message_with_diagnostics(
-                                "Updated 1 row".to_string(),
-                                diagnostics,
-                            ),
-                            now,
-                        );
-                    } else {
-                        state.messages.set_error(write_message_with_diagnostics(
-                            format!("UPDATE expected 1 row, but affected {affected_rows} rows"),
-                            diagnostics,
-                        ));
-                    }
-
-                    state.result_interaction.clear_cell_edit();
-                    state.modal.set_mode(InputMode::Normal);
-
-                    let page = state.query.pagination.current_page();
-                    let generation = state.session.selection_generation();
-                    match preview_effect_for_current_table(state, now, page, generation) {
-                        Some(effect) => DispatchResult::handled_with(vec![effect]),
-                        None => DispatchResult::handled(),
-                    }
-                }
-                WriteOperation::Delete => {
-                    let DeleteRefreshTarget {
-                        target_page,
-                        target_row,
-                        expected_delete_count: expected,
-                    } = state.query.take_delete_refresh_target().unwrap_or_else(|| {
-                        DeleteRefreshTarget {
-                            target_page: state.query.pagination.current_page(),
-                            target_row: None,
-                            expected_delete_count: 1,
-                        }
-                    });
-
-                    let row_word = |n: usize| if n == 1 { "row" } else { "rows" };
-                    if *affected_rows == expected {
-                        state.messages.set_success_at(
-                            write_message_with_diagnostics(
-                                format!("Deleted {} {}", expected, row_word(expected)),
-                                diagnostics,
-                            ),
-                            now,
-                        );
-                    } else {
-                        state.messages.set_error(write_message_with_diagnostics(
-                            format!(
-                                "DELETE expected {} {}, but affected {} {}",
-                                expected,
-                                row_word(expected),
-                                affected_rows,
-                                row_word(*affected_rows),
-                            ),
-                            diagnostics,
-                        ));
-                    }
-                    state.result_interaction.clear_cell_edit();
-                    state.result_interaction.clear_staged_deletes();
-                    state.modal.set_mode(InputMode::Normal);
-
-                    state.query.set_post_delete_selection(target_row.map_or(
-                        PostDeleteRowSelection::Clear,
-                        PostDeleteRowSelection::Select,
-                    ));
-
-                    let generation = state.session.selection_generation();
-                    match preview_effect_for_current_table(state, now, target_page, generation) {
-                        Some(effect) => {
-                            state.query.pagination.clear_reached_end();
-                            DispatchResult::handled_with(vec![effect])
-                        }
-                        None => DispatchResult::handled(),
-                    }
-                }
-            }
-        }
-
-        Action::ExecuteWriteFailed { run_id, error } => {
-            if !state.query.is_current_run(*run_id) {
-                return DispatchResult::handled();
-            }
-
-            state.query.mark_idle();
-            let refresh_scope = error
-                .post_change_refresh_scope()
-                .unwrap_or(RefreshScope::None);
-            let operation = state.result_interaction.complete_write_failure();
-            state.query.clear_delete_refresh_target();
-            state.messages.set_error(error.user_message());
-            if refresh_scope == RefreshScope::None {
-                state.modal.set_mode(match operation {
-                    WriteOperation::Update => InputMode::CellEdit,
-                    WriteOperation::Delete => InputMode::Normal,
-                });
-                DispatchResult::handled()
+    state.query.mark_idle();
+    let operation = state
+        .result_interaction
+        .pending_write_preview()
+        .map_or(WriteOperation::Update, |p| p.operation);
+    state.result_interaction.clear_write_preview();
+    match operation {
+        WriteOperation::Update => {
+            if affected_rows == 1 {
+                state.messages.set_success_at(
+                    write_message_with_diagnostics("Updated 1 row".to_string(), &diagnostics),
+                    now,
+                );
             } else {
-                state.result_interaction.clear_cell_edit();
-                state.result_interaction.clear_staged_deletes();
-                state.modal.set_mode(InputMode::Normal);
-                DispatchResult::handled_with(refresh_effects_for_scope(state, refresh_scope, now))
+                state.messages.set_error(write_message_with_diagnostics(
+                    format!("UPDATE expected 1 row, but affected {affected_rows} rows"),
+                    &diagnostics,
+                ));
+            }
+
+            state.result_interaction.clear_cell_edit();
+            state.modal.set_mode(InputMode::Normal);
+
+            let page = state.query.pagination.current_page();
+            let generation = state.session.selection_generation();
+            match preview_effect_for_current_table(state, now, page, generation) {
+                Some(effect) => vec![effect],
+                None => vec![],
             }
         }
+        WriteOperation::Delete => {
+            let DeleteRefreshTarget {
+                target_page,
+                target_row,
+                expected_delete_count: expected,
+            } = state
+                .query
+                .take_delete_refresh_target()
+                .unwrap_or_else(|| DeleteRefreshTarget {
+                    target_page: state.query.pagination.current_page(),
+                    target_row: None,
+                    expected_delete_count: 1,
+                });
 
-        _ => DispatchResult::pass(),
+            let row_word = |n: usize| if n == 1 { "row" } else { "rows" };
+            if affected_rows == expected {
+                state.messages.set_success_at(
+                    write_message_with_diagnostics(
+                        format!("Deleted {} {}", expected, row_word(expected)),
+                        &diagnostics,
+                    ),
+                    now,
+                );
+            } else {
+                state.messages.set_error(write_message_with_diagnostics(
+                    format!(
+                        "DELETE expected {} {}, but affected {} {}",
+                        expected,
+                        row_word(expected),
+                        affected_rows,
+                        row_word(affected_rows),
+                    ),
+                    &diagnostics,
+                ));
+            }
+            state.result_interaction.clear_cell_edit();
+            state.result_interaction.clear_staged_deletes();
+            state.modal.set_mode(InputMode::Normal);
+
+            state.query.set_post_delete_selection(target_row.map_or(
+                PostDeleteRowSelection::Clear,
+                PostDeleteRowSelection::Select,
+            ));
+
+            let generation = state.session.selection_generation();
+            match preview_effect_for_current_table(state, now, target_page, generation) {
+                Some(effect) => {
+                    state.query.pagination.clear_reached_end();
+                    vec![effect]
+                }
+                None => vec![],
+            }
+        }
+    }
+}
+
+pub(in crate::update) fn execute_write_failed(
+    state: &mut AppState,
+    run_id: u64,
+    error: DbOperationError,
+    now: Instant,
+) -> Vec<Effect> {
+    if !state.query.is_current_run(run_id) {
+        return vec![];
+    }
+
+    state.query.mark_idle();
+    let refresh_scope = error
+        .post_change_refresh_scope()
+        .unwrap_or(RefreshScope::None);
+    let operation = state.result_interaction.complete_write_failure();
+    state.query.clear_delete_refresh_target();
+    state.messages.set_error(error.user_message());
+    if refresh_scope == RefreshScope::None {
+        state.modal.set_mode(match operation {
+            WriteOperation::Update => InputMode::CellEdit,
+            WriteOperation::Delete => InputMode::Normal,
+        });
+        vec![]
+    } else {
+        state.result_interaction.clear_cell_edit();
+        state.result_interaction.clear_staged_deletes();
+        state.modal.set_mode(InputMode::Normal);
+        refresh_effects_for_scope(state, refresh_scope, now)
     }
 }
 
@@ -358,12 +358,12 @@ fn write_diagnostic_message(diagnostic: &DatabaseDiagnostic) -> String {
     format!("{level} (Code {}): {}", diagnostic.code, diagnostic.message)
 }
 
-fn open_write_preview_confirm(state: &mut AppState, preview: &WritePreview) -> DispatchResult {
+fn open_write_preview_confirm(state: &mut AppState, preview: &WritePreview) -> Vec<Effect> {
     if state.session.is_read_only() {
         state
             .messages
             .set_error("Read-only mode: write operations are disabled".to_string());
-        return DispatchResult::handled();
+        return vec![];
     }
     state.result_interaction.set_write_preview(preview.clone());
     let operation = preview.operation;
@@ -399,7 +399,7 @@ fn open_write_preview_confirm(state: &mut AppState, preview: &WritePreview) -> D
     }
     state.modal.push_mode(InputMode::ConfirmDialog);
 
-    DispatchResult::handled()
+    vec![]
 }
 
 #[cfg(test)]
@@ -407,12 +407,11 @@ mod tests {
     use super::*;
     use crate::cmd::effect::Effect;
     use crate::test_support;
+    use crate::test_support::endpoint;
     use crate::update::test_fixtures;
 
     use crate::domain::connection::ConnectionId;
-    use crate::domain::{
-        ColumnAttributes, DatabaseType, DiagnosticLevel, QueryResult, QuerySource, QueryValue,
-    };
+    use crate::domain::{ColumnAttributes, DiagnosticLevel, QueryResult, QuerySource, QueryValue};
     use crate::model::browse::query_execution::{
         DeleteRefreshTarget, PREVIEW_PAGE_SIZE, PostDeleteRowSelection,
     };
@@ -420,8 +419,9 @@ mod tests {
         GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
     };
     use crate::ports::outbound::DbOperationError;
-    use crate::update::browse::query::dispatch_query;
+    use crate::update::action::Action;
     use crate::update::browse::query::tests::*;
+    use crate::update::reducer::route;
     use rstest::rstest;
     use std::sync::Arc;
 
@@ -435,16 +435,21 @@ mod tests {
         diagnostics: Vec<DatabaseDiagnostic>,
     ) -> Action {
         let run_id = begin_query_run(state);
-        Action::ExecuteWriteSucceeded {
+        Action::WriteExecuted {
             run_id,
-            affected_rows,
-            diagnostics,
+            outcome: Ok(WriteOutcome {
+                affected_rows,
+                diagnostics,
+            }),
         }
     }
 
     fn write_failed_action(state: &mut AppState, error: DbOperationError) -> Action {
         let run_id = begin_query_run(state);
-        Action::ExecuteWriteFailed { run_id, error }
+        Action::WriteExecuted {
+            run_id,
+            outcome: Err(error),
+        }
     }
 
     mod write_flow {
@@ -496,8 +501,7 @@ mod tests {
         }
 
         fn submit_write_preview(state: &mut AppState) -> WritePreview {
-            let effects =
-                dispatch_query(state, &Action::SubmitCellEditWrite, Instant::now()).unwrap();
+            let effects = route(state, Action::SubmitCellEditWrite, Instant::now());
             assert!(effects.is_empty());
             state
                 .result_interaction
@@ -511,13 +515,8 @@ mod tests {
             let mut state = create_test_state();
             state.modal.set_mode(InputMode::Normal);
 
-            let effects = dispatch_query(&mut state, &Action::SubmitCellEditWrite, Instant::now());
-            assert!(
-                effects
-                    .into_effects()
-                    .expect("reducer should handle action")
-                    .is_empty()
-            );
+            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            assert!(effects.is_empty());
             assert_eq!(
                 state.messages.last_error.as_deref(),
                 Some("No active cell edit session")
@@ -527,18 +526,16 @@ mod tests {
         #[test]
         fn sqlite_table_without_primary_key_cannot_open_update_preview() {
             let mut state = editable_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             let mut detail = state.session.table_detail().cloned().expect("table detail");
             detail.primary_key = None;
             state.session.set_table_detail_raw(Some(detail));
 
-            let effects =
-                dispatch_query(&mut state, &Action::SubmitCellEditWrite, Instant::now()).unwrap();
+            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -552,13 +549,8 @@ mod tests {
             let mut state = editable_state();
             let _ = state.query.begin_running(Instant::now());
 
-            let effects = dispatch_query(&mut state, &Action::SubmitCellEditWrite, Instant::now());
-            assert!(
-                effects
-                    .into_effects()
-                    .expect("reducer should handle action")
-                    .is_empty()
-            );
+            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            assert!(effects.is_empty());
             assert_eq!(
                 state.messages.last_error.as_deref(),
                 Some("Write is unavailable while query is running")
@@ -573,13 +565,8 @@ mod tests {
                 state.session.set_table_detail_raw(Some(detail));
             }
 
-            let effects = dispatch_query(&mut state, &Action::SubmitCellEditWrite, Instant::now());
-            assert!(
-                effects
-                    .into_effects()
-                    .expect("reducer should handle action")
-                    .is_empty()
-            );
+            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            assert!(effects.is_empty());
             assert_eq!(
                 state.messages.last_error.as_deref(),
                 Some("Table metadata does not match current preview target")
@@ -612,14 +599,9 @@ mod tests {
                 .result_interaction
                 .begin_cell_edit(0, 1, draft.to_string());
 
-            let effects = dispatch_query(&mut state, &Action::SubmitCellEditWrite, Instant::now());
+            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
 
-            assert!(
-                effects
-                    .into_effects()
-                    .expect("reducer should handle action")
-                    .is_empty()
-            );
+            assert!(effects.is_empty());
             assert_eq!(state.messages.last_error.as_deref(), Some(expected_error));
         }
 
@@ -632,27 +614,13 @@ mod tests {
                 state.session.set_table_detail_raw(Some(detail));
             }
 
-            let effects = dispatch_query(&mut state, &Action::SubmitCellEditWrite, Instant::now());
+            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
 
-            assert!(
-                effects
-                    .into_effects()
-                    .expect("reducer should handle action")
-                    .is_empty()
-            );
+            assert!(effects.is_empty());
             assert_eq!(
                 state.messages.last_error.as_deref(),
                 Some("Read-only column cannot be edited: name (generated)")
             );
-        }
-
-        #[test]
-        fn submit_write_opens_confirm_dialog() {
-            let mut state = editable_state();
-
-            let preview = submit_write_preview(&mut state);
-
-            assert!(preview.sql.contains("UPDATE"));
         }
 
         #[test]
@@ -677,9 +645,7 @@ mod tests {
             for (data_type, original, draft) in cases {
                 let mut state = mysql_editable_state(data_type, original, draft);
 
-                let effects =
-                    dispatch_query(&mut state, &Action::SubmitCellEditWrite, Instant::now())
-                        .unwrap();
+                let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
 
                 assert!(effects.is_empty(), "{data_type} should not send SQL");
                 assert_eq!(
@@ -725,11 +691,10 @@ mod tests {
         #[test]
         fn sqlite_active_database_type_uses_sqlite_update_preview() {
             let mut state = editable_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             let mut detail = users_table_detail();
             detail.schema = "main".to_string();
@@ -747,11 +712,10 @@ mod tests {
         #[test]
         fn sqlite_without_rowid_table_uses_primary_key_for_update_preview() {
             let mut state = editable_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             let mut detail = users_table_detail();
             detail.schema = "main".to_string();
@@ -770,11 +734,10 @@ mod tests {
         #[test]
         fn sqlite_integer_cell_update_preview_uses_numeric_literal() {
             let mut state = AppState::new("test_project".to_string());
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             state
                 .query
@@ -810,11 +773,10 @@ mod tests {
         #[test]
         fn sqlite_text_cell_with_nul_keeps_raw_values_into_write_preview() {
             let mut state = AppState::new("test_project".to_string());
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             state
                 .query
@@ -850,11 +812,10 @@ mod tests {
         #[test]
         fn sqlite_real_cell_integer_like_draft_keeps_real_literal() {
             let mut state = AppState::new("test_project".to_string());
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             state
                 .query
@@ -889,11 +850,10 @@ mod tests {
         #[test]
         fn sqlite_real_cell_rejects_non_finite_draft() {
             let mut state = AppState::new("test_project".to_string());
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             state
                 .query
@@ -920,14 +880,9 @@ mod tests {
                 .result_interaction
                 .replace_cell_edit_draft("1e999".to_string());
 
-            let effects = dispatch_query(&mut state, &Action::SubmitCellEditWrite, Instant::now());
+            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
 
-            assert!(
-                effects
-                    .into_effects()
-                    .expect("reducer should handle action")
-                    .is_empty()
-            );
+            assert!(effects.is_empty());
             assert_eq!(
                 state.messages.last_error.as_deref(),
                 Some("REAL value must be finite")
@@ -937,11 +892,10 @@ mod tests {
         #[test]
         fn sqlite_update_rejects_null_primary_key_value() {
             let mut state = editable_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             let mut detail = users_table_detail();
             detail.schema = "main".to_string();
@@ -963,14 +917,9 @@ mod tests {
                 .result_interaction
                 .replace_cell_edit_draft("Bob".to_string());
 
-            let effects = dispatch_query(&mut state, &Action::SubmitCellEditWrite, Instant::now());
+            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
 
-            assert!(
-                effects
-                    .into_effects()
-                    .expect("reducer should handle action")
-                    .is_empty()
-            );
+            assert!(effects.is_empty());
             assert_eq!(
                 state.messages.last_error.as_deref(),
                 Some("SQLite writes require non-NULL primary key values")
@@ -1016,8 +965,7 @@ mod tests {
                 .result_interaction
                 .replace_cell_edit_draft(r#"{ "role": "admin" }"#.to_string());
 
-            let effects =
-                dispatch_query(&mut state, &Action::SubmitCellEditWrite, Instant::now()).unwrap();
+            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -1063,26 +1011,29 @@ mod tests {
         }
 
         #[test]
-        fn composite_primary_key_preserves_order_in_update_preview() {
+        fn update_preview_targets_selected_row_with_reordered_key_columns() {
             let mut state = AppState::new("test_project".to_string());
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             state
                 .query
                 .set_current_result(Arc::new(QueryResult::success(
-                    "SELECT first_id, second_id, name FROM composite_users".to_string(),
+                    "SELECT second_id, first_id, name FROM composite_users".to_string(),
                     vec![
-                        "first_id".to_string(),
                         "second_id".to_string(),
+                        "first_id".to_string(),
                         "name".to_string(),
                     ],
-                    vec![vec!["1".to_string(), "2".to_string(), "Alice".to_string()]],
+                    vec![
+                        vec!["8".into(), "7".into(), "Alice".into()],
+                        vec!["2".into(), "1".into(), "Alice".into()],
+                    ],
                     1,
                     QuerySource::Preview,
                 )));
             let mut detail = users_table_detail();
             detail.name = "composite_users".to_string();
-            detail.columns[0].name = "first_id".to_string();
-            detail.columns[1].name = "second_id".to_string();
+            detail.columns[0].name = "second_id".to_string();
+            detail.columns[1].name = "first_id".to_string();
             detail.columns[1].attributes = ColumnAttributes::PRIMARY_KEY;
             detail
                 .columns
@@ -1098,7 +1049,7 @@ mod tests {
             state.modal.set_mode(InputMode::CellEdit);
             state
                 .result_interaction
-                .begin_cell_edit(0, 2, "Alice".to_string());
+                .begin_cell_edit(1, 2, "Alice".to_string());
             state
                 .result_interaction
                 .replace_cell_edit_draft("Bob".to_string());
@@ -1121,11 +1072,10 @@ mod tests {
         #[test]
         fn sqlite_json_declared_type_preserves_string_diff_in_write_preview() {
             let mut state = editable_state_with_json();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             let mut detail = json_table_detail();
             detail.schema = "main".to_string();
@@ -1170,11 +1120,10 @@ mod tests {
         #[test]
         fn sqlite_text_json_column_preserves_string_diff() {
             let mut state = editable_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             let mut detail = users_table_detail();
             detail.schema = "main".to_string();
@@ -1201,6 +1150,7 @@ mod tests {
             let mut state = editable_state();
 
             let expected_sql = submit_write_preview(&mut state).sql;
+            assert!(expected_sql.contains("UPDATE"));
 
             assert_eq!(
                 state
@@ -1221,10 +1171,10 @@ mod tests {
         #[test]
         fn execute_write_success_refreshes_preview_page() {
             let mut state = editable_state();
-            state.query.pagination.set_current_page(2);
+            state.query.pagination.set_page_result(2, false);
             let action = write_succeeded_action(&mut state, 1);
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(state.query.is_running());
@@ -1243,39 +1193,21 @@ mod tests {
             }
         }
 
-        #[test]
-        fn execute_write_with_non_one_row_sets_error() {
+        #[rstest]
+        #[case::no_rows(0)]
+        #[case::multiple_rows(2)]
+        fn unexpected_update_count_reports_error_and_refreshes(#[case] affected_rows: usize) {
             let mut state = editable_state();
-            let action = write_succeeded_action(&mut state, 0);
+            let action = write_succeeded_action(&mut state, affected_rows);
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert_eq!(effects.len(), 1);
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(state.query.is_running());
             assert_eq!(
                 state.messages.last_error.as_deref(),
-                Some("UPDATE expected 1 row, but affected 0 rows")
-            );
-            assert!(matches!(
-                effects.first(),
-                Some(Effect::ExecutePreview { .. })
-            ));
-        }
-
-        #[test]
-        fn execute_write_with_multiple_rows_sets_error() {
-            let mut state = editable_state();
-            let action = write_succeeded_action(&mut state, 2);
-
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
-
-            assert_eq!(effects.len(), 1);
-            assert_eq!(state.input_mode(), InputMode::Normal);
-            assert!(state.query.is_running());
-            assert_eq!(
-                state.messages.last_error.as_deref(),
-                Some("UPDATE expected 1 row, but affected 2 rows")
+                Some(format!("UPDATE expected 1 row, but affected {affected_rows} rows").as_str())
             );
             assert!(matches!(
                 effects.first(),
@@ -1288,16 +1220,17 @@ mod tests {
             let mut state = mysql_editable_state("text", QueryValue::text("Alice"), "Bob");
             let run_id = begin_query_run(&mut state);
 
-            let effects = dispatch_query(
+            let effects = route(
                 &mut state,
-                &Action::ExecuteWriteSucceeded {
+                Action::WriteExecuted {
                     run_id,
-                    affected_rows: 0,
-                    diagnostics: Vec::new(),
+                    outcome: Ok(WriteOutcome {
+                        affected_rows: 0,
+                        diagnostics: Vec::new(),
+                    }),
                 },
                 Instant::now(),
-            )
-            .unwrap();
+            );
 
             assert_eq!(effects.len(), 1);
             assert_eq!(
@@ -1319,7 +1252,7 @@ mod tests {
                 }],
             );
 
-            dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            route(&mut state, action, Instant::now());
 
             assert_eq!(
                 state.messages.last_success.as_deref(),
@@ -1340,7 +1273,7 @@ mod tests {
                 },
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(!state.result_interaction.cell_edit().is_active());
@@ -1370,7 +1303,7 @@ mod tests {
                 },
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(!state.result_interaction.cell_edit().is_active());
@@ -1398,7 +1331,7 @@ mod tests {
                 DbOperationError::QueryFailed("before write".to_string()),
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::CellEdit);
@@ -1413,16 +1346,17 @@ mod tests {
             let old_run_id = begin_query_run(&mut state);
             let _ = begin_query_run(&mut state);
 
-            let effects = dispatch_query(
+            let effects = route(
                 &mut state,
-                &Action::ExecuteWriteSucceeded {
+                Action::WriteExecuted {
                     run_id: old_run_id,
-                    affected_rows: 1,
-                    diagnostics: Vec::new(),
+                    outcome: Ok(WriteOutcome {
+                        affected_rows: 1,
+                        diagnostics: Vec::new(),
+                    }),
                 },
                 Instant::now(),
-            )
-            .unwrap();
+            );
 
             assert!(effects.is_empty());
             assert!(state.messages.last_success.is_none());
@@ -1446,15 +1380,14 @@ mod tests {
             let current_run_id = begin_query_run(&mut state);
             let input_mode = state.input_mode();
 
-            let effects = dispatch_query(
+            let effects = route(
                 &mut state,
-                &Action::ExecuteWriteFailed {
+                Action::WriteExecuted {
                     run_id: stale_run_id,
-                    error: DbOperationError::QueryFailed("stale write".to_string()),
+                    outcome: Err(DbOperationError::QueryFailed("stale write".to_string())),
                 },
                 Instant::now(),
-            )
-            .unwrap();
+            );
 
             assert!(stale_run_id < current_run_id);
             assert!(effects.is_empty());
@@ -1493,9 +1426,7 @@ mod tests {
             state.modal.set_mode(InputMode::Normal);
             let preview = delete_preview();
 
-            let effects = open_write_preview_confirm(&mut state, &preview)
-                .into_effects()
-                .expect("write preview should be handled");
+            let effects = open_write_preview_confirm(&mut state, &preview);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
@@ -1513,9 +1444,7 @@ mod tests {
             state.query.set_delete_refresh_target(0, Some(2), 3);
             let preview = delete_preview();
 
-            let effects = open_write_preview_confirm(&mut state, &preview)
-                .into_effects()
-                .expect("write preview should be handled");
+            let effects = open_write_preview_confirm(&mut state, &preview);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -1541,7 +1470,7 @@ mod tests {
             state.result_interaction.set_write_preview(delete_preview());
             let action = write_succeeded_action(&mut state, 1);
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert_eq!(
@@ -1574,7 +1503,7 @@ mod tests {
             state.result_interaction.set_write_preview(delete_preview());
             let action = write_succeeded_action(&mut state, 0);
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert_eq!(
@@ -1595,7 +1524,7 @@ mod tests {
                 DbOperationError::QueryFailed("boom".to_string()),
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -1625,7 +1554,7 @@ mod tests {
                 },
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(state.result_interaction.staged_delete_rows().is_empty());
@@ -1646,7 +1575,7 @@ mod tests {
                 .set_post_delete_selection(PostDeleteRowSelection::Select(1000));
             let action = query_completed_action(&mut state, preview_result(3), 1, Some(0));
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert_eq!(state.result_interaction.selection().row(), Some(2));
             assert_eq!(
@@ -1665,7 +1594,7 @@ mod tests {
                 .set_post_delete_selection(PostDeleteRowSelection::Clear);
             let action = query_completed_action(&mut state, preview_result(2), 1, Some(0));
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert_eq!(state.result_interaction.selection().row(), None);
             assert_eq!(

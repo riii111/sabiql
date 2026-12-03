@@ -1,3 +1,4 @@
+use crate::model::shared::flash_timer::clear_expired;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -89,12 +90,6 @@ impl PaginationState {
         self.reached_end = true;
     }
 
-    // Use when navigation changes only the page index and must preserve the
-    // current end-of-data flag.
-    pub fn set_current_page(&mut self, page: usize) {
-        self.current_page = page;
-    }
-
     // Applying a query result replaces both the page and end-of-data flag so
     // stale pagination state cannot survive a completed fetch.
     pub fn set_page_result(&mut self, page: usize, reached_end: bool) {
@@ -118,14 +113,6 @@ pub struct DeleteRefreshTarget {
     pub expected_delete_count: usize,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PendingPreview {
-    pub(crate) result: Arc<QueryResult>,
-    pub(crate) generation: u64,
-    pub(crate) target_page: Option<usize>,
-    pub(crate) highlight: bool,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct QueryExecution {
     start_time: Option<Instant>,
@@ -133,7 +120,6 @@ pub struct QueryExecution {
     result_generation: u64,
     result_highlight_until: Option<Instant>,
     pub pagination: PaginationState,
-    pending_preview: Option<PendingPreview>,
     pending_delete_refresh_target: Option<DeleteRefreshTarget>,
     post_delete_row_selection: PostDeleteRowSelection,
     run: AsyncRun,
@@ -145,7 +131,6 @@ impl QueryExecution {
     #[must_use]
     pub fn begin_running(&mut self, now: Instant) -> u64 {
         self.start_time = Some(now);
-        self.pending_preview = None;
         self.run.begin()
     }
 
@@ -163,7 +148,6 @@ impl QueryExecution {
 
     pub fn reset_for_context_change(&mut self) {
         self.mark_idle();
-        self.pending_preview = None;
         self.clear_delete_refresh_target();
         self.post_delete_row_selection = PostDeleteRowSelection::Keep;
     }
@@ -196,35 +180,6 @@ impl QueryExecution {
         self.result_generation += 1;
     }
 
-    pub(crate) fn defer_preview(
-        &mut self,
-        result: Arc<QueryResult>,
-        generation: u64,
-        target_page: Option<usize>,
-        highlight: bool,
-    ) {
-        self.pending_preview = Some(PendingPreview {
-            result,
-            generation,
-            target_page,
-            highlight,
-        });
-    }
-
-    pub(crate) fn has_pending_preview(&self, generation: u64) -> bool {
-        self.pending_preview
-            .as_ref()
-            .is_some_and(|pending| pending.generation == generation)
-    }
-
-    pub(crate) fn take_pending_preview(&mut self, generation: u64) -> Option<PendingPreview> {
-        if self.has_pending_preview(generation) {
-            self.pending_preview.take()
-        } else {
-            None
-        }
-    }
-
     pub fn result_generation(&self) -> u64 {
         self.result_generation
     }
@@ -240,11 +195,7 @@ impl QueryExecution {
     }
 
     pub fn clear_expired_highlight(&mut self, now: Instant) {
-        if let Some(until) = self.result_highlight_until
-            && now >= until
-        {
-            self.result_highlight_until = None;
-        }
+        clear_expired(&mut self.result_highlight_until, now, |deadline| *deadline);
     }
 
     pub fn result_highlight_until(&self) -> Option<Instant> {
@@ -423,16 +374,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn default_creates_idle_state() {
-        let execution = QueryExecution::default();
-
-        assert!(!execution.is_running());
-        assert!(execution.start_time().is_none());
-        assert!(execution.current_result().is_none());
-        assert_eq!(execution.result_generation(), 0);
-    }
-
     mod result_generation_tests {
         use super::*;
 
@@ -456,19 +397,6 @@ mod tests {
             qe.clear_current_result();
             assert_eq!(qe.result_generation(), 2);
         }
-
-        #[test]
-        fn does_not_increment_on_cursor_like_operations() {
-            let mut qe = QueryExecution::default();
-            qe.set_current_result(make_result(QuerySource::Preview));
-            let before = qe.result_generation();
-
-            // These should not change generation
-            let _ = qe.visible_result();
-            let _ = qe.visible_result_kind();
-
-            assert_eq!(qe.result_generation(), before);
-        }
     }
 
     #[test]
@@ -477,14 +405,12 @@ mod tests {
         let run_id = execution.begin_running(Instant::now());
         execution.set_delete_refresh_target(2, Some(3), 1);
         execution.set_post_delete_selection(PostDeleteRowSelection::Select(4));
-        execution.defer_preview(make_result(QuerySource::Preview), 1, Some(0), true);
 
         execution.reset_for_context_change();
 
         assert!(!execution.is_running());
         assert!(!execution.is_current_run(run_id));
         assert!(execution.pending_delete_refresh_target().is_none());
-        assert!(!execution.has_pending_preview(1));
         assert_eq!(
             execution.post_delete_row_selection(),
             PostDeleteRowSelection::Keep

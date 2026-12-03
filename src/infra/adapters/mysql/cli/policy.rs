@@ -6,7 +6,7 @@ use crate::domain::{
     mysql_sql::{
         MySqlStatement, MySqlStatementKind, classify_mysql_multi_statement,
         classify_mysql_multi_statement_with_lower_case_table_names,
-        has_mysql_read_only_side_effect, mysql_export_plan, mysql_statement_is_data_modifying,
+        has_mysql_read_only_side_effect, mysql_statement_is_data_modifying,
         mysql_statement_is_persistent_schema_change,
     },
 };
@@ -80,19 +80,6 @@ fn mysql_statement_is_read_only_allowed(statement: &MySqlStatement) -> bool {
             | MySqlStatementKind::Show
             | MySqlStatementKind::Describe
     ) && !has_mysql_read_only_side_effect(statement.sql()).unwrap_or(true)
-}
-
-pub(in crate::adapters::mysql) fn validate_mysql_export_query(
-    query: &str,
-    selected_database: Option<&str>,
-) -> Result<(), DbOperationError> {
-    validate_mysql_multi_query(query, selected_database, AccessMode::ReadOnly)?;
-    if mysql_export_plan(query).is_none() {
-        return Err(DbOperationError::UnsupportedOperation(
-            "MySQL CSV export supports a single read-only result query".to_string(),
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn mysql_metadata_fallback_kind(
@@ -520,30 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn csv_export_accepts_one_read_only_result_query() {
-        assert!(validate_mysql_export_query("SELECT 1", Some("app")).is_ok());
-        for query in ["TABLE users", "SHOW TABLES", "DESCRIBE users"] {
-            assert!(
-                validate_mysql_export_query(query, Some("app")).is_ok(),
-                "{query}"
-            );
-        }
-        assert!(matches!(
-            validate_mysql_export_query("INSERT INTO users VALUES (1)", Some("app")),
-            Err(DbOperationError::PermissionDenied(_))
-        ));
-        assert!(matches!(
-            validate_mysql_export_query("SELECT 1; SELECT 2", Some("app")),
-            Err(DbOperationError::UnsupportedOperation(details))
-                if details.contains("single read-only result")
-        ));
-        assert!(matches!(
-            validate_mysql_export_query("SELECT GET_LOCK('sabiql', 0)", Some("app")),
-            Err(DbOperationError::PermissionDenied(_))
-        ));
-    }
-
-    #[test]
     fn raw_sql_revalidation_keeps_execution_guards() {
         assert!(matches!(
             validate_mysql_multi_query(
@@ -818,13 +781,13 @@ mod tests {
     #[test]
     fn failure_before_a_change_keeps_original_error() {
         let error = query_failed_after_change(
-            DbOperationError::ForeignKeyViolation("foreign key failed".to_string()),
+            DbOperationError::QueryFailed("foreign key failed".to_string()),
             RefreshScope::None,
         );
 
         assert!(matches!(
             error,
-            DbOperationError::ForeignKeyViolation(details) if details == "foreign key failed"
+            DbOperationError::QueryFailed(details) if details == "foreign key failed"
         ));
     }
 
@@ -841,9 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn read_only_rejects_temporary_table_dml_before_starting_mysql() {
-        let directory = tempfile::tempdir().unwrap();
-        let log_file = directory.path().join("mysql.log");
+    fn read_only_rejects_temporary_table_dml() {
         let query = "CREATE TEMPORARY TABLE temp_items (id INT); INSERT INTO temp_items VALUES (1); DROP TEMPORARY TABLE temp_items";
 
         let result = validate_mysql_multi_query(query, Some("app"), AccessMode::ReadOnly);
@@ -853,7 +814,6 @@ mod tests {
             Err(DbOperationError::PermissionDenied(details))
                 if details.contains("read-only mode blocks MySQL write statements")
         ));
-        assert!(!log_file.exists());
     }
 
     #[test]
@@ -872,21 +832,17 @@ mod tests {
     }
 
     #[test]
-    fn read_only_rejects_read_write_overrides_before_starting_mysql() {
+    fn read_only_rejects_read_write_overrides() {
         for query in [
             "SET SESSION TRANSACTION READ WRITE",
             "START TRANSACTION READ WRITE",
         ] {
-            let directory = tempfile::tempdir().unwrap();
-            let log_file = directory.path().join("mysql.log");
-
             let result = validate_mysql_multi_query(query, Some("app"), AccessMode::ReadOnly);
 
             assert!(matches!(
                 result,
                 Err(DbOperationError::UnsupportedOperation(_))
             ));
-            assert!(!log_file.exists(), "{query}");
         }
     }
 

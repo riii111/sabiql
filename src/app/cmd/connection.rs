@@ -1,25 +1,21 @@
 use std::sync::Arc;
 
-use tokio::sync::mpsc;
-
-use crate::cmd::effect::Effect;
 use crate::cmd::runner::ConnectionDeps;
-use crate::cmd::single_task_owner::SingleTaskOwner;
 use crate::cmd::sqlite_path_validate::{
     canonicalize_sqlite_database_path, validate_sqlite_database_path,
 };
 use crate::domain::SqlitePathError;
 use crate::domain::connection::{
-    ConnectionConfig, ConnectionId, ConnectionProfile, ConnectionProfileError, DatabaseType,
-    SqliteConnectionConfig,
+    ConnectionConfig, ConnectionEndpoint, ConnectionId, ConnectionProfile, ConnectionProfileError,
+    DatabaseType, SqliteConnectionConfig,
 };
-use crate::model::app_state::AppState;
 use crate::model::browse::session::ConnectionSaveGuard;
 use crate::ports::outbound::{
-    ConnectionStoreError, MetadataProvider, ServiceFileError, SqlitePathValidator,
+    ConnectionStore, ConnectionStoreError, MetadataProvider, MySqlConnectionProbe,
+    PgServiceEntryReader, ServiceFileError, SqlitePathValidator,
 };
 use crate::update::action::{
-    Action, ConnectionSaveError, ConnectionTarget, ConnectionsLoadedPayload,
+    Action, ConnectionSaveError, ConnectionTarget, ConnectionsLoadedPayload, SavedConnection,
 };
 
 fn save_if_active<T>(
@@ -35,312 +31,142 @@ fn save_if_active<T>(
     Some(result)
 }
 
-pub(in crate::cmd) async fn run(
-    effect: Effect,
-    action_tx: &mpsc::Sender<Action>,
-    connection: &ConnectionDeps,
-    connection_task: &SingleTaskOwner,
-    metadata_provider: &Arc<dyn MetadataProvider>,
-    state: &AppState,
+pub(in crate::cmd) struct SaveAndConnectRequest {
+    pub(in crate::cmd) id: Option<ConnectionId>,
+    pub(in crate::cmd) name: String,
+    pub(in crate::cmd) config: ConnectionConfig,
+    pub(in crate::cmd) run_id: u64,
+    pub(in crate::cmd) run_guard: Arc<ConnectionSaveGuard>,
+}
+
+pub(in crate::cmd) async fn save_and_connect(
+    connection: ConnectionDeps,
+    metadata_provider: Arc<dyn MetadataProvider>,
+    request: SaveAndConnectRequest,
 ) -> Option<Action> {
-    match effect {
-        Effect::SaveAndConnect {
-            id,
-            name,
-            config,
-            run_id,
-            run_guard,
-        } => {
-            let id = id.unwrap_or_else(ConnectionId::new);
-            let profile = ConnectionProfile::with_id_and_config(id, name, config);
-            let profile = match profile {
-                Ok(p) => p,
-                Err(e) => {
-                    action_tx
-                        .send(Action::ConnectionSaveFailed {
-                            error: e.into(),
-                            run_id,
-                        })
-                        .await
-                        .ok();
-                    return None;
-                }
-            };
-            let store = Arc::clone(&connection.connection_store);
-            let tx = action_tx.clone();
-
-            if profile.database_type() == DatabaseType::SQLite {
-                let profile = match normalize_sqlite_profile(
-                    profile,
-                    &connection.sqlite_path_validator,
-                )
-                .await
-                {
-                    Ok(profile) => profile,
-                    Err(error) => {
-                        action_tx
-                            .send(Action::ConnectionSaveFailed {
-                                error: error.into(),
-                                run_id,
-                            })
-                            .await
-                            .ok();
-                        return None;
-                    }
-                };
-                let dsn = connection.dsn_builder.build_dsn(&profile);
-                let target = ConnectionTarget::from_profile(&profile, dsn);
-
-                connection_task
-                    .replace(async move {
-                        tokio::task::spawn_blocking(move || {
-                            match save_if_active(&run_guard, run_id, || store.save(&profile)) {
-                                Some(Ok(())) => {
-                                    tx.blocking_send(Action::ConnectionSaveCompleted {
-                                        target,
-                                        run_id,
-                                        mysql_lower_case_table_names: None,
-                                        metadata: None,
-                                    })
-                                    .ok();
-                                }
-                                Some(Err(e)) => {
-                                    tx.blocking_send(Action::ConnectionSaveFailed {
-                                        error: ConnectionSaveError::Store(e.to_string()),
-                                        run_id,
-                                    })
-                                    .ok();
-                                }
-                                None => {}
-                            }
-                        })
-                        .await
-                        .expect("connection store save task panicked");
-                    })
-                    .await;
-                return None;
+    let SaveAndConnectRequest {
+        id,
+        name,
+        config,
+        run_id,
+        run_guard,
+    } = request;
+    let outcome = async {
+        let id = id.unwrap_or_else(ConnectionId::new);
+        let mut profile = ConnectionProfile::with_id_and_config(id, name, config)?;
+        let mut mysql_lower_case_table_names = None;
+        let mut metadata = None;
+        match profile.database_type() {
+            DatabaseType::SQLite => {
+                profile =
+                    normalize_sqlite_profile(profile, &connection.sqlite_path_validator).await?;
             }
-
-            let dsn = connection.dsn_builder.build_dsn(&profile);
-
-            if profile.database_type() == DatabaseType::MySQL {
-                let target = ConnectionTarget::from_profile(&profile, dsn);
-                let probe = Arc::clone(&connection.mysql_connection_probe);
-                connection_task
-                    .replace(async move {
-                        match probe.probe(&target.dsn).await {
-                            Ok(probe_result) => {
-                                let save_result = tokio::task::spawn_blocking(move || {
-                                    save_if_active(&run_guard, run_id, || store.save(&profile))
-                                })
-                                .await
-                                .expect("connection store save task panicked");
-                                match save_result {
-                                    Some(Ok(())) => {
-                                        tx.send(Action::ConnectionSaveCompleted {
-                                            target,
-                                            run_id,
-                                            mysql_lower_case_table_names: Some(
-                                                probe_result.lower_case_table_names,
-                                            ),
-                                            metadata: None,
-                                        })
-                                        .await
-                                        .ok();
-                                    }
-                                    Some(Err(e)) => {
-                                        tx.send(Action::ConnectionSaveFailed {
-                                            error: ConnectionSaveError::Store(e.to_string()),
-                                            run_id,
-                                        })
-                                        .await
-                                        .ok();
-                                    }
-                                    None => {}
-                                }
-                            }
-                            Err(e) => {
-                                tx.send(Action::ConnectionSaveFailed {
-                                    error: ConnectionSaveError::Probe { error: e },
-                                    run_id,
-                                })
-                                .await
-                                .ok();
-                            }
-                        }
-                    })
-                    .await;
-                return None;
+            DatabaseType::MySQL => {
+                let endpoint = ConnectionEndpoint::from(&profile.config);
+                let probe = connection
+                    .mysql_connection_probe
+                    .probe(&endpoint)
+                    .await
+                    .map_err(|error| ConnectionSaveError::Probe { error })?;
+                mysql_lower_case_table_names = Some(probe.lower_case_table_names);
             }
-
-            let target = ConnectionTarget::from_profile(&profile, dsn);
-            let provider = Arc::clone(metadata_provider);
-            let dsn = target.dsn.clone();
-            connection_task
-                .replace(async move {
-                    match provider.fetch_metadata(&dsn).await {
-                        Ok(metadata) => {
-                            let save_result = tokio::task::spawn_blocking(move || {
-                                save_if_active(&run_guard, run_id, || store.save(&profile))
-                            })
-                            .await
-                            .expect("connection store save task panicked");
-                            match save_result {
-                                Some(Ok(())) => {
-                                    tx.send(Action::ConnectionSaveCompleted {
-                                        target,
-                                        run_id,
-                                        mysql_lower_case_table_names: None,
-                                        metadata: Some(Arc::new(metadata)),
-                                    })
-                                    .await
-                                    .ok();
-                                }
-                                Some(Err(e)) => {
-                                    tx.send(Action::ConnectionSaveFailed {
-                                        error: ConnectionSaveError::Store(e.to_string()),
-                                        run_id,
-                                    })
-                                    .await
-                                    .ok();
-                                }
-                                None => {}
-                            }
-                        }
-                        Err(e) => {
-                            tx.send(Action::ConnectionSaveFailed {
-                                error: e.into(),
-                                run_id,
-                            })
-                            .await
-                            .ok();
-                        }
-                    }
-                })
-                .await;
-            None
+            DatabaseType::PostgreSQL => {
+                let endpoint = ConnectionEndpoint::from(&profile.config);
+                metadata = Some(Arc::new(metadata_provider.fetch_metadata(&endpoint).await?));
+            }
         }
-
-        Effect::ProbeMySqlConnection { target, run_id } => {
-            let probe = Arc::clone(&connection.mysql_connection_probe);
-            let tx = action_tx.clone();
-            connection_task
-                .replace(async move {
-                    match probe.probe(&target.dsn).await {
-                        Ok(probe_result) => tx
-                            .send(Action::MySqlConnectionProbeCompleted {
-                                target,
-                                run_id,
-                                lower_case_table_names: probe_result.lower_case_table_names,
-                            })
-                            .await
-                            .ok(),
-                        Err(error) => tx
-                            .send(Action::MySqlConnectionProbeFailed {
-                                target,
-                                run_id,
-                                error,
-                            })
-                            .await
-                            .ok(),
-                    };
-                })
-                .await;
-            None
+        let target = ConnectionTarget::from_profile(&profile);
+        let store = Arc::clone(&connection.connection_store);
+        let saved = tokio::task::spawn_blocking(move || {
+            save_if_active(&run_guard, run_id, || store.save(&profile))
+        })
+        .await
+        .expect("connection store save task panicked");
+        match saved {
+            None => Ok(None),
+            Some(Err(error)) => Err(ConnectionSaveError::Store(error.to_string())),
+            Some(Ok(())) => Ok(Some(SavedConnection {
+                target,
+                mysql_lower_case_table_names,
+                metadata,
+            })),
         }
-
-        Effect::LoadConnectionForEdit { id } => {
-            let store = Arc::clone(&connection.connection_store);
-            let tx = action_tx.clone();
-
-            tokio::task::spawn_blocking(move || match store.find_by_id(&id) {
-                Ok(Some(profile)) => {
-                    tx.blocking_send(Action::ConnectionEditLoaded(Box::new(profile)))
-                        .ok();
-                }
-                Ok(None) => {
-                    tx.blocking_send(Action::ConnectionEditLoadFailed(
-                        ConnectionStoreError::NotFound(id.to_string()).to_string(),
-                    ))
-                    .ok();
-                }
-                Err(e) => {
-                    tx.blocking_send(Action::ConnectionEditLoadFailed(e.to_string()))
-                        .ok();
-                }
-            });
-            None
-        }
-
-        Effect::LoadConnections => {
-            let store = Arc::clone(&connection.connection_store);
-            let reader = Arc::clone(&connection.pg_service_entry_reader);
-            let tx = action_tx.clone();
-
-            tokio::task::spawn_blocking(move || {
-                let (profiles, profile_load_warning) = match store.load_all() {
-                    Ok(p) => (p, None),
-                    Err(e) => (vec![], Some(e.to_string())),
-                };
-                let (services, service_file_path, service_load_warning) =
-                    match reader.read_services() {
-                        Ok((s, p)) => (s, Some(p), None),
-                        Err(ServiceFileError::NotFound(_)) => (vec![], None, None),
-                        Err(e) => (vec![], None, Some(e.to_string())),
-                    };
-
-                tx.blocking_send(Action::ConnectionsLoaded(ConnectionsLoadedPayload {
-                    profiles,
-                    services,
-                    service_file_path,
-                    profile_load_warning,
-                    service_load_warning,
-                }))
-                .ok();
-            });
-            None
-        }
-
-        Effect::DeleteConnection { id } => {
-            let store = Arc::clone(&connection.connection_store);
-            let tx = action_tx.clone();
-
-            tokio::task::spawn_blocking(move || match store.delete(&id) {
-                Ok(()) => {
-                    tx.blocking_send(Action::ConnectionDeleted(id)).ok();
-                }
-                Err(e) => {
-                    tx.blocking_send(Action::ConnectionDeleteFailed(e.to_string()))
-                        .ok();
-                }
-            });
-            None
-        }
-
-        Effect::SwitchConnection { connection_index } => {
-            state.connections().get(connection_index).map(|profile| {
-                let dsn = connection.dsn_builder.build_dsn(profile);
-                Action::SwitchConnection(ConnectionTarget::from_profile(profile, dsn))
-            })
-        }
-
-        Effect::SwitchToService { service_index } => {
-            state.service_entries().get(service_index).map(|entry| {
-                let id = entry.connection_id();
-                let dsn = entry.to_string();
-                let name = entry.display_name().to_owned();
-                Action::SwitchConnection(ConnectionTarget {
-                    id,
-                    dsn,
-                    name,
-                    database_type: DatabaseType::PostgreSQL,
-                    database: None,
-                })
-            })
-        }
-
-        _ => unreachable!("connection::run called with non-connection effect"),
     }
+    .await;
+    outcome
+        .transpose()
+        .map(|outcome| Action::ConnectionSaved { run_id, outcome })
+}
+
+pub(in crate::cmd) async fn probe_mysql_connection(
+    probe: Arc<dyn MySqlConnectionProbe>,
+    target: ConnectionTarget,
+    run_id: u64,
+) -> Action {
+    let outcome = probe
+        .probe(&target.endpoint)
+        .await
+        .map(|probe| probe.lower_case_table_names);
+    Action::MySqlConnectionProbed {
+        target,
+        run_id,
+        outcome,
+    }
+}
+
+pub(in crate::cmd) async fn load_connection_for_edit(
+    store: Arc<dyn ConnectionStore>,
+    id: ConnectionId,
+) -> Action {
+    let outcome = run_blocking(move || match store.find_by_id(&id) {
+        Ok(Some(profile)) => Ok(Box::new(profile)),
+        Ok(None) => Err(ConnectionStoreError::NotFound(id.to_string()).to_string()),
+        Err(error) => Err(error.to_string()),
+    })
+    .await;
+    Action::ConnectionEditLoaded(outcome)
+}
+
+pub(in crate::cmd) async fn load_connections(
+    store: Arc<dyn ConnectionStore>,
+    reader: Arc<dyn PgServiceEntryReader>,
+) -> Action {
+    run_blocking(move || {
+        let (profiles, profile_load_warning) = match store.load_all() {
+            Ok(p) => (p, None),
+            Err(e) => (vec![], Some(e.to_string())),
+        };
+        let (services, service_file_path, service_load_warning) = match reader.read_services() {
+            Ok((s, p)) => (s, Some(p), None),
+            Err(ServiceFileError::NotFound(_)) => (vec![], None, None),
+            Err(e) => (vec![], None, Some(e.to_string())),
+        };
+
+        Action::ConnectionsLoaded(ConnectionsLoadedPayload {
+            profiles,
+            services,
+            service_file_path,
+            profile_load_warning,
+            service_load_warning,
+        })
+    })
+    .await
+}
+
+pub(in crate::cmd) async fn delete_connection(
+    store: Arc<dyn ConnectionStore>,
+    id: ConnectionId,
+) -> Action {
+    let outcome = run_blocking(move || store.delete(&id).map(|()| id))
+        .await
+        .map_err(|error| error.to_string());
+    Action::ConnectionDeleted(outcome)
+}
+
+async fn run_blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    tokio::task::spawn_blocking(work)
+        .await
+        .expect("connection store task panicked")
 }
 
 async fn normalize_sqlite_profile(
@@ -374,18 +200,16 @@ async fn normalize_sqlite_profile(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
     use std::sync::Arc;
     use tokio::sync::mpsc;
 
-    use crate::cmd::completion_engine::CompletionEngine;
     use crate::cmd::effect::Effect;
     use crate::cmd::test_fixtures::{self, NoopRenderer};
     use crate::domain::DatabaseMetadata;
     use crate::domain::connection::{
-        ConnectionConfig, ConnectionId, ConnectionProfile, ConnectionProfileError, DatabaseType,
-        MySqlConnectionConfig, MySqlSslMode, PostgresConnectionConfig, ServiceEntry,
-        SqliteConnectionConfig, SqlitePathError, SslMode,
+        ConnectionConfig, ConnectionEndpoint, ConnectionId, ConnectionProfileError, DatabaseType,
+        MySqlConnectionConfig, MySqlSslMode, PostgresConnectionConfig, SqliteConnectionConfig,
+        SqlitePathError, SslMode,
     };
     use crate::model::app_state::AppState;
     use crate::ports::outbound::connection_store::MockConnectionStore;
@@ -393,9 +217,8 @@ mod tests {
     use crate::ports::outbound::mysql_connection_probe::MockMySqlConnectionProbe;
     use crate::ports::outbound::query_executor::MockQueryExecutor;
     use crate::ports::outbound::{
-        ConnectionStoreError, DbOperationError, DsnBuilder, MySqlConnectionProbeResult,
+        ConnectionStoreError, DbOperationError, MySqlConnectionProbeResult,
     };
-    use crate::services::AppServices;
     use crate::update::action::{
         Action, ConnectionSaveError, ConnectionTarget, ConnectionsLoadedPayload,
     };
@@ -403,38 +226,10 @@ mod tests {
     mod save_connection {
         use super::super::save_if_active;
         use super::*;
+        use crate::update::action::SavedConnection;
         use mockall::predicate::eq;
         use std::fs;
         use tempfile::tempdir;
-
-        struct SqliteDsnBuilder;
-        impl DsnBuilder for SqliteDsnBuilder {
-            fn build_dsn(&self, profile: &ConnectionProfile) -> String {
-                format!("sqlite://{}", profile.sqlite_config().unwrap().path())
-            }
-        }
-
-        struct MySqlDsnBuilder;
-        impl DsnBuilder for MySqlDsnBuilder {
-            fn build_dsn(&self, profile: &ConnectionProfile) -> String {
-                let config = profile.mysql_config().unwrap();
-                let database = config
-                    .database
-                    .as_deref()
-                    .map_or_else(String::new, |database| format!("/{database}"));
-                format!(
-                    "mysql://{}:secret@{}:{}{}?ssl-mode={}",
-                    config.username, config.host, config.port, database, config.ssl_mode
-                )
-            }
-        }
-
-        struct PostgresDsnBuilder;
-        impl DsnBuilder for PostgresDsnBuilder {
-            fn build_dsn(&self, _profile: &ConnectionProfile) -> String {
-                "postgres://localhost/app".to_string()
-            }
-        }
 
         fn mysql_config(database: Option<&str>) -> ConnectionConfig {
             ConnectionConfig::MySQL(MySqlConnectionConfig::new(
@@ -460,11 +255,11 @@ mod tests {
 
         #[tokio::test]
         async fn mysql_profile_is_saved_only_after_probe_success() {
-            let dsn = "mysql://user:secret@localhost:3306/app?ssl-mode=REQUIRED";
+            let endpoint = ConnectionEndpoint::from(&mysql_config(Some("app")));
             let mut probe = MockMySqlConnectionProbe::new();
             probe
                 .expect_probe()
-                .with(eq(dsn.to_string()))
+                .with(eq(endpoint))
                 .once()
                 .returning(|_| {
                     Ok(MySqlConnectionProbeResult {
@@ -476,19 +271,18 @@ mod tests {
             store.expect_save().once().returning(|profile| {
                 assert_eq!(profile.database_type(), DatabaseType::MySQL);
                 assert_eq!(
-                    profile.mysql_config().unwrap().database.as_deref(),
+                    profile.config.as_mysql().unwrap().database.as_deref(),
                     Some("app")
                 );
                 Ok(())
             });
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_dsn_and_probe(
+            let runner = test_fixtures::make_runner_with_probe(
                 Arc::new(MockMetadataProvider::new()),
                 Arc::new(MockQueryExecutor::new()),
                 Arc::new(store),
                 tx,
-                Arc::new(MySqlDsnBuilder),
                 Arc::new(probe),
             );
             let run = test_fixtures::run_one_effect(
@@ -501,7 +295,6 @@ mod tests {
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
                 AppState::new("test".to_string()),
-                RefCell::new(CompletionEngine::new()),
                 &mut rx,
                 Some(std::time::Duration::from_millis(500)),
             )
@@ -511,25 +304,18 @@ mod tests {
             let action = run.actions.into_iter().next().expect("action dispatched");
             assert!(matches!(
                 action,
-                Action::ConnectionSaveCompleted {
-                    target: ConnectionTarget {
-                        database: Some(database),
-                        database_type: DatabaseType::MySQL,
-                        ..
-                    },
-                    run_id: 1,
-                    ..
-                } if database == "app"
+                Action::ConnectionSaved { run_id: 1, outcome: Ok(SavedConnection { target: ConnectionTarget { endpoint, .. }, .. }), .. } if endpoint.engine() == DatabaseType::MySQL
+                    && endpoint.selected_database() == Some("app")
             ));
         }
 
         #[tokio::test]
         async fn mysql_profile_is_not_saved_when_probe_fails() {
-            let dsn = "mysql://user:secret@localhost:3306?ssl-mode=REQUIRED";
+            let endpoint = ConnectionEndpoint::from(&mysql_config(None));
             let mut probe = MockMySqlConnectionProbe::new();
             probe
                 .expect_probe()
-                .with(eq(dsn.to_string()))
+                .with(eq(endpoint))
                 .once()
                 .returning(|_| {
                     Err(DbOperationError::ConnectionFailed(
@@ -540,12 +326,11 @@ mod tests {
             let mut store = MockConnectionStore::new();
             store.expect_save().never();
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_dsn_and_probe(
+            let runner = test_fixtures::make_runner_with_probe(
                 Arc::new(MockMetadataProvider::new()),
                 Arc::new(MockQueryExecutor::new()),
                 Arc::new(store),
                 tx,
-                Arc::new(MySqlDsnBuilder),
                 Arc::new(probe),
             );
             let run = test_fixtures::run_one_effect(
@@ -558,7 +343,6 @@ mod tests {
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
                 AppState::new("test".to_string()),
-                RefCell::new(CompletionEngine::new()),
                 &mut rx,
                 Some(std::time::Duration::from_millis(500)),
             )
@@ -568,22 +352,22 @@ mod tests {
             let action = run.actions.into_iter().next().expect("action dispatched");
             assert!(matches!(
                 action,
-                Action::ConnectionSaveFailed {
-                    error: ConnectionSaveError::Probe { .. },
+                Action::ConnectionSaved {
                     run_id: 1,
+                    outcome: Err(ConnectionSaveError::Probe { .. })
                 }
             ));
         }
 
         #[tokio::test]
         async fn mysql_profile_is_not_saved_when_run_is_cancelled_after_probe() {
-            let dsn = "mysql://user:secret@localhost:3306/app?ssl-mode=REQUIRED";
+            let endpoint = ConnectionEndpoint::from(&mysql_config(Some("app")));
             let run_guard = test_fixtures::active_connection_save_guard(1);
             let guard_for_probe = Arc::clone(&run_guard);
             let mut probe = MockMySqlConnectionProbe::new();
             probe
                 .expect_probe()
-                .with(eq(dsn.to_string()))
+                .with(eq(endpoint))
                 .once()
                 .returning(move |_| {
                     guard_for_probe.cancel();
@@ -595,17 +379,15 @@ mod tests {
             let mut store = MockConnectionStore::new();
             store.expect_save().never();
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_dsn_and_probe(
+            let runner = test_fixtures::make_runner_with_probe(
                 Arc::new(MockMetadataProvider::new()),
                 Arc::new(MockQueryExecutor::new()),
                 Arc::new(store),
                 tx,
-                Arc::new(MySqlDsnBuilder),
                 Arc::new(probe),
             );
             let mut renderer = NoopRenderer;
             let mut state = AppState::new("test".to_string());
-            let ce = RefCell::new(CompletionEngine::new());
 
             runner
                 .execute_effects(
@@ -618,8 +400,6 @@ mod tests {
                     }],
                     &mut renderer,
                     &mut state,
-                    &ce,
-                    &AppServices::stub(),
                 )
                 .await
                 .unwrap();
@@ -633,13 +413,13 @@ mod tests {
 
         #[tokio::test]
         async fn postgres_validated_metadata_is_not_sent_when_save_is_cancelled() {
-            let dsn = "postgres://localhost/app".to_string();
+            let endpoint = ConnectionEndpoint::from(&postgres_config());
             let run_guard = test_fixtures::active_connection_save_guard(1);
             let guard_for_provider = Arc::clone(&run_guard);
             let mut provider = MockMetadataProvider::new();
             provider
                 .expect_fetch_metadata()
-                .with(eq(dsn.clone()))
+                .with(eq(endpoint))
                 .once()
                 .returning(move |_| {
                     guard_for_provider.cancel();
@@ -649,12 +429,11 @@ mod tests {
             let mut store = MockConnectionStore::new();
             store.expect_save().never();
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_dsn(
+            let runner = test_fixtures::make_runner(
                 Arc::new(provider),
                 Arc::new(MockQueryExecutor::new()),
                 Arc::new(store),
                 tx,
-                Arc::new(PostgresDsnBuilder),
             );
 
             runner
@@ -668,8 +447,6 @@ mod tests {
                     }],
                     &mut NoopRenderer,
                     &mut AppState::new("test".to_string()),
-                    &RefCell::new(CompletionEngine::new()),
-                    &AppServices::stub(),
                 )
                 .await
                 .unwrap();
@@ -683,23 +460,22 @@ mod tests {
 
         #[tokio::test]
         async fn postgres_validated_metadata_is_carried_by_save_action() {
-            let dsn = "postgres://localhost/app".to_string();
+            let endpoint = ConnectionEndpoint::from(&postgres_config());
             let mut provider = MockMetadataProvider::new();
             provider
                 .expect_fetch_metadata()
-                .with(eq(dsn.clone()))
+                .with(eq(endpoint))
                 .once()
                 .returning(|_| Ok(DatabaseMetadata::new("app".to_string())));
 
             let mut store = MockConnectionStore::new();
             store.expect_save().once().returning(|_| Ok(()));
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_dsn(
+            let runner = test_fixtures::make_runner(
                 Arc::new(provider),
                 Arc::new(MockQueryExecutor::new()),
                 Arc::new(store),
                 tx,
-                Arc::new(PostgresDsnBuilder),
             );
 
             let run = test_fixtures::run_one_effect(
@@ -712,7 +488,6 @@ mod tests {
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
                 AppState::new("test".to_string()),
-                RefCell::new(CompletionEngine::new()),
                 &mut rx,
                 Some(std::time::Duration::from_millis(500)),
             )
@@ -721,21 +496,17 @@ mod tests {
 
             assert!(matches!(
                 run.actions.into_iter().next(),
-                Some(Action::ConnectionSaveCompleted {
-                    run_id: 1,
-                    metadata: Some(metadata),
-                    ..
-                }) if metadata.database_name == "app"
+                Some(Action::ConnectionSaved { run_id: 1, outcome: Ok(SavedConnection { metadata: Some(metadata), .. }), .. }) if metadata.database_name == "app"
             ));
         }
 
         #[tokio::test]
         async fn postgres_store_failure_does_not_emit_save_completion() {
-            let dsn = "postgres://localhost/app".to_string();
+            let endpoint = ConnectionEndpoint::from(&postgres_config());
             let mut provider = MockMetadataProvider::new();
             provider
                 .expect_fetch_metadata()
-                .with(eq(dsn.clone()))
+                .with(eq(endpoint))
                 .once()
                 .returning(|_| Ok(DatabaseMetadata::new("app".to_string())));
 
@@ -746,12 +517,11 @@ mod tests {
                 ))))
             });
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_dsn(
+            let runner = test_fixtures::make_runner(
                 Arc::new(provider),
                 Arc::new(MockQueryExecutor::new()),
                 Arc::new(store),
                 tx,
-                Arc::new(PostgresDsnBuilder),
             );
 
             let run = test_fixtures::run_one_effect(
@@ -764,7 +534,6 @@ mod tests {
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
                 AppState::new("test".to_string()),
-                RefCell::new(CompletionEngine::new()),
                 &mut rx,
                 Some(std::time::Duration::from_millis(500)),
             )
@@ -773,10 +542,7 @@ mod tests {
 
             assert!(matches!(
                 run.actions.into_iter().next(),
-                Some(Action::ConnectionSaveFailed {
-                    error: ConnectionSaveError::Store(error),
-                    run_id: 1,
-                }) if error == "IO error: save failed"
+                Some(Action::ConnectionSaved { run_id: 1, outcome: Err(ConnectionSaveError::Store(error)) }) if error == "IO error: save failed"
             ));
         }
 
@@ -839,7 +605,9 @@ mod tests {
             fs::create_dir(dir.path().join("nested")).unwrap();
             let input_path = input_path.to_str().unwrap().to_string();
             let expected_path = fs::canonicalize(&path).unwrap();
-            let expected_dsn = format!("sqlite://{}", expected_path.display());
+            let expected_endpoint = ConnectionEndpoint::SQLite(
+                SqliteConnectionConfig::new(expected_path.to_str().unwrap()).unwrap(),
+            );
 
             let mut mock_store = MockConnectionStore::new();
             mock_store.expect_save().once().returning(move |profile| {
@@ -852,12 +620,11 @@ mod tests {
             });
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_dsn(
+            let runner = test_fixtures::make_runner(
                 Arc::new(MockMetadataProvider::new()),
                 Arc::new(MockQueryExecutor::new()),
                 Arc::new(mock_store),
                 tx,
-                Arc::new(SqliteDsnBuilder),
             );
 
             let run = test_fixtures::run_one_effect(
@@ -872,7 +639,6 @@ mod tests {
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
                 AppState::new("test".to_string()),
-                RefCell::new(CompletionEngine::new()),
                 &mut rx,
                 Some(std::time::Duration::from_millis(500)),
             )
@@ -883,11 +649,7 @@ mod tests {
             assert!(
                 matches!(
                     action,
-                    Action::ConnectionSaveCompleted {
-                        target: ConnectionTarget { ref dsn, .. },
-                        run_id: 1,
-                        ..
-                    } if dsn == &expected_dsn
+                    Action::ConnectionSaved { run_id: 1, outcome: Ok(SavedConnection { target: ConnectionTarget { ref endpoint, .. }, .. }), .. } if **endpoint == expected_endpoint
                 ),
                 "expected sqlite ConnectionSaveCompleted, got {action:?}"
             );
@@ -905,16 +667,14 @@ mod tests {
             let mut store = MockConnectionStore::new();
             store.expect_save().never();
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_dsn(
+            let runner = test_fixtures::make_runner(
                 Arc::new(MockMetadataProvider::new()),
                 Arc::new(MockQueryExecutor::new()),
                 Arc::new(store),
                 tx,
-                Arc::new(SqliteDsnBuilder),
             );
             let mut renderer = NoopRenderer;
             let mut state = AppState::new("test".to_string());
-            let completion_engine = RefCell::new(CompletionEngine::new());
 
             runner
                 .execute_effects(
@@ -932,8 +692,6 @@ mod tests {
                     ],
                     &mut renderer,
                     &mut state,
-                    &completion_engine,
-                    &AppServices::stub(),
                 )
                 .await
                 .unwrap();
@@ -955,12 +713,11 @@ mod tests {
             mock_store.expect_save().never();
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_dsn(
+            let runner = test_fixtures::make_runner(
                 Arc::new(MockMetadataProvider::new()),
                 Arc::new(MockQueryExecutor::new()),
                 Arc::new(mock_store),
                 tx,
-                Arc::new(SqliteDsnBuilder),
             );
 
             let run = test_fixtures::run_one_effect(
@@ -975,7 +732,6 @@ mod tests {
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
                 AppState::new("test".to_string()),
-                RefCell::new(CompletionEngine::new()),
                 &mut rx,
                 Some(std::time::Duration::from_millis(500)),
             )
@@ -986,11 +742,11 @@ mod tests {
             assert!(
                 matches!(
                     action,
-                    Action::ConnectionSaveFailed {
-                        error: ConnectionSaveError::Validation(ConnectionProfileError::SqlitePath(
-                            SqlitePathError::FileNotFound(_)
-                        ),),
+                    Action::ConnectionSaved {
                         run_id: 1,
+                        outcome: Err(ConnectionSaveError::Validation(
+                            ConnectionProfileError::SqlitePath(SqlitePathError::FileNotFound(_)),
+                        ))
                     }
                 ),
                 "expected sqlite path validation failure, got {action:?}"
@@ -1019,7 +775,6 @@ mod tests {
                 &runner,
                 Effect::DeleteConnection { id: id.clone() },
                 AppState::new("test".to_string()),
-                RefCell::new(CompletionEngine::new()),
                 &mut rx,
                 Some(std::time::Duration::from_millis(500)),
             )
@@ -1028,7 +783,7 @@ mod tests {
 
             let action = run.actions.into_iter().next().expect("action dispatched");
             assert!(
-                matches!(action, Action::ConnectionDeleted(_)),
+                matches!(action, Action::ConnectionDeleted(Ok(_))),
                 "expected ConnectionDeleted, got {action:?}"
             );
         }
@@ -1054,7 +809,6 @@ mod tests {
                 &runner,
                 Effect::DeleteConnection { id },
                 AppState::new("test".to_string()),
-                RefCell::new(CompletionEngine::new()),
                 &mut rx,
                 Some(std::time::Duration::from_millis(500)),
             )
@@ -1065,7 +819,7 @@ mod tests {
             assert!(
                 matches!(
                     action,
-                    Action::ConnectionDeleteFailed(ref error)
+                    Action::ConnectionDeleted(Err(ref error))
                         if error == "Connection not found: id"
                 ),
                 "expected ConnectionDeleteFailed, got {action:?}"
@@ -1098,7 +852,6 @@ mod tests {
                     id: ConnectionId::from_string("id"),
                 },
                 AppState::new("test".to_string()),
-                RefCell::new(CompletionEngine::new()),
                 &mut rx,
                 Some(std::time::Duration::from_millis(500)),
             )
@@ -1107,7 +860,7 @@ mod tests {
 
             assert!(matches!(
                 run.actions.into_iter().next(),
-                Some(Action::ConnectionEditLoadFailed(error))
+                Some(Action::ConnectionEditLoaded(Err(error)))
                     if error == "Connection not found: id"
             ));
         }
@@ -1137,7 +890,6 @@ mod tests {
                 &runner,
                 Effect::LoadConnections,
                 AppState::new("test".to_string()),
-                RefCell::new(CompletionEngine::new()),
                 &mut rx,
                 Some(std::time::Duration::from_millis(500)),
             )
@@ -1149,146 +901,6 @@ mod tests {
                 matches!(action, Action::ConnectionsLoaded(ConnectionsLoadedPayload { ref profiles, .. }) if profiles.is_empty()),
                 "expected ConnectionsLoaded with empty profiles, got {action:?}"
             );
-        }
-    }
-
-    mod switch_connection {
-        use super::*;
-        use crate::cmd::runner::EffectRunner;
-
-        struct FakeDsnBuilder;
-        impl DsnBuilder for FakeDsnBuilder {
-            fn build_dsn(&self, profile: &ConnectionProfile) -> String {
-                let config = profile.postgres_config().unwrap();
-                format!("fake://{}:{}/{}", config.host, config.port, config.database)
-            }
-        }
-
-        fn make_runner_with_dsn_builder(action_tx: mpsc::Sender<Action>) -> EffectRunner {
-            test_fixtures::make_runner_with_dsn(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(MockConnectionStore::new()),
-                action_tx,
-                Arc::new(FakeDsnBuilder),
-            )
-        }
-
-        #[tokio::test]
-        async fn dispatches_action_with_built_dsn() {
-            let (tx, mut rx) = mpsc::channel::<Action>(16);
-            let runner = make_runner_with_dsn_builder(tx);
-
-            let profile = ConnectionProfile::new_postgres(
-                "My DB",
-                "db.example.com",
-                5432,
-                "mydb",
-                "user",
-                "pass",
-                SslMode::Prefer,
-            )
-            .unwrap();
-
-            let mut state = AppState::new("test".to_string());
-            state.set_connections(vec![profile]);
-
-            let mut renderer = NoopRenderer;
-            let ce = RefCell::new(CompletionEngine::new());
-            let actions = runner
-                .execute_effects(
-                    vec![Effect::SwitchConnection {
-                        connection_index: 0,
-                    }],
-                    &mut renderer,
-                    &mut state,
-                    &ce,
-                    &AppServices::stub(),
-                )
-                .await
-                .unwrap();
-
-            assert!(rx.try_recv().is_err());
-            let action = actions.into_iter().next().expect("action dispatched");
-            match action {
-                Action::SwitchConnection(ConnectionTarget {
-                    id,
-                    dsn,
-                    name,
-                    database_type,
-                    ..
-                }) => {
-                    assert_eq!(dsn, "fake://db.example.com:5432/mydb");
-                    assert_eq!(name, "My DB");
-                    assert_eq!(id, state.connections()[0].id);
-                    assert_eq!(database_type, DatabaseType::PostgreSQL);
-                }
-                other => panic!("expected SwitchConnection, got {other:?}"),
-            }
-        }
-
-        #[tokio::test]
-        async fn out_of_bounds_index_is_noop() {
-            let (tx, mut rx) = mpsc::channel::<Action>(16);
-            let runner = make_runner_with_dsn_builder(tx);
-
-            let mut state = AppState::new("test".to_string());
-            let mut renderer = NoopRenderer;
-            let ce = RefCell::new(CompletionEngine::new());
-            let actions = runner
-                .execute_effects(
-                    vec![Effect::SwitchConnection {
-                        connection_index: 99,
-                    }],
-                    &mut renderer,
-                    &mut state,
-                    &ce,
-                    &AppServices::stub(),
-                )
-                .await
-                .unwrap();
-
-            assert!(actions.is_empty());
-            assert!(rx.try_recv().is_err());
-        }
-
-        #[tokio::test]
-        async fn dispatches_service_action_without_channel() {
-            let (tx, mut rx) = mpsc::channel::<Action>(16);
-            let runner = make_runner_with_dsn_builder(tx);
-
-            let mut state = AppState::new("test".to_string());
-            state.set_service_entries(vec![ServiceEntry {
-                service_name: "analytics".to_string(),
-            }]);
-            let expected_id = state.service_entries()[0].connection_id();
-            let mut renderer = NoopRenderer;
-            let ce = RefCell::new(CompletionEngine::new());
-            let actions = runner
-                .execute_effects(
-                    vec![Effect::SwitchToService { service_index: 0 }],
-                    &mut renderer,
-                    &mut state,
-                    &ce,
-                    &AppServices::stub(),
-                )
-                .await
-                .unwrap();
-
-            assert!(rx.try_recv().is_err());
-            assert!(matches!(
-                actions.as_slice(),
-                [Action::SwitchConnection(ConnectionTarget {
-                    id,
-                    dsn,
-                    name,
-                    database_type: DatabaseType::PostgreSQL,
-                    database: None,
-                })]
-                    if *id == expected_id
-                        && dsn == "service=analytics"
-                        && name == "analytics"
-            ));
         }
     }
 }

@@ -39,7 +39,7 @@ impl ErPreparationState {
 
     pub fn progress(&self, prefetch: &TablePrefetchState) -> ErPreparationProgress {
         let failed = prefetch.failed_prefetch_count();
-        let remaining = prefetch.pending_prefetch_count() + prefetch.prefetch_in_flight_count();
+        let remaining = prefetch.prefetch_in_flight_count();
         let cached = self.total_tables.saturating_sub(remaining + failed);
         ErPreparationProgress {
             cached,
@@ -130,10 +130,6 @@ impl ErPreparationState {
 
     pub fn mark_fk_expanded(&mut self) {
         self.fk_expanded = true;
-    }
-
-    pub fn mark_fk_unexpanded(&mut self) {
-        self.fk_expanded = false;
     }
 
     pub fn apply_refresh_metadata(

@@ -3,6 +3,10 @@ use std::borrow::Cow;
 pub const MIN_COL_WIDTH: u16 = 4;
 pub const MAX_COL_WIDTH: u16 = 200;
 
+pub fn max_scroll_offset(total_items: usize, viewport_size: usize) -> usize {
+    total_items.saturating_sub(viewport_size)
+}
+
 // An over-wide column may claim at most this share of the pane while
 // scrolling. Without the cap it monopolizes the viewport: scrolling past it
 // reveals nothing new until max_offset, where the right-edge logic dumps
@@ -20,7 +24,7 @@ fn cap_wide_columns<'a>(
     let (num, den) = MAX_WIDE_COLUMN_PANE_SHARE;
     let cap = (u32::from(available_width) * num / den) as u16;
 
-    if total_width_with_separators(ideal_widths) <= available_width
+    if total_width_with_separators(ideal_widths) <= u64::from(available_width)
         || !ideal_widths.iter().any(|&w| w > cap)
     {
         return Cow::Borrowed(ideal_widths);
@@ -50,27 +54,26 @@ pub struct ColumnWidthConfig<'a> {
 pub struct SelectionContext {
     pub horizontal_offset: usize,
     pub available_width: u16,
-    pub fixed_count: Option<usize>,
+    pub fixed_count: usize,
     pub max_offset: usize,
 }
 
-fn total_width_with_separators(widths: &[u16]) -> u16 {
-    let sum: u16 = widths.iter().sum();
-    let separators = if widths.len() > 1 {
-        (widths.len() - 1) as u16
-    } else {
-        0
-    };
-    sum + separators
+fn total_width_with_separators(widths: &[u16]) -> u64 {
+    let cells: u64 = widths.iter().map(|&width| u64::from(width)).sum();
+    cells + widths.len().saturating_sub(1) as u64
+}
+
+fn remaining_width(widths: &[u16], available_width: u16) -> u16 {
+    u64::from(available_width).saturating_sub(total_width_with_separators(widths)) as u16
 }
 
 fn shrink_columns(
     widths: &mut [u16],
     min_widths: &[u16],
     indices: &[usize],
-    mut excess: u16,
+    mut excess: u64,
     from_left: bool,
-) -> u16 {
+) -> u64 {
     let len = widths.len();
     if len == 0 {
         return excess;
@@ -84,9 +87,9 @@ fn shrink_columns(
             let col_idx = indices[viewport_idx];
             let min_w = min_widths.get(col_idx).copied().unwrap_or(MIN_COL_WIDTH);
             let shrinkable = widths[viewport_idx].saturating_sub(min_w);
-            let shrink = shrinkable.min(excess);
+            let shrink = u64::from(shrinkable).min(excess) as u16;
             widths[viewport_idx] -= shrink;
-            excess -= shrink;
+            excess -= u64::from(shrink);
         }
     } else {
         for viewport_idx in (0..len).rev() {
@@ -96,9 +99,9 @@ fn shrink_columns(
             let col_idx = indices[viewport_idx];
             let min_w = min_widths.get(col_idx).copied().unwrap_or(MIN_COL_WIDTH);
             let shrinkable = widths[viewport_idx].saturating_sub(min_w);
-            let shrink = shrinkable.min(excess);
+            let shrink = u64::from(shrinkable).min(excess) as u16;
             widths[viewport_idx] -= shrink;
-            excess -= shrink;
+            excess -= u64::from(shrink);
         }
     }
 
@@ -106,16 +109,7 @@ fn shrink_columns(
 }
 
 fn apply_slack_to_rightmost(widths: &mut [u16], available_width: u16) {
-    if widths.is_empty() {
-        return;
-    }
-
-    let current_total = total_width_with_separators(widths);
-    if current_total >= available_width {
-        return;
-    }
-
-    let slack = available_width - current_total;
+    let slack = remaining_width(widths, available_width);
     if let Some(rightmost) = widths.last_mut() {
         *rightmost += slack;
     }
@@ -136,13 +130,12 @@ fn try_add_bonus_column(
         return false;
     }
 
-    let current_total = total_width_with_separators(widths);
-    let slack = available_width.saturating_sub(current_total);
+    let slack = remaining_width(widths, available_width);
 
     let next_ideal_width = config.ideal_widths[next_idx];
-    let needed = next_ideal_width + 1; // +1 for separator
 
-    if slack >= needed {
+    // Leave one cell for the separator.
+    if next_ideal_width < slack {
         indices.push(next_idx);
         widths.push(next_ideal_width);
         return true;
@@ -168,8 +161,7 @@ fn try_add_partial_column(
         return;
     }
 
-    let current_total = total_width_with_separators(widths);
-    let remaining = available_width.saturating_sub(current_total + 1); // +1 for separator
+    let remaining = remaining_width(widths, available_width).saturating_sub(1); // separator
     let min_w = config
         .min_widths
         .get(next_idx)
@@ -199,8 +191,7 @@ fn try_prepend_partial_column(
     }
     let prev_idx = leftmost_idx - 1;
 
-    let current_total = total_width_with_separators(widths);
-    let remaining = available_width.saturating_sub(current_total + 1); // +1 for separator
+    let remaining = remaining_width(widths, available_width).saturating_sub(1); // separator
     let min_w = config
         .min_widths
         .get(prev_idx)
@@ -227,10 +218,7 @@ pub fn select_viewport_columns(
         min_widths: config.min_widths,
     };
 
-    let (indices, mut widths) = match ctx.fixed_count {
-        Some(count) => select_fixed_columns(config, ctx, count),
-        None => select_dynamic_columns(config, ctx.horizontal_offset, ctx.available_width),
-    };
+    let (indices, mut widths) = select_fixed_columns(config, ctx, ctx.fixed_count);
 
     apply_slack_to_rightmost(&mut widths, ctx.available_width);
 
@@ -258,8 +246,8 @@ fn select_fixed_columns(
 
     let total_needed = total_width_with_separators(&widths);
 
-    if total_needed > ctx.available_width {
-        let excess = total_needed - ctx.available_width;
+    if total_needed > u64::from(ctx.available_width) {
+        let excess = total_needed - u64::from(ctx.available_width);
         let at_right_edge = ctx.horizontal_offset >= ctx.max_offset && ctx.max_offset > 0;
 
         let mut remaining = shrink_columns(
@@ -282,7 +270,7 @@ fn select_fixed_columns(
                 }
 
                 let new_total = total_width_with_separators(&widths);
-                remaining = new_total.saturating_sub(ctx.available_width);
+                remaining = new_total.saturating_sub(u64::from(ctx.available_width));
                 if remaining > 0 {
                     remaining =
                         shrink_columns(&mut widths, config.min_widths, &indices, remaining, true);
@@ -306,66 +294,28 @@ fn select_fixed_columns(
     (indices, widths)
 }
 
-fn select_dynamic_columns(
-    config: &ColumnWidthConfig,
-    horizontal_offset: usize,
-    available_width: u16,
-) -> (Vec<usize>, Vec<u16>) {
-    let mut indices = Vec::new();
-    let mut widths = Vec::new();
-    let mut used_width: u16 = 0;
-
-    for (i, &width) in config
-        .ideal_widths
-        .iter()
-        .enumerate()
-        .skip(horizontal_offset)
-    {
-        let separator = u16::from(!indices.is_empty());
-        let needed = width + separator;
-
-        if used_width + needed <= available_width {
-            used_width += needed;
-            indices.push(i);
-            widths.push(width);
-        } else {
-            let remaining = available_width.saturating_sub(used_width + separator);
-            let min_w = config.min_widths.get(i).copied().unwrap_or(MIN_COL_WIDTH);
-            if remaining >= min_w {
-                indices.push(i);
-                widths.push(remaining);
-            }
-            break;
-        }
-    }
-
-    if indices.is_empty() && horizontal_offset < config.ideal_widths.len() {
-        indices.push(horizontal_offset);
-        widths.push(config.ideal_widths[horizontal_offset].min(available_width));
-    }
-
-    (indices, widths)
-}
-
 // Uses ideal widths so scrolling is enabled when content exceeds the viewport.
 // A single column always counts as fitting (it renders truncated); squeezing
 // every column to its header width instead would disable scrolling entirely.
 pub fn calculate_viewport_column_count(ideal_widths: &[u16], available_width: u16) -> usize {
-    if ideal_widths.is_empty() {
-        return 0;
-    }
-
-    for n in (2..=ideal_widths.len()).rev() {
-        let all_windows_fit = (0..=ideal_widths.len() - n).all(|start| {
-            let window = &ideal_widths[start..start + n];
-            total_width_with_separators(window) <= available_width
-        });
-        if all_windows_fit {
-            return n;
+    // Count a trailing separator for every column and allow one extra cell.
+    let budget = u32::from(available_width) + 1;
+    let mut cells = 0;
+    let mut first = 0;
+    let mut count = ideal_widths.len();
+    for (last, &width) in ideal_widths.iter().enumerate() {
+        cells += u32::from(width) + 1;
+        while cells > budget {
+            // This window is too wide, so at most one fewer column fits everywhere.
+            count = count.min(last - first);
+            if count <= 1 {
+                return 1;
+            }
+            cells -= u32::from(ideal_widths[first]) + 1;
+            first += 1;
         }
     }
-
-    1
+    count
 }
 
 // Order-sensitive: max_offset depends on suffix widths, so reordered columns
@@ -431,9 +381,15 @@ pub fn calculate_max_offset(
     available_width: u16,
 ) -> usize {
     let count_based = ideal_widths.len().saturating_sub(viewport_column_count);
-    (0..=count_based)
-        .find(|&offset| total_width_with_separators(&ideal_widths[offset..]) <= available_width)
-        .unwrap_or(count_based)
+    let budget = u32::from(available_width) + 1;
+    let mut cells = 0;
+    for (index, &width) in ideal_widths.iter().enumerate().rev() {
+        cells += u32::from(width) + 1;
+        if cells > budget {
+            return (index + 1).min(count_based);
+        }
+    }
+    0
 }
 
 pub fn calculate_next_column_offset(current_offset: usize, max_offset: usize) -> usize {
@@ -476,7 +432,7 @@ mod tests {
         }
     }
 
-    fn ctx(offset: usize, width: u16, fixed: Option<usize>, max: usize) -> SelectionContext {
+    fn ctx(offset: usize, width: u16, fixed: usize, max: usize) -> SelectionContext {
         SelectionContext {
             horizontal_offset: offset,
             available_width: width,
@@ -502,6 +458,22 @@ mod tests {
         fn multiple_columns_includes_separators() {
             // 10 + 20 + 30 + 2 separators = 62
             assert_eq!(total_width_with_separators(&[10, 20, 30]), 62);
+        }
+
+        #[test]
+        fn maximum_width_pane_fits_exactly_one_maximum_width_column() {
+            let widths = [u16::MAX, u16::MAX];
+            let plan = ViewportPlan::calculate(&widths, &widths, u16::MAX);
+            assert_eq!(plan.column_count, 1);
+            assert_eq!(plan.max_offset, 1);
+            for offset in 0..=1 {
+                let (indices, visible) = select_viewport_columns(
+                    &config(&widths, &widths),
+                    &ctx(offset, u16::MAX, plan.column_count, plan.max_offset),
+                );
+                assert_eq!(indices, [offset]);
+                assert_eq!(visible, [u16::MAX]);
+            }
         }
     }
 
@@ -646,50 +618,6 @@ mod tests {
         }
     }
 
-    mod select_dynamic {
-        use super::*;
-
-        #[test]
-        fn basic_fit_absorbs_remainder_into_rightmost() {
-            let ideal = vec![10, 10, 10, 10];
-            let min = vec![4, 4, 4, 4];
-            let cfg = config(&ideal, &min);
-            let (indices, selected) = select_viewport_columns(&cfg, &ctx(0, 35, None, 0));
-            assert_eq!(indices, vec![0, 1, 2]);
-            // 10+10+10 + 2 sep = 32, remainder 3 absorbed by rightmost
-            assert_eq!(selected, vec![10, 10, 13]);
-        }
-
-        #[test]
-        fn offset_selects_columns() {
-            let ideal = vec![10, 10, 10, 10];
-            let min = vec![4, 4, 4, 4];
-            let cfg = config(&ideal, &min);
-            let (indices, _) = select_viewport_columns(&cfg, &ctx(1, 25, None, 0));
-            assert_eq!(indices, vec![1, 2]);
-        }
-
-        #[test]
-        fn shrinks_rightmost() {
-            let ideal = vec![10, 10, 50];
-            let min = vec![4, 4, 4];
-            let cfg = config(&ideal, &min);
-            let (indices, selected) = select_viewport_columns(&cfg, &ctx(0, 30, None, 0));
-            assert_eq!(indices, vec![0, 1, 2]);
-            assert_eq!(selected, vec![10, 10, 8]);
-        }
-
-        #[test]
-        fn at_least_one() {
-            let ideal = vec![100];
-            let min = vec![4];
-            let cfg = config(&ideal, &min);
-            let (indices, selected) = select_viewport_columns(&cfg, &ctx(0, 50, None, 0));
-            assert_eq!(indices, vec![0]);
-            assert_eq!(selected, vec![50]);
-        }
-    }
-
     mod select_fixed {
         use super::*;
 
@@ -700,7 +628,7 @@ mod tests {
             let cfg = config(&ideal, &min);
             // max_offset=1, available=100, fixed=3
             // 3 cols: 32, slack=68, bonus col needs 11 → bonus added, remainder absorbed
-            let (indices, selected) = select_viewport_columns(&cfg, &ctx(0, 100, Some(3), 1));
+            let (indices, selected) = select_viewport_columns(&cfg, &ctx(0, 100, 3, 1));
             assert_eq!(indices, vec![0, 1, 2, 3]); // 3 fixed + 1 bonus
             assert_eq!(selected, vec![10, 10, 10, 67]);
         }
@@ -712,7 +640,7 @@ mod tests {
             let cfg = config(&ideal, &min);
             // max_offset=2, available=100, fixed=2
             // 2 cols: 21, slack=79, bonus col needs 11 → bonus added, remainder absorbed
-            let (indices, selected) = select_viewport_columns(&cfg, &ctx(1, 100, Some(2), 2));
+            let (indices, selected) = select_viewport_columns(&cfg, &ctx(1, 100, 2, 2));
             assert_eq!(indices, vec![1, 2, 3]); // 2 fixed + 1 bonus
             assert_eq!(selected, vec![10, 10, 78]);
         }
@@ -722,7 +650,7 @@ mod tests {
             let ideal = vec![20, 20, 20];
             let min = vec![4, 4, 4];
             let cfg = config(&ideal, &min);
-            let (indices, selected) = select_viewport_columns(&cfg, &ctx(0, 50, Some(3), 1));
+            let (indices, selected) = select_viewport_columns(&cfg, &ctx(0, 50, 3, 1));
             assert_eq!(indices, vec![0, 1, 2]);
             assert_eq!(selected, vec![20, 20, 8]);
         }
@@ -733,7 +661,7 @@ mod tests {
             let min = vec![4, 4, 4];
             let cfg = config(&ideal, &min);
             // 2 cols of 20 + 1 sep = 41, available = 34, excess = 7
-            let (indices, selected) = select_viewport_columns(&cfg, &ctx(1, 34, Some(2), 1));
+            let (indices, selected) = select_viewport_columns(&cfg, &ctx(1, 34, 2, 1));
             assert_eq!(indices, vec![1, 2]);
             assert_eq!(selected, vec![13, 20]); // left shrinks, right preserved
         }
@@ -743,7 +671,7 @@ mod tests {
             let ideal = vec![20, 20, 20];
             let min = vec![4, 4, 4];
             let cfg = config(&ideal, &min);
-            let (indices, selected) = select_viewport_columns(&cfg, &ctx(0, 34, Some(3), 1));
+            let (indices, selected) = select_viewport_columns(&cfg, &ctx(0, 34, 3, 1));
             assert_eq!(indices, vec![0, 1, 2]);
             assert_eq!(selected, vec![20, 8, 4]);
         }
@@ -753,7 +681,7 @@ mod tests {
             let ideal = vec![10, 10];
             let min = vec![4, 4];
             let cfg = config(&ideal, &min);
-            let (indices, _) = select_viewport_columns(&cfg, &ctx(0, 100, Some(5), 0));
+            let (indices, _) = select_viewport_columns(&cfg, &ctx(0, 100, 5, 0));
             assert_eq!(indices, vec![0, 1]);
         }
 
@@ -764,13 +692,13 @@ mod tests {
             let cfg = config(&ideal, &min);
             let max_offset = 2;
 
-            let (idx0, _) = select_viewport_columns(&cfg, &ctx(0, 75, Some(3), max_offset));
+            let (idx0, _) = select_viewport_columns(&cfg, &ctx(0, 75, 3, max_offset));
             assert_eq!(idx0, vec![0, 1, 2]);
 
-            let (idx1, _) = select_viewport_columns(&cfg, &ctx(1, 75, Some(3), max_offset));
+            let (idx1, _) = select_viewport_columns(&cfg, &ctx(1, 75, 3, max_offset));
             assert_eq!(idx1, vec![1, 2, 3]);
 
-            let (idx2, _) = select_viewport_columns(&cfg, &ctx(2, 75, Some(3), max_offset));
+            let (idx2, _) = select_viewport_columns(&cfg, &ctx(2, 75, 3, max_offset));
             assert_eq!(idx2, vec![2, 3, 4]);
         }
     }
@@ -853,8 +781,8 @@ mod tests {
             let cfg = config(&ideal, &min);
             let max_offset = 2;
 
-            let (idx0, _) = select_viewport_columns(&cfg, &ctx(0, 80, Some(3), max_offset));
-            let (idx1, _) = select_viewport_columns(&cfg, &ctx(1, 80, Some(3), max_offset));
+            let (idx0, _) = select_viewport_columns(&cfg, &ctx(0, 80, 3, max_offset));
+            let (idx1, _) = select_viewport_columns(&cfg, &ctx(1, 80, 3, max_offset));
 
             // First column shifts by 1 each scroll
             assert_eq!(idx0[0], 0);
@@ -872,7 +800,7 @@ mod tests {
             let cfg = config(&ideal, &min);
             let max_offset = 2;
 
-            let (indices, widths) = select_viewport_columns(&cfg, &ctx(2, 80, Some(3), max_offset));
+            let (indices, widths) = select_viewport_columns(&cfg, &ctx(2, 80, 3, max_offset));
 
             // Truncated peek of col 1 fills the leftover; anchor col 2 keeps ideal width
             assert_eq!(indices, vec![1, 2, 3, 4]);
@@ -890,7 +818,7 @@ mod tests {
 
             for offset in 0..=max_offset {
                 let (indices, _) =
-                    select_viewport_columns(&cfg, &ctx(offset, 60, Some(fixed_count), max_offset));
+                    select_viewport_columns(&cfg, &ctx(offset, 60, fixed_count, max_offset));
                 assert!(
                     indices.len() >= fixed_count,
                     "Column count {} below fixed {} at offset {}",
@@ -911,7 +839,7 @@ mod tests {
             let min = vec![10, 10, 10];
             let cfg = config(&ideal, &min);
 
-            let (_, selected) = select_viewport_columns(&cfg, &ctx(0, 35, Some(3), 1));
+            let (_, selected) = select_viewport_columns(&cfg, &ctx(0, 35, 3, 1));
 
             for (i, (w, min_w)) in selected.iter().zip(min.iter()).enumerate() {
                 assert!(*w >= *min_w, "Column {i} width {w} is below min {min_w}");
@@ -924,7 +852,7 @@ mod tests {
             let min = vec![15, 15, 15];
             let cfg = config(&ideal, &min);
 
-            let (_, selected) = select_viewport_columns(&cfg, &ctx(0, 50, Some(3), 1));
+            let (_, selected) = select_viewport_columns(&cfg, &ctx(0, 50, 3, 1));
 
             for (w, min_w) in selected.iter().zip(min.iter()) {
                 assert!(*w >= *min_w);
@@ -943,7 +871,7 @@ mod tests {
             for offset in 0..=max_offset {
                 let cfg = config(&ideal, &min);
                 let (indices, widths) =
-                    select_viewport_columns(&cfg, &ctx(offset, available, Some(count), max_offset));
+                    select_viewport_columns(&cfg, &ctx(offset, available, count, max_offset));
                 for (i, &w) in widths.iter().enumerate() {
                     let col_idx = indices[i];
                     let min_w = min[col_idx];
@@ -964,31 +892,13 @@ mod tests {
             let max_offset = 1;
 
             let (indices, selected) =
-                select_viewport_columns(&cfg, &ctx(max_offset, 35, Some(2), max_offset));
+                select_viewport_columns(&cfg, &ctx(max_offset, 35, 2, max_offset));
 
             let last_idx = indices.len() - 1;
             assert_eq!(
                 selected[last_idx], ideal[indices[last_idx]],
                 "Rightmost column should have its ideal width at right edge"
             );
-        }
-
-        #[test]
-        fn left_columns_shrink_first_at_right_edge() {
-            let ideal = vec![20, 20, 20];
-            let min = vec![10, 10, 10];
-            let cfg = config(&ideal, &min);
-            let max_offset = 1;
-
-            // 2 cols of 20 + 1 sep = 41, available = 34, excess = 7
-            let (_, selected) =
-                select_viewport_columns(&cfg, &ctx(max_offset, 34, Some(2), max_offset));
-
-            assert!(
-                selected[0] < ideal[1],
-                "Left column should be shrunk at right edge"
-            );
-            assert_eq!(selected[1], ideal[2], "Right column should be preserved");
         }
 
         #[test]
@@ -1001,7 +911,7 @@ mod tests {
             // Suffix [1, 2] = 17 fits in 25; col 0 (ideal 20) can't fit fully,
             // so the leftover 7 shows it truncated
             let (indices, widths) =
-                select_viewport_columns(&cfg, &ctx(max_offset, 25, Some(1), max_offset));
+                select_viewport_columns(&cfg, &ctx(max_offset, 25, 1, max_offset));
 
             assert_eq!(indices, vec![0, 1, 2]);
             assert_eq!(widths, vec![7, 8, 8]);
@@ -1016,7 +926,7 @@ mod tests {
 
             // Leftover 7 < col 0 min 15 → absorbed by rightmost instead
             let (indices, widths) =
-                select_viewport_columns(&cfg, &ctx(max_offset, 25, Some(1), max_offset));
+                select_viewport_columns(&cfg, &ctx(max_offset, 25, 1, max_offset));
 
             assert_eq!(indices, vec![1, 2]);
             assert_eq!(widths, vec![8, 16]);
@@ -1031,7 +941,7 @@ mod tests {
 
             // Pane narrower than the column's header min width (20 > 15)
             let (indices, widths) =
-                select_viewport_columns(&cfg, &ctx(max_offset, 15, Some(1), max_offset));
+                select_viewport_columns(&cfg, &ctx(max_offset, 15, 1, max_offset));
 
             assert_eq!(indices, vec![1]);
             assert_eq!(widths, vec![15]);
@@ -1047,7 +957,7 @@ mod tests {
             // [1, 2] exceeds 15 even at min widths; col 1 is dropped and the
             // surviving col 2 still overflows → clamped to the pane
             let (indices, widths) =
-                select_viewport_columns(&cfg, &ctx(max_offset, 15, Some(2), max_offset));
+                select_viewport_columns(&cfg, &ctx(max_offset, 15, 2, max_offset));
 
             assert_eq!(indices, vec![2]);
             assert_eq!(widths, vec![15]);
@@ -1064,7 +974,7 @@ mod tests {
             // After shrinking left to 20: 20 + 30 + 1 = 51 > 35, still excess
             // Should drop leftmost, keep only rightmost
             let (indices, widths) =
-                select_viewport_columns(&cfg, &ctx(max_offset, 35, Some(2), max_offset));
+                select_viewport_columns(&cfg, &ctx(max_offset, 35, 2, max_offset));
 
             assert_eq!(indices.len(), 1, "Should drop to 1 column");
             assert_eq!(indices[0], 2, "Should keep rightmost column");
@@ -1083,7 +993,7 @@ mod tests {
             let cfg = config(&ideal, &min);
 
             // 10+10+10 + 2sep = 32, available = 50, slack = 18
-            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 50, Some(3), 0));
+            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 50, 3, 0));
 
             assert_eq!(indices, vec![0, 1, 2]);
             assert_eq!(widths[0], 10);
@@ -1098,7 +1008,7 @@ mod tests {
             let cfg = config(&ideal, &min);
 
             // 40+40 + 1sep = 81, available = 120, slack = 39
-            let (_, widths) = select_viewport_columns(&cfg, &ctx(0, 120, Some(2), 0));
+            let (_, widths) = select_viewport_columns(&cfg, &ctx(0, 120, 2, 0));
 
             assert_eq!(widths[0], 40);
             assert_eq!(widths[1], 79); // 40 + 39 (all slack absorbed)
@@ -1112,7 +1022,7 @@ mod tests {
 
             // 3 cols: 32; col 3 gets neither bonus (needs 21 > slack 8)
             // nor partial (remaining 7 < min 15) → leftover goes to rightmost
-            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 40, Some(3), 2));
+            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 40, 3, 2));
 
             assert_eq!(indices, vec![0, 1, 2]);
             assert_eq!(widths, vec![10, 10, 18]);
@@ -1125,8 +1035,8 @@ mod tests {
             let cfg = config(&ideal, &min);
             let max_offset = 2;
 
-            let (idx0, _) = select_viewport_columns(&cfg, &ctx(0, 60, Some(3), max_offset));
-            let (idx1, _) = select_viewport_columns(&cfg, &ctx(1, 60, Some(3), max_offset));
+            let (idx0, _) = select_viewport_columns(&cfg, &ctx(0, 60, 3, max_offset));
+            let (idx1, _) = select_viewport_columns(&cfg, &ctx(1, 60, 3, max_offset));
 
             assert_eq!(idx0[0], 0);
             assert_eq!(idx1[0], 1);
@@ -1150,7 +1060,7 @@ mod tests {
                 .map(|offset| {
                     let (indices, _) = select_viewport_columns(
                         &cfg,
-                        &ctx(offset, available, Some(plan.column_count), plan.max_offset),
+                        &ctx(offset, available, plan.column_count, plan.max_offset),
                     );
                     indices
                 })
@@ -1189,7 +1099,7 @@ mod tests {
             let min = vec![4, 4];
             let cfg = config(&ideal, &min);
 
-            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 120, Some(2), 0));
+            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 120, 2, 0));
 
             assert_eq!(indices, vec![0, 1]);
             assert_eq!(widths, vec![10, 109]);
@@ -1205,7 +1115,7 @@ mod tests {
             let cfg = config(&ideal, &min);
             let (indices, widths) = select_viewport_columns(
                 &cfg,
-                &ctx(0, available, Some(plan.column_count), plan.max_offset),
+                &ctx(0, available, plan.column_count, plan.max_offset),
             );
 
             assert_eq!(indices, vec![0, 1]);
@@ -1232,7 +1142,7 @@ mod tests {
             let ctx = SelectionContext {
                 horizontal_offset: clamped_offset,
                 available_width,
-                fixed_count: Some(plan.column_count),
+                fixed_count: plan.column_count,
                 max_offset: plan.max_offset,
             };
 
@@ -1376,7 +1286,7 @@ mod tests {
             let cfg = config(&ideal, &min);
 
             // Fixed count = 2 (21), bonus cols 2,3,4 each need 11 → all added
-            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 70, Some(2), 3));
+            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 70, 2, 3));
 
             assert_eq!(indices, vec![0, 1, 2, 3, 4]);
             let total = total_width_with_separators(&widths);
@@ -1391,7 +1301,7 @@ mod tests {
 
             // 3 cols: 32; col 3 needs 21 > slack 8 → no bonus,
             // but remaining 7 >= min 4 → shown truncated
-            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 40, Some(3), 2));
+            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 40, 3, 2));
 
             assert_eq!(indices, vec![0, 1, 2, 3]);
             assert_eq!(widths, vec![10, 10, 10, 7]);
@@ -1404,7 +1314,7 @@ mod tests {
             let cfg = config(&ideal, &min);
 
             // Showing cols [1, 2]; nothing exists after col 2 to append
-            let (indices, _) = select_viewport_columns(&cfg, &ctx(1, 50, Some(2), 2));
+            let (indices, _) = select_viewport_columns(&cfg, &ctx(1, 50, 2, 2));
 
             assert_eq!(indices.len(), 2);
         }
@@ -1416,7 +1326,7 @@ mod tests {
             let min = vec![4, 4, 4, 4];
             let cfg = config(&ideal, &min);
 
-            let (indices, _) = select_viewport_columns(&cfg, &ctx(0, 100, Some(3), 0));
+            let (indices, _) = select_viewport_columns(&cfg, &ctx(0, 100, 3, 0));
 
             // Only 3 columns (fixed count), not 4
             assert_eq!(indices.len(), 3);
@@ -1430,8 +1340,8 @@ mod tests {
             // Fixed count = 3, max_offset = 3
             // With bonus, might show 4 columns
 
-            let (idx0, _) = select_viewport_columns(&cfg, &ctx(0, 70, Some(3), 3));
-            let (idx1, _) = select_viewport_columns(&cfg, &ctx(1, 70, Some(3), 3));
+            let (idx0, _) = select_viewport_columns(&cfg, &ctx(0, 70, 3, 3));
+            let (idx1, _) = select_viewport_columns(&cfg, &ctx(1, 70, 3, 3));
 
             // Scroll should still move by 1 (fixed count behavior)
             // idx0 starts at 0, idx1 starts at 1
@@ -1449,7 +1359,7 @@ mod tests {
             // Available: 80, slack: 18
             // Next col needs: 15 + 1 sep = 16
             // 18 >= 16, bonus added
-            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 80, Some(3), 1));
+            let (indices, widths) = select_viewport_columns(&cfg, &ctx(0, 80, 3, 1));
 
             assert_eq!(indices.len(), 4);
             let total = total_width_with_separators(&widths);

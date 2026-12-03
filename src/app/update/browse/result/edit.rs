@@ -1,11 +1,10 @@
-use std::time::Instant;
-
 use crate::cmd::effect::Effect;
 use crate::domain::QueryValue;
 use crate::model::app_state::AppState;
 use crate::model::shared::input_mode::InputMode;
-use crate::update::action::{Action, InputTarget, ModalKind};
-use crate::update::dispatch_result::DispatchResult;
+use crate::update::action::ModalKind;
+use crate::update::target_routing::open_modal;
+use std::time::Instant;
 
 use crate::policy::preview_cell_text::CellPresentationPolicy;
 use crate::policy::write::inline_cell_edit::text_for_inline_edit;
@@ -78,107 +77,62 @@ fn editable_cell_context(state: &AppState) -> Result<(usize, usize, String), Edi
     Ok((row_idx, col_idx, cell_value))
 }
 
-pub(in crate::update) fn reduce_edit(
-    state: &mut AppState,
-    action: &Action,
-    _now: Instant,
-) -> DispatchResult {
-    match action {
-        Action::ResultEnterCellEdit => {
-            if state.session.is_read_only() {
-                state
-                    .messages
-                    .set_error("Read-only mode: editing is disabled".to_string());
-                return DispatchResult::handled();
-            }
-
-            if cell_uses_json_detail_modal(state) {
-                return DispatchResult::handled_with(vec![Effect::DispatchActions(vec![
-                    Action::OpenModal(ModalKind::JsonDetail),
-                ])]);
-            }
-
-            match editable_cell_context(state) {
-                Ok((row_idx, col_idx, value)) => {
-                    state
-                        .result_interaction
-                        .ensure_cell_edit_at(row_idx, col_idx, value);
-                    state.modal.set_mode(InputMode::CellEdit);
-                    DispatchResult::handled()
-                }
-                Err(reason) => {
-                    state.messages.set_error(reason.to_string());
-                    DispatchResult::handled()
-                }
-            }
-        }
-        Action::ResultCancelCellEdit => {
-            state.result_interaction.leave_cell_edit();
-            state.modal.set_mode(InputMode::Normal);
-            DispatchResult::handled()
-        }
-        Action::ResultDiscardCellEdit => {
-            state.result_interaction.discard_cell_edit();
-            state.modal.set_mode(InputMode::Normal);
-            DispatchResult::handled()
-        }
-        Action::TextInput {
-            target: InputTarget::ResultCellEdit,
-            ch: c,
-        } => {
-            state.result_interaction.cell_edit_insert_char(*c);
-            DispatchResult::handled()
-        }
-        Action::TextBackspace {
-            target: InputTarget::ResultCellEdit,
-        } => {
-            state.result_interaction.cell_edit_backspace();
-            DispatchResult::handled()
-        }
-        Action::TextDelete {
-            target: InputTarget::ResultCellEdit,
-        } => {
-            state.result_interaction.cell_edit_delete();
-            DispatchResult::handled()
-        }
-        Action::TextKill {
-            target: InputTarget::ResultCellEdit,
-            direction,
-        } => {
-            let killed = state.result_interaction.cell_edit_kill(*direction);
-            state.record_kill(killed);
-            DispatchResult::handled()
-        }
-        Action::TextYank {
-            target: InputTarget::ResultCellEdit,
-        } => {
-            if let Some(killed) = state.kill_buffer().map(str::to_owned) {
-                state.result_interaction.cell_edit_yank(&killed);
-            }
-            DispatchResult::handled()
-        }
-        Action::TextMoveCursor {
-            target: InputTarget::ResultCellEdit,
-            direction: m,
-        } => {
-            state.result_interaction.cell_edit_move_cursor(*m);
-            DispatchResult::handled()
-        }
-        _ => DispatchResult::pass(),
+pub(in crate::update) fn result_enter_cell_edit(state: &mut AppState, now: Instant) -> Vec<Effect> {
+    if state.session.is_read_only() {
+        state
+            .messages
+            .set_error("Read-only mode: editing is disabled".to_string());
+        return vec![];
     }
+
+    if cell_uses_json_detail_modal(state) {
+        return open_modal(state, ModalKind::JsonDetail, now);
+    }
+
+    match editable_cell_context(state) {
+        Ok((row_idx, col_idx, value)) => {
+            state
+                .result_interaction
+                .ensure_cell_edit_at(row_idx, col_idx, value);
+            state.modal.set_mode(InputMode::CellEdit);
+            vec![]
+        }
+        Err(reason) => {
+            state.messages.set_error(reason.to_string());
+            vec![]
+        }
+    }
+}
+
+pub(in crate::update) fn result_cancel_cell_edit(state: &mut AppState) -> Vec<Effect> {
+    state.result_interaction.leave_cell_edit();
+    state.modal.set_mode(InputMode::Normal);
+    vec![]
+}
+
+pub(in crate::update) fn result_discard_cell_edit(state: &mut AppState) -> Vec<Effect> {
+    state.result_interaction.discard_cell_edit();
+    state.modal.set_mode(InputMode::Normal);
+    vec![]
 }
 
 #[cfg(test)]
 mod tests {
     use crate::domain::Column;
     use crate::domain::ColumnAttributes;
+    use crate::update::action::Action;
 
     use super::*;
     use crate::domain::connection::ConnectionId;
-    use crate::domain::{DatabaseType, QueryResult, QuerySource, QueryValue, Table};
-    use crate::update::action::{CursorMove, TextKillDirection};
+    use crate::domain::{QueryResult, QuerySource, QueryValue, Table};
+    use crate::test_support::endpoint;
+    use crate::update::action::CursorMove;
+    use crate::update::action::InputTarget;
+    use crate::update::reducer::route;
+    use crate::update::test_fixtures::edit_text;
     use rstest::rstest;
     use std::sync::Arc;
+    use std::time::Instant;
 
     mod cell_edit_entry_guardrails {
         use crate::test_support;
@@ -224,9 +178,7 @@ mod tests {
                 .replace_cell_edit_draft("modified".to_string());
             state.modal.set_mode(InputMode::Normal);
 
-            reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::CellEdit);
             assert_eq!(
@@ -248,9 +200,7 @@ mod tests {
                 .result_interaction
                 .replace_cell_edit_draft("stale-modified".to_string());
 
-            reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::CellEdit);
             assert_eq!(state.result_interaction.cell_edit().col(), Some(1));
@@ -280,9 +230,7 @@ mod tests {
                 .session
                 .set_table_detail_raw(Some(minimal_users_table()));
 
-            let effects = reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -292,11 +240,10 @@ mod tests {
         #[test]
         fn sqlite_numeric_literal_enters_inline_edit() {
             let mut state = AppState::new("test".to_string());
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             state
                 .query
@@ -316,9 +263,7 @@ mod tests {
                 .session
                 .set_table_detail_raw(Some(minimal_users_table()));
 
-            reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::CellEdit);
             assert_eq!(state.result_interaction.cell_edit().draft_value(), "42");
@@ -342,9 +287,7 @@ mod tests {
                 .session
                 .set_table_detail_raw(Some(minimal_users_table()));
 
-            reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::CellEdit);
             assert_eq!(
@@ -364,9 +307,7 @@ mod tests {
                 ..test_support::table::minimal("", "")
             }));
 
-            let effects = reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -383,9 +324,7 @@ mod tests {
             table.kind_info = test_support::table::view_kind_info();
             state.session.set_table_detail_raw(Some(table));
 
-            let effects = reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -411,9 +350,7 @@ mod tests {
             ];
             state.session.set_table_detail_raw(Some(table));
 
-            let effects = reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -434,9 +371,7 @@ mod tests {
                 .begin_cell_edit(0, 1, "alice".to_string());
             state.modal.set_mode(InputMode::CellEdit);
 
-            reduce_edit(&mut state, &Action::ResultCancelCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            route(&mut state, Action::ResultCancelCellEdit, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(!state.result_interaction.cell_edit().is_active());
@@ -456,9 +391,7 @@ mod tests {
                 .replace_cell_edit_draft("bob".to_string());
             state.modal.set_mode(InputMode::CellEdit);
 
-            reduce_edit(&mut state, &Action::ResultCancelCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            route(&mut state, Action::ResultCancelCellEdit, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(state.result_interaction.cell_edit().is_active());
@@ -473,11 +406,10 @@ mod tests {
 
         fn state_with_json_column() -> AppState {
             let mut state = cell_edit_entry_guardrails::preview_state_with_selection();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "database",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/test",
+                &endpoint::postgres("postgres://localhost/test"),
             );
             let mut table = cell_edit_entry_guardrails::minimal_users_table();
             table.columns = vec![
@@ -493,11 +425,10 @@ mod tests {
 
         fn state_with_hidden_primary_key_json_column() -> AppState {
             let mut state = AppState::new("test".to_string());
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "database",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/test",
+                &endpoint::postgres("postgres://localhost/test"),
             );
             state.query.set_current_result(Arc::new(
                 QueryResult::success(
@@ -533,42 +464,32 @@ mod tests {
         }
 
         #[test]
-        fn json_cell_returns_dispatch_to_open_json_detail() {
+        fn json_cell_routes_to_json_detail_instead_of_cell_edit() {
             let mut state = state_with_json_column();
 
-            let effects = reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
-            assert_eq!(effects.len(), 1);
-            assert!(matches!(
-                &effects[0],
-                Effect::DispatchActions(actions) if matches!(actions.as_slice(), [Action::OpenModal(ModalKind::JsonDetail)])
-            ));
+            assert!(effects.is_empty());
+            assert_ne!(state.input_mode(), InputMode::CellEdit);
         }
 
         #[test]
-        fn json_cell_after_hidden_primary_key_dispatches_to_detail() {
+        fn json_cell_after_hidden_primary_key_opens_json_detail() {
             let mut state = state_with_hidden_primary_key_json_column();
 
-            let effects = reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
-            assert!(matches!(
-                &effects[0],
-                Effect::DispatchActions(actions) if matches!(actions.as_slice(), [Action::OpenModal(ModalKind::JsonDetail)])
-            ));
+            assert!(effects.is_empty());
+            assert_eq!(state.input_mode(), InputMode::JsonDetail);
         }
 
         #[test]
         fn mysql_json_sql_null_uses_null_edit_reason() {
             let mut state = state_with_json_column();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("mysql-test"),
                 "mysql",
-                DatabaseType::MySQL,
-                "mysql://localhost/test",
+                &endpoint::mysql("mysql://localhost/test", None),
             );
             let mut table = state.session.table_detail().expect("table detail").clone();
             table.columns[1].data_type = "json".to_string();
@@ -583,9 +504,7 @@ mod tests {
                     QuerySource::Preview,
                 )));
 
-            let effects = reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -598,16 +517,13 @@ mod tests {
         #[test]
         fn sqlite_json_cell_opens_inline_edit() {
             let mut state = state_with_json_column();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
 
-            let effects = reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::CellEdit);
@@ -617,11 +533,10 @@ mod tests {
         #[test]
         fn sqlite_text_json_cell_edits_raw_value() {
             let mut state = cell_edit_entry_guardrails::preview_state_with_selection();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("sqlite-test"),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             state
                 .query
@@ -636,9 +551,7 @@ mod tests {
                 .session
                 .set_table_detail_raw(Some(cell_edit_entry_guardrails::minimal_users_table()));
 
-            let effects = reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::CellEdit);
@@ -660,9 +573,7 @@ mod tests {
                 .set_table_detail_raw(Some(cell_edit_entry_guardrails::minimal_users_table()));
             state.session.enable_read_only();
 
-            let effects = reduce_edit(&mut state, &Action::ResultEnterCellEdit, Instant::now())
-                .into_effects()
-                .expect("reducer should handle action");
+            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -672,6 +583,7 @@ mod tests {
 
     mod cell_edit_cursor_ops {
         use super::*;
+        use crate::model::shared::text_input::TextEdit;
 
         fn state_in_cell_edit(content: &str, cursor: usize) -> AppState {
             let mut state = AppState::new("test".to_string());
@@ -679,31 +591,19 @@ mod tests {
             state
                 .result_interaction
                 .begin_cell_edit(0, 0, content.to_string());
-            state.result_interaction.cell_edit_set_cursor(cursor);
+            for _ in cursor..content.chars().count() {
+                state
+                    .result_interaction
+                    .edit_cell_text(TextEdit::MoveCursor(CursorMove::Left), None);
+            }
             state
-        }
-
-        #[test]
-        fn delete_removes_char_at_cursor() {
-            let mut state = state_in_cell_edit("abcd", 1);
-
-            reduce_edit(
-                &mut state,
-                &Action::TextDelete {
-                    target: InputTarget::ResultCellEdit,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.result_interaction.cell_edit().draft_value(), "acd");
-            assert_eq!(state.result_interaction.cell_edit().input().cursor(), 1);
         }
 
         #[test]
         fn delete_at_end_is_noop() {
             let mut state = state_in_cell_edit("abc", 3);
 
-            reduce_edit(
+            edit_text(
                 &mut state,
                 &Action::TextDelete {
                     target: InputTarget::ResultCellEdit,
@@ -715,26 +615,10 @@ mod tests {
         }
 
         #[test]
-        fn move_cursor_left_decrements() {
-            let mut state = state_in_cell_edit("abc", 2);
-
-            reduce_edit(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::ResultCellEdit,
-                    direction: CursorMove::Left,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.result_interaction.cell_edit().input().cursor(), 1);
-        }
-
-        #[test]
         fn move_cursor_right_increments() {
             let mut state = state_in_cell_edit("abc", 1);
 
-            reduce_edit(
+            edit_text(
                 &mut state,
                 &Action::TextMoveCursor {
                     target: InputTarget::ResultCellEdit,
@@ -747,95 +631,19 @@ mod tests {
         }
 
         #[test]
-        fn move_cursor_home_jumps_to_start() {
-            let mut state = state_in_cell_edit("abc", 3);
-
-            reduce_edit(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::ResultCellEdit,
-                    direction: CursorMove::Home,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.result_interaction.cell_edit().input().cursor(), 0);
-        }
-
-        #[test]
         fn move_cursor_end_jumps_to_end() {
             let mut state = state_in_cell_edit("abc", 0);
 
-            reduce_edit(
+            edit_text(
                 &mut state,
                 &Action::TextMoveCursor {
                     target: InputTarget::ResultCellEdit,
-                    direction: CursorMove::End,
+                    direction: CursorMove::LineEnd,
                 },
                 Instant::now(),
             );
 
             assert_eq!(state.result_interaction.cell_edit().input().cursor(), 3);
-        }
-
-        #[test]
-        fn input_inserts_at_cursor_not_at_end() {
-            let mut state = state_in_cell_edit("ac", 1);
-
-            reduce_edit(
-                &mut state,
-                &Action::TextInput {
-                    target: InputTarget::ResultCellEdit,
-                    ch: 'b',
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.result_interaction.cell_edit().draft_value(), "abc");
-            assert_eq!(state.result_interaction.cell_edit().input().cursor(), 2);
-        }
-
-        #[test]
-        fn backspace_removes_char_before_cursor() {
-            let mut state = state_in_cell_edit("abc", 2);
-
-            reduce_edit(
-                &mut state,
-                &Action::TextBackspace {
-                    target: InputTarget::ResultCellEdit,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.result_interaction.cell_edit().draft_value(), "ac");
-            assert_eq!(state.result_interaction.cell_edit().input().cursor(), 1);
-        }
-
-        #[test]
-        fn kill_then_yank_restores_cell_edit_text() {
-            let mut state = state_in_cell_edit("before after", 7);
-
-            reduce_edit(
-                &mut state,
-                &Action::TextKill {
-                    target: InputTarget::ResultCellEdit,
-                    direction: TextKillDirection::ToLineEnd,
-                },
-                Instant::now(),
-            );
-            reduce_edit(
-                &mut state,
-                &Action::TextYank {
-                    target: InputTarget::ResultCellEdit,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(
-                state.result_interaction.cell_edit().draft_value(),
-                "before after"
-            );
-            assert_eq!(state.kill_buffer(), Some("after"));
         }
     }
 }

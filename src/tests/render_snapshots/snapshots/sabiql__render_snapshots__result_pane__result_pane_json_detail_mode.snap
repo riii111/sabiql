@@ -2,11 +2,11 @@
 source: src/tests/render_snapshots/result_pane.rs
 expression: output
 ---
-test_project ▸ test_db ▸ -                                                                                                            connected | localhost:5432/test
-┌ [1] Explorer ─────────────────────────┐[Info] [Cols] [Idx] [FK] [RLS] [Trig] [DDL]                                                                                 
-│> public.users                         │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  public.posts                         ││Owner:   postgres                                                                                                         │
-│  public.comments                      ││Comment: User accounts                                                                                                    │
+⌂ test_project ▸ Pg test_db ▸ -                                                                                                       connected | localhost:5432/test
+┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   RLS   Triggers   DDL                                                             
+│▸ ▦ public.users                       │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  ▦ public.posts                       ││Owner:   postgres                                                                                                         │
+│  ▦ public.comments                    ││Comment: User accounts                                                                                                    │
 │                                       ││Rows:    ~100                                                                                                             │
 │                                       ││Schema:  public                                                                                                           │
 │                                       ││Table:   users                                                                                                            │
@@ -44,11 +44,11 @@ test_project ▸ test_db ▸ -                                                  
 │                │                                                                                                                                  │               │
 │                │                                                                                                                                  │               │
 │                │✓ Valid JSON                                                                                                                      │               │
-│                ╰ y: Copy │ i: Insert │ /: Search │ Esc: Close ────────────────────────────────────────────────────────────────────────────────────╯               │
+│                ╰ y: Copy │ i/A: Insert │ /: Search │ Esc/q: Close ────────────────────────────────────────────────────────────────────────────────╯               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 └───────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-n/N:Next/Prev  hjkl/↑↓←→:Move
+n/N:Next/Prev  h/l:Left/Right  j/k:Down/Up
