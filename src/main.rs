@@ -320,7 +320,7 @@ impl Runtime {
                 er_exporter: Arc::new(DotExporter::new()),
             },
             UtilityDeps {
-                clipboard: Arc::new(ArboardClipboard),
+                clipboard: Arc::new(ArboardClipboard::new()),
                 folder_opener: Arc::new(NativeFolderOpener),
             },
             Arc::clone(&infrastructure.config_store) as _,
