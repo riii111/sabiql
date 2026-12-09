@@ -88,16 +88,30 @@ impl From<toml::de::Error> for ConnectionStoreError {
     }
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct StoredProfile {
+    pub profile: ConnectionProfile,
+    pub credential_revision: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum PasswordUpdate {
+    KeepStored(Option<String>),
+    UseInput,
+}
+
 #[cfg_attr(test, mockall::automock)]
 pub trait ConnectionStore: Send + Sync {
-    fn save(&self, profile: &ConnectionProfile) -> Result<(), ConnectionStoreError>;
-
-    fn load_all(&self) -> Result<Vec<ConnectionProfile>, ConnectionStoreError>;
-
-    fn find_by_id(
+    fn save(
         &self,
-        id: &ConnectionId,
-    ) -> Result<Option<ConnectionProfile>, ConnectionStoreError>;
+        profile: &ConnectionProfile,
+        password_update: PasswordUpdate,
+    ) -> Result<(), ConnectionStoreError>;
+
+    /// Profiles for the selector. Resolve the selected credential with `find_by_id`.
+    fn list_profiles(&self) -> Result<Vec<ConnectionProfile>, ConnectionStoreError>;
+
+    fn find_by_id(&self, id: &ConnectionId) -> Result<Option<StoredProfile>, ConnectionStoreError>;
 
     fn delete(&self, id: &ConnectionId) -> Result<(), ConnectionStoreError>;
 }

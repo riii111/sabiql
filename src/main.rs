@@ -190,7 +190,7 @@ fn initialize_connection_list(
     store: &dyn ConnectionStore,
     service_reader: &dyn PgServiceEntryReader,
 ) -> Result<()> {
-    match store.load_all() {
+    match store.list_profiles() {
         Ok(mut profiles) => {
             let has_saved_profiles = !profiles.is_empty();
             profiles.sort_by_key(|profile| profile.display_name().to_lowercase());

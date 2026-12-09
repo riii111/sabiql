@@ -1,4 +1,5 @@
 use crate::ports::outbound::ClipboardOutcome;
+use crate::ports::outbound::connection_store::StoredProfile;
 use std::sync::Arc;
 
 use crate::domain::connection::{
@@ -422,7 +423,10 @@ pub enum Action {
         run_id: u64,
         outcome: Result<u8, DbOperationError>,
     },
-    ConnectionEditLoaded(Result<Box<ConnectionProfile>, String>),
+    ConnectionProfileLoaded {
+        run_id: u64,
+        outcome: Result<Box<StoredProfile>, String>,
+    },
     CloseConnectionError,
     ToggleConnectionErrorDetails,
     CopyConnectionError,

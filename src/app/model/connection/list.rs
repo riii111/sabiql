@@ -1,3 +1,9 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileLoadPurpose {
+    Connect,
+    Edit,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionListItem {
     Profile(usize),
