@@ -1,4 +1,4 @@
-use crate::domain::connection::{PostgresEndpoint, postgres_conninfo};
+use crate::domain::connection::{PostgresEndpoint, postgres_conninfo, quote_conninfo_value};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use crate::app::ports::outbound::DbOperationError;
 use crate::domain::{CommandTag, QueryResult, QuerySource, RefreshScope, WriteExecutionResult};
 
 use super::super::PostgresAdapter;
-use super::super::dsn::{add_uri_password_file, quote_conninfo_value, take_uri_password};
+use super::super::dsn::{add_uri_password_file, take_uri_password};
 use super::error::{classify_cli_spawn_error, classify_query_error, is_transport_interruption};
 use super::parser::{ParseCommandTagError, split_sql_statements};
 use super::passfile::Passfile;
@@ -730,9 +730,12 @@ mod tests {
 
         #[test]
         fn service_connections_pass_the_service_name_as_the_first_argument() {
-            let endpoint = PostgresEndpoint::Service("my service".to_string());
+            let endpoint = PostgresEndpoint::Service(r"ops team's\reporting".to_string());
 
-            assert_eq!(first_psql_argument(&endpoint), "service=my service");
+            assert_eq!(
+                first_psql_argument(&endpoint),
+                r"service='ops team\'s\\reporting'"
+            );
         }
     }
 

@@ -14,7 +14,7 @@ pub use config::{
     PostgresConnectionConfig, SqliteConnectionConfig, SqliteConnectionConfigError,
 };
 pub use database_type::DatabaseType;
-pub use dsn::{build_dsn, normalize_mysql_host, postgres_conninfo};
+pub use dsn::{build_dsn, normalize_mysql_host, postgres_conninfo, quote_conninfo_value};
 pub use endpoint::{ConnectionEndpoint, PostgresEndpoint};
 pub use id::ConnectionId;
 pub use name::{ConnectionName, ConnectionNameError};

@@ -27,7 +27,9 @@ pub fn postgres_conninfo(endpoint: &PostgresEndpoint) -> String {
     match endpoint {
         PostgresEndpoint::Uri(uri) => uri.clone(),
         PostgresEndpoint::Settings(config) => settings_conninfo(config, &config.password),
-        PostgresEndpoint::Service(service_name) => format!("service={service_name}"),
+        PostgresEndpoint::Service(service_name) => {
+            format!("service={}", quote_conninfo_value(service_name))
+        }
     }
 }
 
@@ -54,7 +56,7 @@ fn push_conninfo_part(parts: &mut Vec<String>, key: &str, value: &str) {
     }
 }
 
-fn quote_conninfo_value(value: &str) -> String {
+pub fn quote_conninfo_value(value: &str) -> String {
     let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
     format!("'{escaped}'")
 }

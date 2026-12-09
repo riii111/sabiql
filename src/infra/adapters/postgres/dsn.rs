@@ -32,11 +32,6 @@ pub(super) fn database_name(endpoint: &PostgresEndpoint) -> String {
     }
 }
 
-pub(super) fn quote_conninfo_value(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
-    format!("'{escaped}'")
-}
-
 pub(super) fn take_uri_password(dsn: &str) -> Result<(String, Option<String>), &'static str> {
     let scheme_end = dsn
         .find("://")
