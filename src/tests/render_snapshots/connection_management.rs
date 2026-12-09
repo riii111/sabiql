@@ -114,14 +114,6 @@ fn connection_selector_with_long_service_name() {
     let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
-    let mut rows = output
-        .lines()
-        .filter(|line| line.contains("from pg_service.conf"));
-    let long_row = rows.next().expect("expected long service row");
-    let short_row = rows.next().expect("expected adjacent short service row");
-    assert!(long_row.contains("…"));
-    assert!(long_row.contains("from pg_service.conf"));
-    assert!(short_row.contains("short"));
 }
 
 #[test]

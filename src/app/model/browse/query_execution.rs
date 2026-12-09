@@ -296,30 +296,6 @@ mod tests {
         }
     }
 
-    mod visible_result_tests {
-        use super::*;
-
-        #[rstest]
-        #[case(true)]
-        #[case(false)]
-        fn matches_current_result_presence(#[case] present: bool) {
-            let qe = if present {
-                QueryExecution {
-                    current_result: Some(make_result(QuerySource::Preview)),
-                    ..Default::default()
-                }
-            } else {
-                QueryExecution::default()
-            };
-
-            if present {
-                assert_eq!(qe.visible_result().unwrap().source, QuerySource::Preview);
-            } else {
-                assert!(qe.visible_result().is_none());
-            }
-        }
-    }
-
     mod capability_tests {
         use super::*;
 
@@ -376,6 +352,7 @@ mod tests {
 
             qe.set_current_result(make_result(QuerySource::Preview));
             assert_eq!(qe.result_generation(), 1);
+            assert_eq!(qe.visible_result().unwrap().source, QuerySource::Preview);
 
             qe.set_current_result(make_result(QuerySource::Adhoc));
             assert_eq!(qe.result_generation(), 2);
@@ -387,6 +364,7 @@ mod tests {
             qe.set_current_result(make_result(QuerySource::Preview));
 
             qe.clear_current_result();
+            assert!(qe.visible_result().is_none());
             assert_eq!(qe.result_generation(), 2);
         }
     }

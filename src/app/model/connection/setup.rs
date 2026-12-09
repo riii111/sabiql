@@ -887,6 +887,7 @@ mod tests {
             assert_eq!(state.ssl_mode, SslMode::Prefer);
             assert_eq!(state.focused_field, ConnectionField::DatabaseType);
             assert!(state.is_first_run());
+            assert!(!state.is_edit_mode());
             assert!(state.editing_id.is_none());
         }
 
@@ -1029,31 +1030,9 @@ mod tests {
             assert_eq!(state.user.content(), "testuser");
             assert_eq!(state.password.content(), "secret");
             assert_eq!(state.ssl_mode, SslMode::Require);
+            assert!(state.is_edit_mode());
             assert_eq!(state.editing_id, Some(profile.id));
             assert!(!state.is_first_run());
-        }
-
-        #[rstest]
-        #[case(false)]
-        #[case(true)]
-        fn is_edit_mode_matches_profile_presence(#[case] editing: bool) {
-            let state = if editing {
-                let profile = ConnectionProfile::new_postgres(
-                    "Test",
-                    "localhost",
-                    5432,
-                    "db",
-                    "user",
-                    "",
-                    SslMode::Prefer,
-                )
-                .unwrap();
-                ConnectionSetupState::from(&profile)
-            } else {
-                ConnectionSetupState::default()
-            };
-
-            assert_eq!(state.is_edit_mode(), editing);
         }
 
         #[rstest]
