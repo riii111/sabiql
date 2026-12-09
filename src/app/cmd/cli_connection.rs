@@ -311,8 +311,15 @@ pub fn resolve_cli_connection_env(
     name: &str,
     validator: &impl SqlitePathValidator,
 ) -> Result<CliConnectionTarget, CliConnectionResolveError> {
-    let value = std::env::var(name)
-        .ok()
+    resolve_env_uri(name, std::env::var(name).ok(), validator)
+}
+
+fn resolve_env_uri(
+    name: &str,
+    value: Option<String>,
+    validator: &impl SqlitePathValidator,
+) -> Result<CliConnectionTarget, CliConnectionResolveError> {
+    let value = value
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| CliConnectionResolveError::EnvironmentVariableUnavailable(name.into()))?;
     let value = value.trim();
@@ -322,8 +329,7 @@ pub fn resolve_cli_connection_env(
     if !matches!(scheme, "postgres" | "postgresql" | "mysql") {
         return Err(CliConnectionResolveError::UnsupportedFormat);
     }
-    let target = resolve_cli_connection_target(value, validator)?;
-    Ok(target)
+    resolve_cli_connection_target(value, validator)
 }
 
 pub fn activate_cli_connection(
@@ -418,16 +424,11 @@ mod tests {
     #[case("password")]
     #[case("oauth_client_%73ecret")]
     fn pathless_uri_query_password_is_redacted_from_debug_and_identity(#[case] key: &str) {
-        let variable = format!("SABIQL_TEST_URI_{}", uuid::Uuid::new_v4());
-        unsafe {
-            std::env::set_var(
-                &variable,
-                format!("postgresql://user@localhost?{key}=first-secret"),
-            );
-        }
-        let first = resolve_cli_connection_env(&variable, &AcceptingValidator);
-        unsafe { std::env::remove_var(&variable) };
-        let first = first.unwrap();
+        let first = resolve_cli_connection_target(
+            &format!("postgresql://user@localhost?{key}=first-secret"),
+            &AcceptingValidator,
+        )
+        .unwrap();
         let second = resolve_cli_connection_target(
             &format!("postgresql://user@localhost?{key}=second-secret"),
             &AcceptingValidator,
@@ -458,10 +459,11 @@ mod tests {
 
     #[test]
     fn rejects_keyword_conninfo_from_environment_without_echoing_value() {
-        let variable = format!("SABIQL_TEST_URI_{}", uuid::Uuid::new_v4());
-        unsafe { std::env::set_var(&variable, "host=db password=synthetic-secret") };
-        let result = resolve_cli_connection_env(&variable, &AcceptingValidator);
-        unsafe { std::env::remove_var(&variable) };
+        let result = resolve_env_uri(
+            "DB_URI",
+            Some("host=db password=synthetic-secret".into()),
+            &AcceptingValidator,
+        );
 
         let Err(error) = result else {
             panic!("keyword conninfo should be rejected")
@@ -475,12 +477,14 @@ mod tests {
 
     #[test]
     fn trims_environment_uri_before_scheme_validation() {
-        let variable = format!("SABIQL_TEST_URI_{}", uuid::Uuid::new_v4());
-        unsafe { std::env::set_var(&variable, "  postgresql://host/db?password=ab?cd  ") };
-        let result = resolve_cli_connection_env(&variable, &AcceptingValidator);
-        unsafe { std::env::remove_var(&variable) };
+        let target = resolve_env_uri(
+            "DB_URI",
+            Some("  postgresql://host/db?oauth_client_secret=synthetic-value  ".into()),
+            &AcceptingValidator,
+        )
+        .unwrap();
 
-        assert!(result.is_ok());
+        assert!(!format!("{target:?}").contains("synthetic-value"));
     }
 
     #[test]
