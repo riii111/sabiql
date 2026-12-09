@@ -111,27 +111,23 @@ fn mysql_connection_probe_completed(
     let ephemeral =
         state.session.active_connection_id() == Some(id) && state.session.is_ephemeral_connection();
     let cached = state.connection_caches.get(id).cloned();
-    if let Some(cached) = cached.filter(|cache| cache.is_valid_mysql_snapshot(endpoint)) {
-        restore_cache(state, &cached, target);
-        if ephemeral {
-            state.session.retain_cli_origin();
-        }
-        state
-            .session
-            .set_mysql_lower_case_table_names(lower_case_table_names);
-        let reload_effects = metadata_reload_effects(state, endpoint);
-        return termination_effects(&state.query, reload_effects);
-    }
-
-    state.connection_caches.remove(id);
-    reset_for_new_connection(state, target);
+    let effects =
+        if let Some(cached) = cached.filter(|cache| cache.is_valid_mysql_snapshot(endpoint)) {
+            restore_cache(state, &cached, target);
+            let reload_effects = metadata_reload_effects(state, endpoint);
+            termination_effects(&state.query, reload_effects)
+        } else {
+            state.connection_caches.remove(id);
+            reset_for_new_connection(state, target);
+            mysql_connection_completion_effects(state, endpoint)
+        };
     if ephemeral {
         state.session.retain_cli_origin();
     }
     state
         .session
         .set_mysql_lower_case_table_names(lower_case_table_names);
-    mysql_connection_completion_effects(state, endpoint)
+    effects
 }
 
 fn mysql_connection_probe_failed(
@@ -1013,6 +1009,32 @@ mod tests {
                 name: database.to_string(),
                 endpoint: endpoint::mysql(dsn, Some(database)),
             }
+        }
+
+        #[test]
+        fn cached_mysql_cli_connection_remains_ephemeral_after_probe() {
+            let mut state = AppState::new("test".to_string());
+            let id = ConnectionId::from_string("cli-uri-example");
+            let target = mysql_target(&id, "mysql://user@localhost:3306/app", "app");
+            state
+                .session
+                .activate_cli_endpoint(&id, &target.name, (*target.endpoint).clone());
+            state
+                .connection_caches
+                .insert(id, valid_mysql_cache(&target.endpoint, "app"));
+
+            let effects = try_connect(&mut state);
+            let run_id = effects
+                .iter()
+                .find_map(|effect| match effect {
+                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
+                    _ => None,
+                })
+                .unwrap();
+            mysql_connection_probed(&mut state, target, run_id, Ok(0));
+
+            assert!(state.session.is_reloading());
+            assert!(state.session.is_ephemeral_connection());
         }
 
         #[test]
