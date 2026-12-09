@@ -107,8 +107,9 @@ fn exercise_output() {
         done.send(()).unwrap();
     });
     probe_frame(&mut tui, &state, Instant::now(), || {
-        print!("FRAME_PROBE");
-        std::io::stdout().flush().unwrap();
+        let mut stdout = std::io::stdout();
+        stdout.write_all(b"FRAME_PROBE").unwrap();
+        stdout.flush().unwrap();
         start.send(()).unwrap();
         waiting.recv().unwrap();
         // With the frame lock removed the copy completes before the cursor update.
