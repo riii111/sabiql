@@ -1,3 +1,5 @@
+use crate::domain::connection::{POSTGRES_SECRET_KEYS, postgres_secret_key};
+
 pub fn mask_password(text: &str) -> String {
     let result = mask_url_passwords(text);
     let result = mask_kv_passwords(&result);
@@ -54,9 +56,7 @@ fn mask_uri_query_passwords(text: &str) -> String {
             let segment_end = segment_start + segment.len();
             if let Some(equal_offset) = segment.find('=') {
                 let key = &segment[..equal_offset];
-                if urlencoding::decode(key).is_ok_and(|key| {
-                    key.eq_ignore_ascii_case("password") || key.eq_ignore_ascii_case("sslpassword")
-                }) {
+                if urlencoding::decode(key).is_ok_and(|key| postgres_secret_key(&key).is_some()) {
                     ranges.push((segment_start + equal_offset + 1, segment_end));
                 }
             }
@@ -150,9 +150,8 @@ fn uri_token_end(text: &str, start: usize) -> usize {
             }
             '=' if key_start.is_some() => {
                 let key = &text[key_start.take().unwrap()..pos];
-                sensitive_value = urlencoding::decode(key).is_ok_and(|key| {
-                    key.eq_ignore_ascii_case("password") || key.eq_ignore_ascii_case("sslpassword")
-                });
+                sensitive_value =
+                    urlencoding::decode(key).is_ok_and(|key| postgres_secret_key(&key).is_some());
             }
             ',' if !sensitive_value => return pos,
             _ => {}
@@ -186,10 +185,8 @@ fn has_assignment_boundary(text: &str, pos: usize) -> bool {
 }
 
 fn password_assignment_prefix_len(text: &str, pos: usize) -> Option<usize> {
-    const KEYS: &[&str] = &["password", "sslpassword"];
-
     let bytes = text.as_bytes();
-    if let Some(key) = KEYS.iter().find(|key| {
+    if let Some(key) = POSTGRES_SECRET_KEYS.iter().find(|key| {
         has_assignment_boundary(text, pos) && starts_with_ascii_ignore_case(text, pos, key)
     }) {
         let mut i = pos + key.len();
@@ -211,25 +208,21 @@ fn password_assignment_prefix_len(text: &str, pos: usize) -> Option<usize> {
         return None;
     }
     let mut key_end = pos;
-    // Each byte of "sslpassword" can be represented by at most three percent-encoded bytes.
-    const MAX_ENCODED_KEY_BYTES: usize = "sslpassword".len() * 3;
-    while key_end - pos <= MAX_ENCODED_KEY_BYTES
+    // Each byte of a key can occupy three percent-encoded bytes.
+    let max_encoded_key_bytes = POSTGRES_SECRET_KEYS.iter().map(|key| key.len()).max()? * 3;
+    while key_end - pos <= max_encoded_key_bytes
         && bytes
             .get(key_end)
             .is_some_and(|byte| !byte.is_ascii_whitespace() && *byte != b'=')
     {
         key_end += 1;
     }
-    if key_end - pos > MAX_ENCODED_KEY_BYTES {
+    if key_end - pos > max_encoded_key_bytes {
         return None;
     }
     let encoded_key = text.get(pos..key_end)?;
     let decoded_key = urlencoding::decode(encoded_key).ok()?;
-    if !decoded_key.eq_ignore_ascii_case("password")
-        && !decoded_key.eq_ignore_ascii_case("sslpassword")
-    {
-        return None;
-    }
+    postgres_secret_key(&decoded_key)?;
     if bytes.get(key_end) != Some(&b'=') {
         return None;
     }
@@ -407,6 +400,10 @@ mod tests {
     #[case(
         "postgres://host/db?sslpassword=abc,def&password=ab?cd",
         "postgres://host/db?sslpassword=****&password=****"
+    )]
+    #[case(
+        "postgresql://host/db?oauth_client_%73ecret=abc,def",
+        "postgresql://host/db?oauth_client_%73ecret=****"
     )]
     #[case("MYSQL://host/db?password=abc,def", "MYSQL://host/db?password=****")]
     #[case(

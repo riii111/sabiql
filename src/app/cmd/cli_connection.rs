@@ -1,5 +1,6 @@
 use crate::domain::connection::{
-    ConnectionEndpoint, MySqlConnectionConfig, MySqlSslMode, PostgresEndpoint, normalize_mysql_host,
+    ConnectionEndpoint, MySqlConnectionConfig, MySqlSslMode, PostgresEndpoint,
+    normalize_mysql_host, postgres_secret_key,
 };
 use url::Url;
 
@@ -216,9 +217,8 @@ fn redact_uri_passwords(uri: &str) -> String {
             let segment_end = segment_start + segment.len();
             if let Some(equal_offset) = segment.find('=') {
                 let key = &segment[..equal_offset];
-                let is_password = urlencoding::decode(key).is_ok_and(|key| {
-                    key.eq_ignore_ascii_case("password") || key.eq_ignore_ascii_case("sslpassword")
-                });
+                let is_password =
+                    urlencoding::decode(key).is_ok_and(|key| postgres_secret_key(&key).is_some());
                 if is_password {
                     ranges.push((segment_start + equal_offset + 1, segment_end));
                 }
@@ -262,8 +262,15 @@ pub fn resolve_cli_connection_env(
     name: &str,
     validator: &impl SqlitePathValidator,
 ) -> Result<CliConnectionTarget, CliConnectionResolveError> {
-    let value = std::env::var(name)
-        .ok()
+    resolve_env_uri(name, std::env::var(name).ok(), validator)
+}
+
+fn resolve_env_uri(
+    name: &str,
+    value: Option<String>,
+    validator: &impl SqlitePathValidator,
+) -> Result<CliConnectionTarget, CliConnectionResolveError> {
+    let value = value
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| CliConnectionResolveError::EnvironmentVariableUnavailable(name.into()))?;
     let value = value.trim();
@@ -273,8 +280,7 @@ pub fn resolve_cli_connection_env(
     if !matches!(scheme, "postgres" | "postgresql" | "mysql") {
         return Err(CliConnectionResolveError::UnsupportedFormat);
     }
-    let target = resolve_cli_connection_target(value, validator)?;
-    Ok(target)
+    resolve_cli_connection_target(value, validator)
 }
 
 pub fn activate_cli_connection(
@@ -365,15 +371,17 @@ mod tests {
         assert!(!first.id.as_str().contains(':'));
     }
 
-    #[test]
-    fn pathless_uri_query_password_is_redacted_from_debug_and_identity() {
+    #[rstest::rstest]
+    #[case("password")]
+    #[case("oauth_client_%73ecret")]
+    fn pathless_uri_query_password_is_redacted_from_debug_and_identity(#[case] key: &str) {
         let first = resolve_cli_connection_target(
-            "postgresql://user@localhost?password=first-secret",
+            &format!("postgresql://user@localhost?{key}=first-secret"),
             &AcceptingValidator,
         )
         .unwrap();
         let second = resolve_cli_connection_target(
-            "postgresql://user@localhost?password=second-secret",
+            &format!("postgresql://user@localhost?{key}=second-secret"),
             &AcceptingValidator,
         )
         .unwrap();
@@ -402,10 +410,11 @@ mod tests {
 
     #[test]
     fn rejects_keyword_conninfo_from_environment_without_echoing_value() {
-        let variable = format!("SABIQL_TEST_URI_{}", uuid::Uuid::new_v4());
-        unsafe { std::env::set_var(&variable, "host=db password=synthetic-secret") };
-        let result = resolve_cli_connection_env(&variable, &AcceptingValidator);
-        unsafe { std::env::remove_var(&variable) };
+        let result = resolve_env_uri(
+            "DB_URI",
+            Some("host=db password=synthetic-secret".into()),
+            &AcceptingValidator,
+        );
 
         let Err(error) = result else {
             panic!("keyword conninfo should be rejected")
@@ -419,12 +428,14 @@ mod tests {
 
     #[test]
     fn trims_environment_uri_before_scheme_validation() {
-        let variable = format!("SABIQL_TEST_URI_{}", uuid::Uuid::new_v4());
-        unsafe { std::env::set_var(&variable, "  postgresql://host/db?password=ab?cd  ") };
-        let result = resolve_cli_connection_env(&variable, &AcceptingValidator);
-        unsafe { std::env::remove_var(&variable) };
+        let target = resolve_env_uri(
+            "DB_URI",
+            Some("  postgresql://host/db?oauth_client_secret=synthetic-value  ".into()),
+            &AcceptingValidator,
+        )
+        .unwrap();
 
-        assert!(result.is_ok());
+        assert!(!format!("{target:?}").contains("synthetic-value"));
     }
 
     #[test]
