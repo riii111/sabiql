@@ -1,5 +1,6 @@
 use crate::domain::connection::{
-    ConnectionEndpoint, MySqlConnectionConfig, MySqlSslMode, PostgresEndpoint, normalize_mysql_host,
+    ConnectionEndpoint, MySqlConnectionConfig, MySqlSslMode, PostgresEndpoint,
+    normalize_mysql_host, postgres_secret_key,
 };
 use url::Url;
 
@@ -265,9 +266,8 @@ fn redact_uri_passwords(uri: &str) -> String {
             let segment_end = segment_start + segment.len();
             if let Some(equal_offset) = segment.find('=') {
                 let key = &segment[..equal_offset];
-                let is_password = urlencoding::decode(key).is_ok_and(|key| {
-                    crate::domain::connection::postgres_secret_key(&key).is_some()
-                });
+                let is_password =
+                    urlencoding::decode(key).is_ok_and(|key| postgres_secret_key(&key).is_some());
                 if is_password {
                     ranges.push((segment_start + equal_offset + 1, segment_end));
                 }

@@ -1,4 +1,4 @@
-use crate::domain::connection::PostgresEndpoint;
+use crate::domain::connection::{PostgresEndpoint, postgres_secret_key};
 
 #[deny(
     clippy::wildcard_enum_match_arm,
@@ -86,7 +86,7 @@ pub(super) fn take_uri_password(dsn: &str) -> Result<(String, Option<String>), &
                     .map_err(|()| "Invalid PostgreSQL URI parameter encoding")?;
                 let value_start = segment_start + equal_offset + 1;
                 let encoded_value = &dsn[value_start..segment_end];
-                let secret_key = crate::domain::connection::postgres_secret_key(&key);
+                let secret_key = postgres_secret_key(&key);
                 if !encoded_value.is_empty() {
                     match secret_key {
                         Some("sslpassword") => {
