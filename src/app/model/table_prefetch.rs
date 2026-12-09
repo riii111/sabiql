@@ -12,10 +12,8 @@ pub struct TablePrefetchState {
 
 impl TablePrefetchState {
     pub fn reset_prefetch(&mut self) {
-        self.in_flight.clear();
-        self.failures.clear();
-        self.tracks_er = false;
-        self.run.clear_active();
+        self.invalidate_prefetch();
+        self.clear_failures();
     }
 
     pub fn begin(&mut self, tables: impl IntoIterator<Item = String>, tracks_er: bool) -> u64 {

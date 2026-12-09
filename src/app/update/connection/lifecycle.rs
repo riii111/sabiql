@@ -56,31 +56,37 @@ pub(in crate::update) fn switch_connection(
 
     state.session.clear_mysql_connection_probe();
 
-    if let Some(cached) = state.connection_caches.get(id).cloned() {
+    let fetch_catalog = if let Some(cached) = state.connection_caches.get(id).cloned() {
         restore_cache(state, &cached, &target);
-        state.table_detail_cache.clear();
-        let mut effects = vec![];
-        if state.session.effective_user().is_none() {
-            let run_id = state.session.begin_effective_user_fetch();
-            effects.push(Effect::FetchEffectiveUser {
-                endpoint: Arc::clone(endpoint),
-                run_id,
-            });
+        match endpoint.engine() {
+            DatabaseType::PostgreSQL => cached.metadata.is_none(),
+            DatabaseType::SQLite | DatabaseType::MySQL => false,
         }
-        termination_effects(&state.query, effects)
     } else {
-        // No cache: reset and fetch metadata
         reset_for_new_connection(state, &target);
+        true
+    };
+    state.table_detail_cache.clear();
+
+    let effects = if fetch_catalog {
         let run_id = state.session.begin_connecting();
-        state.table_detail_cache.clear();
-        termination_effects(
-            &state.query,
-            vec![Effect::FetchMetadata {
-                endpoint: Arc::clone(endpoint),
-                run_id,
-            }],
-        )
-    }
+        vec![Effect::FetchMetadata {
+            endpoint: Arc::clone(endpoint),
+            run_id,
+        }]
+    } else {
+        match endpoint.engine() {
+            DatabaseType::PostgreSQL if state.session.effective_user().is_none() => {
+                let run_id = state.session.begin_effective_user_fetch();
+                vec![Effect::FetchEffectiveUser {
+                    endpoint: Arc::clone(endpoint),
+                    run_id,
+                }]
+            }
+            DatabaseType::PostgreSQL | DatabaseType::SQLite | DatabaseType::MySQL => vec![],
+        }
+    };
+    termination_effects(&state.query, effects)
 }
 
 pub(in crate::update) fn mysql_connection_probed(
@@ -111,27 +117,23 @@ fn mysql_connection_probe_completed(
     let ephemeral =
         state.session.active_connection_id() == Some(id) && state.session.is_ephemeral_connection();
     let cached = state.connection_caches.get(id).cloned();
-    if let Some(cached) = cached.filter(|cache| cache.is_valid_mysql_snapshot(endpoint)) {
-        restore_cache(state, &cached, target);
-        if ephemeral {
-            state.session.retain_cli_origin();
-        }
-        state
-            .session
-            .set_mysql_lower_case_table_names(lower_case_table_names);
-        let reload_effects = metadata_reload_effects(state, endpoint);
-        return termination_effects(&state.query, reload_effects);
-    }
-
-    state.connection_caches.remove(id);
-    reset_for_new_connection(state, target);
+    let effects =
+        if let Some(cached) = cached.filter(|cache| cache.is_valid_mysql_snapshot(endpoint)) {
+            restore_cache(state, &cached, target);
+            let reload_effects = metadata_reload_effects(state, endpoint);
+            termination_effects(&state.query, reload_effects)
+        } else {
+            state.connection_caches.remove(id);
+            reset_for_new_connection(state, target);
+            mysql_connection_completion_effects(state, endpoint)
+        };
     if ephemeral {
         state.session.retain_cli_origin();
     }
     state
         .session
         .set_mysql_lower_case_table_names(lower_case_table_names);
-    mysql_connection_completion_effects(state, endpoint)
+    effects
 }
 
 fn mysql_connection_probe_failed(
@@ -638,7 +640,7 @@ mod tests {
         }
 
         #[test]
-        fn restores_cached_state_when_available() {
+        fn restores_navigation_and_fetches_missing_postgres_metadata() {
             let mut state = AppState::new("test".to_string());
             let target_id = ConnectionId::new();
 
@@ -650,7 +652,11 @@ mod tests {
             state.connection_caches.insert(target_id.clone(), cached);
 
             let target = create_postgres_switch_target(&target_id, "cached_db");
-            switch_connection(&mut state, target);
+            let effects = switch_connection(&mut state, target);
+            assert!(matches!(
+                effects.as_slice(),
+                [Effect::CancelTrackedTasks, Effect::FetchMetadata { .. }]
+            ));
 
             assert_eq!(state.ui.explorer_selected(), 42);
             assert_eq!(state.ui.inspector_tab, InspectorTab::ForeignKeys);
@@ -658,7 +664,10 @@ mod tests {
                 state.session.active_database_type(),
                 Some(DatabaseType::PostgreSQL)
             );
-            assert_eq!(state.session.connection_state(), ConnectionState::Connected);
+            assert_eq!(
+                state.session.connection_state(),
+                ConnectionState::Connecting
+            );
         }
 
         #[test]
@@ -684,6 +693,7 @@ mod tests {
             let cached = ConnectionCache {
                 explorer_selected: 42,
                 inspector_tab: InspectorTab::Ddl,
+                metadata: Some(Arc::new(DatabaseMetadata::new("sqlite".into()))),
                 ..Default::default()
             };
             state.connection_caches.insert(target_id.clone(), cached);
@@ -693,7 +703,8 @@ mod tests {
                 name: "app.db".to_string(),
                 endpoint: endpoint::sqlite("sqlite:///tmp/app.db"),
             };
-            switch_connection(&mut state, target);
+            let effects = switch_connection(&mut state, target);
+            assert!(matches!(effects.as_slice(), [Effect::CancelTrackedTasks]));
 
             assert_eq!(state.ui.inspector_tab, InspectorTab::Ddl);
         }
@@ -1013,6 +1024,32 @@ mod tests {
                 name: database.to_string(),
                 endpoint: endpoint::mysql(dsn, Some(database)),
             }
+        }
+
+        #[test]
+        fn cached_mysql_cli_connection_remains_ephemeral_after_probe() {
+            let mut state = AppState::new("test".to_string());
+            let id = ConnectionId::from_string("cli-uri-example");
+            let target = mysql_target(&id, "mysql://user@localhost:3306/app", "app");
+            state
+                .session
+                .activate_cli_endpoint(&id, &target.name, (*target.endpoint).clone());
+            state
+                .connection_caches
+                .insert(id, valid_mysql_cache(&target.endpoint, "app"));
+
+            let effects = try_connect(&mut state);
+            let run_id = effects
+                .iter()
+                .find_map(|effect| match effect {
+                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
+                    _ => None,
+                })
+                .unwrap();
+            mysql_connection_probed(&mut state, target, run_id, Ok(0));
+
+            assert!(state.session.is_reloading());
+            assert!(state.session.is_ephemeral_connection());
         }
 
         #[test]

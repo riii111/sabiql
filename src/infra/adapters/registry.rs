@@ -1,6 +1,6 @@
 use crate::app::ports::outbound::{
     AccessMode, DbOperationError, MetadataProvider, MySqlConnectionProbe,
-    MySqlConnectionProbeResult, QueryExecutor, SqliteDiagnosticsProvider,
+    MySqlConnectionProbeResult, PreviewPage, QueryExecutor, SqliteDiagnosticsProvider,
 };
 use crate::domain::connection::ConnectionEndpoint;
 use crate::domain::{
@@ -116,10 +116,25 @@ impl QueryExecutor for DbAdapterRegistry {
         endpoint: &ConnectionEndpoint,
         schema: &str,
         table: &str,
-        limit: usize,
-        offset: usize,
+        page: PreviewPage,
     ) -> Result<QueryResult, DbOperationError> {
-        delegate!(self.execute_preview(endpoint, schema, table, limit, offset))
+        match endpoint {
+            ConnectionEndpoint::PostgreSQL(endpoint) => {
+                self.postgres
+                    .execute_preview_page(endpoint, schema, table, page)
+                    .await
+            }
+            ConnectionEndpoint::SQLite(config) => {
+                self.sqlite
+                    .execute_preview(config, schema, table, page.limit, page.offset)
+                    .await
+            }
+            ConnectionEndpoint::MySQL(config) => {
+                self.mysql
+                    .execute_preview(config, schema, table, page.limit, page.offset)
+                    .await
+            }
+        }
     }
 
     async fn execute_adhoc(

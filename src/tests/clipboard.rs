@@ -3,14 +3,13 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Barrier};
-use std::time::Instant;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use sabiql_app::model::app_state::AppState;
 use sabiql_app::ports::outbound::ClipboardWriter;
-use sabiql_app::ports::outbound::renderer::Renderer;
 use sabiql_infra::adapters::RoutingClipboard;
-use sabiql_ui::adapters::TuiAdapter;
+use sabiql_ui::adapters::test_support::probe_frame;
 use sabiql_ui::tui::TuiRunner;
 
 #[test]
@@ -81,55 +80,44 @@ fn osc52_and_real_renderer_share_stdout_exclusion() {
             .windows(sequence.len())
             .filter(|bytes| *bytes == sequence)
             .count(),
-        100
+        1
     );
     let text = String::from_utf8(output).unwrap();
-    let frame = text
-        .split("FRAME_BEGIN")
-        .nth(1)
-        .unwrap()
-        .split("FRAME_END")
-        .next()
-        .unwrap();
-    assert!(!frame.contains("\x1b]52;"));
+    let (frame, after_probe) = text.split_once("FRAME_PROBE").unwrap();
     assert!(frame.contains("\x1b["));
+    let cursor = after_probe.find("\x1b[2 q").unwrap();
+    let copy = after_probe.find("\x1b]52;").unwrap();
+    assert!(cursor < copy);
 }
 
 fn exercise_output() {
     let clipboard = RoutingClipboard::from_environment();
     let mut tui = TuiRunner::new().unwrap();
-    let mut state = AppState::new("osc52-pty".into());
-    let barrier = Arc::new(Barrier::new(2));
-    let stdout = std::io::stdout();
-    let mut output_lock = stdout.lock();
-    let worker_barrier = Arc::clone(&barrier);
+    let state = AppState::new("osc52-pty".into());
+    let (start, ready) = mpsc::sync_channel(0);
+    let (attempt, waiting) = mpsc::sync_channel(0);
+    let (done, complete) = mpsc::channel();
+
     let worker = std::thread::spawn(move || {
-        worker_barrier.wait();
-        for _ in 0..100 {
-            assert!(
-                clipboard
-                    .copy_text("日本語🙂", ClipboardBackend::Osc52)
-                    .is_ok()
-            );
-            std::thread::yield_now();
-        }
-    });
-    barrier.wait();
-    output_lock.write_all(b"FRAME_BEGIN").unwrap();
-    TuiAdapter::new(&mut tui)
-        .draw(&state, Instant::now())
-        .unwrap();
-    output_lock.write_all(b"FRAME_END").unwrap();
-    output_lock.flush().unwrap();
-    drop(output_lock);
-    for index in 0..100 {
-        state
-            .messages
-            .set_success_at(format!("frame {index}"), Instant::now());
-        TuiAdapter::new(&mut tui)
-            .draw(&state, Instant::now())
+        ready.recv().unwrap();
+        attempt.send(()).unwrap();
+        clipboard
+            .copy_text("日本語🙂", ClipboardBackend::Osc52)
             .unwrap();
-        std::thread::yield_now();
-    }
+        done.send(()).unwrap();
+    });
+    probe_frame(&mut tui, &state, Instant::now(), || {
+        let mut stdout = std::io::stdout();
+        stdout.write_all(b"FRAME_PROBE").unwrap();
+        stdout.flush().unwrap();
+        start.send(()).unwrap();
+        waiting.recv().unwrap();
+        // With the frame lock removed the copy completes before the cursor update.
+        assert_eq!(
+            complete.recv_timeout(Duration::from_millis(500)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+    })
+    .unwrap();
     worker.join().unwrap();
 }
