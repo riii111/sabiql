@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::app::ports::outbound::{AccessMode, DbOperationError, PreviewPage};
 use crate::domain::connection::PostgresEndpoint;
 use crate::domain::{QueryResult, QuerySource, WriteExecutionResult};
@@ -21,7 +23,7 @@ impl PostgresAdapter {
             PreviewPage {
                 limit,
                 offset,
-                order_columns: Default::default(),
+                order_columns: Arc::default(),
             },
         )
         .await
@@ -42,8 +44,7 @@ impl PostgresAdapter {
             .order_columns
             .get_or_try_init(|| self.fetch_preview_order_columns(&dsn, schema, table))
             .await
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+            .map_or(&[][..], Vec::as_slice);
         let query =
             Self::build_preview_query(schema, table, order_columns, page.limit, page.offset);
         self.execute_query_result(&dsn, &query, QuerySource::Preview, true)
@@ -85,7 +86,6 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
-    use std::sync::Arc;
 
     #[tokio::test]
     async fn three_preview_pages_run_one_key_lookup_and_three_ordered_reads() {

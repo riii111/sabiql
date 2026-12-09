@@ -591,7 +591,7 @@ mod tests {
     use super::*;
     use crate::cmd::test_fixtures::{self, DropCounter, DropFlag, NoopRenderer};
     use crate::domain::connection::ConnectionEndpoint;
-    use crate::domain::{DatabaseMetadata, TableSignatureSnapshot, TableSummary};
+    use crate::domain::{ConnectionId, DatabaseMetadata, TableSignatureSnapshot, TableSummary};
     use crate::model::shared::render_output::{
         BrowseLayout, DetailLayout, ExplorerLayout, JsonDetailLayout,
     };
@@ -630,7 +630,7 @@ mod tests {
         let ddl = order(&state, "orders");
         assert!(!Arc::ptr_eq(&reloaded, &ddl));
         state.session.activate_connection(
-            &crate::domain::ConnectionId::new(),
+            &ConnectionId::new(),
             "next",
             &endpoint::postgres("postgres://localhost/next"),
         );
