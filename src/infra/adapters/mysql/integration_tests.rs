@@ -399,7 +399,8 @@ mod metadata_fetch {
                     let selected_rows = db.run_cli_script(&row_count(&pairs)).await?;
                     let all_rows = db.run_cli_script(&row_count("")).await?;
                     let all: usize = all_rows.trim().parse().map_err(|e| format!("invalid count: {e}"))?;
-                    if selected_rows.trim() != expected.to_string() || all <= expected {
+                    let selected_count: usize = selected_rows.trim().parse().map_err(|e| format!("invalid selected row count: {e}"))?;
+                    if selected_count != expected || all <= expected {
                         return Err(format!("expected {expected} selected rows out of a larger catalog, got {selected_rows} out of {all}"));
                     }
                 }

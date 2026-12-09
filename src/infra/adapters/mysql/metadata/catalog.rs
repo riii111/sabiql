@@ -176,7 +176,8 @@ pub(super) async fn fetch_table_catalog(
 ) -> Result<(MySqlServerCapabilities, MySqlResultSet, Option<String>), DbOperationError> {
     let option_file = MySqlOptionFile::create(target)?;
     let mut session = MySqlMetadataSession::spawn_with_metadata_program(program, option_file)?;
-    let result = tokio::time::timeout(timeout, async {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let result = tokio::time::timeout_at(deadline, async {
         let (capabilities, effective_user) = session.prepare_read_only_with_identity(true).await?;
         let tables = session
             .execute_with_expected_columns(
@@ -191,7 +192,8 @@ pub(super) async fn fetch_table_catalog(
         .resolve_timed_result(result)
         .await
         .map_err(|error| map_mysql_tls_failure(error, target.ssl_mode))?;
-    session.cleanup().await;
+    let finish = tokio::time::timeout_at(deadline, session.finish()).await;
+    let _ = session.resolve_timed_result(finish).await;
     Ok(catalog)
 }
 
