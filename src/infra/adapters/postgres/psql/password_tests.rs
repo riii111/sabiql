@@ -140,19 +140,20 @@ fn invalid_uri_password_encoding_fails_without_echoing_uri() {
 }
 
 #[test]
-fn uri_sslpassword_is_rejected_without_echoing_secret() {
-    for dsn in [
-        "postgresql://user@host/db?sslpassword=secret",
-        "postgresql://user@host/db?sslpass%77ord=secret",
+fn unsupported_uri_secrets_are_rejected_before_spawn() {
+    for (key, canonical_key) in [
+        ("sslpassword", "sslpassword"),
+        ("sslpass%77ord", "sslpassword"),
+        ("oauth_client_%73ecret", "oauth_client_secret"),
     ] {
-        let Err(error) = PostgresAdapter::build_psql_command(dsn, &[], &[], false) else {
-            panic!("URI sslpassword should be rejected before spawn")
+        let dsn = format!("postgresql://user@host/db?{key}=synthetic-value");
+        let Err(error) = PostgresAdapter::build_psql_command(&dsn, &[], &[], false) else {
+            panic!("URI option {key} should be rejected before spawn")
         };
 
         assert!(
-            matches!(error, DbOperationError::ConnectionFailed(ref message) if message == "PostgreSQL URI sslpassword cannot be passed securely to psql")
+            matches!(error, DbOperationError::ConnectionFailed(ref message) if message == &format!("PostgreSQL URI {canonical_key} cannot be passed securely to psql"))
         );
-        assert!(!error.to_string().contains("secret"));
     }
 }
 

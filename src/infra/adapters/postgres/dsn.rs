@@ -115,15 +115,23 @@ fn take_uri_password(dsn: &str) -> Result<Option<(String, String)>, &'static str
                     .map_err(|()| "Invalid PostgreSQL URI parameter encoding")?;
                 let value_start = segment_start + equal_offset + 1;
                 let encoded_value = &dsn[value_start..segment_end];
-                if key.eq_ignore_ascii_case("sslpassword") {
-                    if !encoded_value.is_empty()
-                        && !decode_uri_component(encoded_value)
-                            .map_err(|()| "Invalid PostgreSQL URI password encoding")?
-                            .is_empty()
-                    {
-                        return Err("PostgreSQL URI sslpassword cannot be passed securely to psql");
+                let secret_key = crate::domain::connection::postgres_secret_key(&key);
+                if !encoded_value.is_empty() {
+                    match secret_key {
+                        Some("sslpassword") => {
+                            return Err(
+                                "PostgreSQL URI sslpassword cannot be passed securely to psql",
+                            );
+                        }
+                        Some("oauth_client_secret") => {
+                            return Err(
+                                "PostgreSQL URI oauth_client_secret cannot be passed securely to psql",
+                            );
+                        }
+                        _ => {}
                     }
-                } else if key.eq_ignore_ascii_case("password") && !encoded_value.is_empty() {
+                }
+                if secret_key == Some("password") && !encoded_value.is_empty() {
                     if encoded_value.contains('#') {
                         return Err(
                             "PostgreSQL URI contains an unescaped '?' or '#' in a password; percent-encode it as %3F or %23",

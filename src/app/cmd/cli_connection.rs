@@ -266,7 +266,7 @@ fn redact_uri_passwords(uri: &str) -> String {
             if let Some(equal_offset) = segment.find('=') {
                 let key = &segment[..equal_offset];
                 let is_password = urlencoding::decode(key).is_ok_and(|key| {
-                    key.eq_ignore_ascii_case("password") || key.eq_ignore_ascii_case("sslpassword")
+                    crate::domain::connection::postgres_secret_key(&key).is_some()
                 });
                 if is_password {
                     ranges.push((segment_start + equal_offset + 1, segment_end));
@@ -414,15 +414,22 @@ mod tests {
         assert!(!first.id.as_str().contains(':'));
     }
 
-    #[test]
-    fn pathless_uri_query_password_is_redacted_from_debug_and_identity() {
-        let first = resolve_cli_connection_target(
-            "postgresql://user@localhost?password=first-secret",
-            &AcceptingValidator,
-        )
-        .unwrap();
+    #[rstest::rstest]
+    #[case("password")]
+    #[case("oauth_client_%73ecret")]
+    fn pathless_uri_query_password_is_redacted_from_debug_and_identity(#[case] key: &str) {
+        let variable = format!("SABIQL_TEST_URI_{}", uuid::Uuid::new_v4());
+        unsafe {
+            std::env::set_var(
+                &variable,
+                format!("postgresql://user@localhost?{key}=first-secret"),
+            );
+        }
+        let first = resolve_cli_connection_env(&variable, &AcceptingValidator);
+        unsafe { std::env::remove_var(&variable) };
+        let first = first.unwrap();
         let second = resolve_cli_connection_target(
-            "postgresql://user@localhost?password=second-secret",
+            &format!("postgresql://user@localhost?{key}=second-secret"),
             &AcceptingValidator,
         )
         .unwrap();
