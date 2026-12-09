@@ -1,12 +1,10 @@
 use crate::app::ports::outbound::DbOperationError;
 use crate::domain::connection::PostgresEndpoint;
 use crate::domain::{
-    Column, DatabaseMetadata, Schema, Table, TableKindInfo, TableSignatureSnapshot,
-    TableStorageAttributes, TableSummary,
+    Column, DatabaseMetadata, Table, TableKindInfo, TableSignatureSnapshot, TableStorageAttributes,
 };
 
 use super::PostgresAdapter;
-use super::dsn::database_name;
 use crate::domain::connection::postgres_conninfo;
 
 fn extract_primary_key(columns: &[Column]) -> Option<Vec<String>> {
@@ -35,17 +33,7 @@ impl PostgresAdapter {
         let json = self
             .execute_raw_output(&dsn, &Self::metadata_query())
             .await?;
-        let ParsedMetadata {
-            schemas,
-            tables,
-            effective_user,
-        } = parse_metadata(&json)?;
-        let mut metadata = DatabaseMetadata::new(database_name(endpoint));
-        metadata.effective_user = effective_user;
-        metadata.schemas = schemas;
-        metadata.table_summaries = tables;
-
-        Ok(metadata)
+        Self::parse_metadata(&json)
     }
 
     pub async fn fetch_effective_user(
@@ -186,40 +174,6 @@ impl PostgresAdapter {
             kind_info: TableKindInfo::default(),
         })
     }
-}
-
-struct ParsedMetadata {
-    schemas: Vec<Schema>,
-    tables: Vec<TableSummary>,
-    effective_user: Option<String>,
-}
-
-fn parse_metadata(json: &str) -> Result<ParsedMetadata, DbOperationError> {
-    let value: serde_json::Value = serde_json::from_str(json)?;
-    let object = value.as_object().ok_or_else(|| {
-        DbOperationError::QueryFailed(
-            "combined metadata response must be a JSON object".to_string(),
-        )
-    })?;
-    let schemas = object.get("schemas").ok_or_else(|| {
-        DbOperationError::QueryFailed("combined metadata response is missing schemas".to_string())
-    })?;
-    let tables = object.get("tables").ok_or_else(|| {
-        DbOperationError::QueryFailed("combined metadata response is missing tables".to_string())
-    })?;
-    let schemas = PostgresAdapter::parse_schemas(&serde_json::to_string(schemas)?)?;
-    let tables = PostgresAdapter::parse_tables(&serde_json::to_string(tables)?)?;
-    let effective_user = value
-        .get("effective_user")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|user| !user.is_empty())
-        .map(str::to_string);
-    Ok(ParsedMetadata {
-        schemas,
-        tables,
-        effective_user,
-    })
 }
 
 #[cfg(test)]
@@ -381,12 +335,9 @@ mod tests {
 
     #[test]
     fn combined_metadata_parses_tables_schemas_and_effective_user() {
-        let ParsedMetadata {
-            schemas,
-            tables,
-            effective_user,
-        } = parse_metadata(
+        let metadata = PostgresAdapter::parse_metadata(
             r#"{
+                "database_name": "billing",
                 "schemas": [{"name": "public"}],
                 "tables": [{
                     "schema": "public",
@@ -399,26 +350,54 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(schemas[0].name, "public");
-        assert_eq!(tables[0].qualified_name(), "public.users");
-        assert_eq!(tables[0].row_count_estimate, Some(4));
-        assert_eq!(effective_user.as_deref(), Some("app_user"));
+        assert_eq!(metadata.database_name, "billing");
+        assert_eq!(metadata.schemas[0].name, "public");
+        assert_eq!(metadata.table_summaries[0].qualified_name(), "public.users");
+        assert_eq!(metadata.table_summaries[0].row_count_estimate, Some(4));
+        assert_eq!(metadata.effective_user.as_deref(), Some("app_user"));
     }
 
-    #[test]
-    fn combined_metadata_rejects_non_object_response() {
+    #[rstest::rstest]
+    #[case::non_object("[]")]
+    #[case::missing_tables(r#"{"database_name":"app","schemas":[]}"#)]
+    #[case::wrong_schema_type(r#"{"database_name":"app","schemas":["public"],"tables":[]}"#)]
+    #[case::missing_name(r#"{"database_name":"app","schemas":[{}],"tables":[]}"#)]
+    fn combined_metadata_rejects_invalid_catalog(#[case] json: &str) {
         assert!(matches!(
-            parse_metadata("[]"),
+            PostgresAdapter::parse_metadata(json),
             Err(DbOperationError::QueryFailed(_))
         ));
     }
 
     #[test]
-    fn combined_metadata_rejects_missing_required_field() {
-        assert!(matches!(
-            parse_metadata(r#"{"schemas": []}"#),
-            Err(DbOperationError::QueryFailed(_))
-        ));
+    fn empty_catalog_keeps_the_connected_database_name() {
+        let metadata =
+            PostgresAdapter::parse_metadata(r#"{"database_name":"app","schemas":[],"tables":[]}"#)
+                .unwrap();
+
+        assert_eq!(metadata.database_name, "app");
+        assert!(metadata.schemas.is_empty());
+        assert!(metadata.table_summaries.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL"]
+    async fn real_libpq_metadata_reports_the_database_selected_by_uri_override() {
+        let dsn = std::env::var("SABIQL_TEST_DSN").unwrap_or_else(|_| DEFAULT_TEST_DSN.to_owned());
+        let mut url = Url::parse(&dsn).unwrap();
+        let actual = urlencoding::decode(url.path().trim_start_matches('/'))
+            .unwrap()
+            .into_owned();
+        url.set_path("/sabiql_unused_db");
+        url.query_pairs_mut().append_pair("dbname", &actual);
+        let endpoint = PostgresEndpoint::Uri(url.into());
+
+        let metadata = PostgresAdapter::new()
+            .fetch_metadata(&endpoint)
+            .await
+            .unwrap();
+
+        assert_eq!(metadata.database_name, actual);
     }
 
     #[tokio::test]
