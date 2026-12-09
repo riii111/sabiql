@@ -498,21 +498,81 @@ impl PostgresAdapter {
     ) -> Option<RefreshScope> {
         let marker = marker?;
         let segments = split_marker_segments(stdout, marker);
-        let expected = split_sql_statements(query).len();
-        if segments.is_empty() || segments.len() > expected {
-            return None;
+        let statements = split_sql_statements(query);
+        if segments.len() > statements.len() {
+            return Some(RefreshScope::Metadata);
         }
 
-        let saw_commit = segments
-            .iter()
-            .any(|segment| matches!(Self::parse_command_tag(segment), Ok(CommandTag::Commit)));
-        if !saw_commit {
-            return None;
+        // --single-transaction opens an implicit transaction. An explicit
+        // COMMIT or ROLLBACK ends it; later commands can run in autocommit.
+        let mut in_transaction = true;
+        let mut committed = RefreshScope::None;
+        let mut pending = RefreshScope::None;
+        let mut savepoints: Vec<(String, RefreshScope)> = Vec::new();
+
+        for (mut sql, output) in statements.into_iter().zip(segments) {
+            if output.is_empty() {
+                break;
+            }
+            let statement = sql;
+            let mut words =
+                std::iter::from_fn(|| crate::domain::postgres_sql::next_command_word(&mut sql));
+            let first = words.next().unwrap_or_default();
+            match (first.as_str(), output) {
+                ("begin" | "start", "BEGIN" | "START TRANSACTION") => in_transaction = true,
+                ("savepoint", "SAVEPOINT") => {
+                    if let Some(name) = words.next() {
+                        savepoints.push((name, pending));
+                    }
+                }
+                ("release", "RELEASE") => {
+                    let name = words.last();
+                    if let Some(index) = savepoints
+                        .iter()
+                        .rposition(|(n, _)| Some(n) == name.as_ref())
+                    {
+                        savepoints.truncate(index);
+                    }
+                }
+                ("commit" | "end" | "rollback" | "abort", "COMMIT" | "ROLLBACK") => {
+                    let words: Vec<_> = words.collect();
+                    if words.iter().take(2).any(|word| word == "to") {
+                        if let Some(index) = savepoints
+                            .iter()
+                            .rposition(|(n, _)| Some(n) == words.last())
+                        {
+                            pending = savepoints[index].1;
+                            savepoints.truncate(index + 1);
+                        }
+                        continue;
+                    }
+                    if output == "COMMIT" {
+                        committed = committed.merge(pending);
+                    }
+                    savepoints.clear();
+                    pending = RefreshScope::None;
+                    in_transaction = matches!(words.as_slice(), [.., and, chain] if and == "and" && chain == "chain");
+                }
+                _ => {
+                    let scope = match first.as_str() {
+                        // RETURNING produces CSV instead of a completion tag.
+                        "insert" | "update" | "delete" | "merge" | "with" => RefreshScope::Data,
+                        "select" | "values" | "table" if !output.starts_with("SELECT ") => {
+                            RefreshScope::None
+                        }
+                        _ => Self::parse_aggregate_command_tag(output, statement)
+                            .map_or(RefreshScope::None, |tag| tag.refresh_scope()),
+                    };
+                    if in_transaction {
+                        pending = pending.merge(scope);
+                    } else {
+                        committed = committed.merge(scope);
+                    }
+                }
+            }
         }
 
-        let output = segments.join("\n");
-        let refresh_scope = Self::parse_aggregate_command_tag(&output, query)?.refresh_scope();
-        (refresh_scope != RefreshScope::None).then_some(refresh_scope)
+        (committed != RefreshScope::None).then_some(committed)
     }
 
     fn csv_result(
@@ -1304,7 +1364,7 @@ mod tests {
         use tokio::process::Command;
 
         use crate::app::ports::outbound::{ConnectionFailureKind, DbOperationError};
-        use crate::domain::WriteExecutionResult;
+        use crate::domain::{RefreshScope, WriteExecutionResult};
 
         use crate::adapters::postgres::PostgresAdapter;
 
@@ -1391,7 +1451,10 @@ mod tests {
 
             assert!(matches!(
                 result,
-                Err(DbOperationError::QueryFailedAfterChange { .. })
+                Err(DbOperationError::QueryFailedAfterChange {
+                    refresh_scope: RefreshScope::Data,
+                    ..
+                })
             ));
         }
 

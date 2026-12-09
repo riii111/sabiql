@@ -268,6 +268,42 @@ mod multi_statement_boundaries {
     }
 
     #[tokio::test]
+    #[ignore = "requires PostgreSQL"]
+    async fn committed_prefix_drives_refresh_after_a_later_server_error() {
+        use sabiql_app::ports::outbound::DbOperationError;
+        use sabiql_domain::RefreshScope;
+
+        with_postgres_test_db(|db| {
+            Box::pin(async move {
+                let relation = format!("{}.committed_probe", db.schema());
+                for (statements, expected) in [
+                    (format!("CREATE TABLE {relation}(v int); SELECT 1; COMMIT"), RefreshScope::Metadata),
+                    (format!("INSERT INTO {relation} VALUES (7); SELECT 1; COMMIT"), RefreshScope::Data),
+                    (format!("COMMIT; BEGIN; INSERT INTO {relation} VALUES (8)"), RefreshScope::None),
+                    (format!("SAVEPOINT before_insert; INSERT INTO {relation} VALUES (9); ROLLBACK TO before_insert; COMMIT"), RefreshScope::None),
+                ] {
+                    let error = db.adapter().execute_adhoc(db.dsn(), &format!("{statements}; SELECT 1/0"), AccessMode::ReadWrite)
+                        .await.unwrap_err();
+                    let scope = match error {
+                        DbOperationError::QueryFailedAfterChange { refresh_scope, .. } => refresh_scope,
+                        DbOperationError::QueryFailed(_) => RefreshScope::None,
+                        other => return Err(other.to_string()),
+                    };
+                    if scope != expected {
+                        return Err(format!("expected {expected:?} for {statements}, got {scope:?}"));
+                    }
+                }
+                let rows = db.adapter().execute_adhoc(db.dsn(), &format!("SELECT v FROM {relation} ORDER BY v"), AccessMode::ReadOnly)
+                    .await.map_err(|err| err.to_string())?;
+                if rows.data_row_count() != 1 || rows.display_row_at(0) != Some(vec!["7".into()]) {
+                    return Err("expected only the committed insert to survive".into());
+                }
+                Ok(())
+            })
+        }).await;
+    }
+
+    #[tokio::test]
     #[ignore = "requires PostgreSQL, tracked: #133"]
     async fn error_in_later_statement_rolls_back_earlier_writes() {
         with_postgres_test_db(|db| {

@@ -91,6 +91,10 @@ fn push_statement<'sql>(sql: &'sql str, start: usize, end: usize, statements: &m
 }
 
 fn is_comment_only(sql: &str) -> bool {
+    trim_leading_trivia(sql).is_empty()
+}
+
+fn trim_leading_trivia(sql: &str) -> &str {
     let bytes = sql.as_bytes();
     let mut i = 0;
 
@@ -102,11 +106,34 @@ fn is_comment_only(sql: &str) -> bool {
         } else if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
             i = skip_block_comment(bytes, i);
         } else {
-            return false;
+            break;
         }
     }
 
-    true
+    &sql[i..]
+}
+
+/// Read the next PostgreSQL keyword or identifier in a transaction command.
+pub fn next_command_word(input: &mut &str) -> Option<String> {
+    let sql = trim_leading_trivia(input);
+    if sql.starts_with('"') {
+        let end = skip_quoted(sql.as_bytes(), 0, b'"');
+        *input = &sql[end..];
+        return Some(
+            sql[..end]
+                .strip_prefix('"')?
+                .strip_suffix('"')?
+                .replace("\"\"", "\""),
+        );
+    }
+    let end = sql
+        .find(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+        .unwrap_or(sql.len());
+    if end == 0 {
+        return None;
+    }
+    *input = &sql[end..];
+    Some(sql[..end].to_ascii_lowercase())
 }
 
 fn skip_quoted(bytes: &[u8], mut i: usize, quote: u8) -> usize {
