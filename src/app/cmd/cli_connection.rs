@@ -130,10 +130,10 @@ fn parse_mysql_dsn(
             "ssl-key" => config.ssl_key = Some(value.into_owned()),
             "server-public-key-path" => config.server_public_key_path = Some(value.into_owned()),
             "get-server-public-key" => {
-                config.get_server_public_key = value.parse().map_err(|_| invalid())?
+                config.get_server_public_key = value.parse().map_err(|_| invalid())?;
             }
             "enable-cleartext-plugin" => {
-                config.enable_cleartext_plugin = value.parse().map_err(|_| invalid())?
+                config.enable_cleartext_plugin = value.parse().map_err(|_| invalid())?;
             }
             "transport" => config.transport = value.parse().map_err(|_| invalid())?,
             "transport-path" => config.transport_path = Some(value.into_owned()),
