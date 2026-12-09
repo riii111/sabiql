@@ -8,6 +8,7 @@ use tokio::time::timeout;
 
 use crate::app::policy::sql::statement_classifier::{self, StatementKind};
 use crate::app::ports::outbound::DbOperationError;
+use crate::domain::postgres_sql::next_command_word;
 use crate::domain::{CommandTag, QueryResult, QuerySource, RefreshScope, WriteExecutionResult};
 
 use super::super::PostgresAdapter;
@@ -518,8 +519,7 @@ impl PostgresAdapter {
                 break;
             }
             let statement = sql;
-            let mut words =
-                std::iter::from_fn(|| crate::domain::postgres_sql::next_command_word(&mut sql));
+            let mut words = std::iter::from_fn(|| next_command_word(&mut sql));
             let first = words.next().unwrap_or_default();
             match (first.as_str(), output) {
                 ("begin" | "start", "BEGIN" | "START TRANSACTION") => in_transaction = true,
