@@ -90,7 +90,7 @@ impl TomlConfigStore {
         &self,
         apply: impl FnOnce(&mut ConnectionConfigFile) -> Result<(), E>,
     ) -> Result<(), E> {
-        let _guard = app_config_file::lock();
+        let _guard = app_config_file::lock(&self.config_dir)?;
         let mut config = self.read::<E>()?.unwrap_or_default();
         apply(&mut config)?;
         let content = toml::to_string_pretty(&config)?;
@@ -193,10 +193,7 @@ impl TomlConfigStore {
 
 impl ConnectionStore for TomlConfigStore {
     fn load_all(&self) -> Result<Vec<ConnectionProfile>, ConnectionStoreError> {
-        let config = {
-            let _guard = app_config_file::lock();
-            self.read::<ConnectionStoreError>()?
-        };
+        let config = self.read::<ConnectionStoreError>()?;
         match config {
             Some(config) => self.load_profiles(&config),
             None => Ok(vec![]),
@@ -205,7 +202,6 @@ impl ConnectionStore for TomlConfigStore {
 
     fn save(&self, profile: &ConnectionProfile) -> Result<(), ConnectionStoreError> {
         let existing = {
-            let _guard = app_config_file::lock();
             let config = self.read::<ConnectionStoreError>()?.unwrap_or_default();
             validate_save(&config, profile)?;
             config
@@ -249,7 +245,7 @@ impl ConnectionStore for TomlConfigStore {
         };
         let entry = ConnectionConfigEntry::from_profile_with_password_ref(profile, reference);
         let committed = (|| {
-            let _guard = app_config_file::lock();
+            let _guard = app_config_file::lock(&self.config_dir)?;
             let mut config = self.read::<ConnectionStoreError>()?.unwrap_or_default();
             validate_save(&config, profile)?;
             let current = config
@@ -292,7 +288,7 @@ impl ConnectionStore for TomlConfigStore {
 
     fn delete(&self, id: &ConnectionId) -> Result<(), ConnectionStoreError> {
         let existing = {
-            let _guard = app_config_file::lock();
+            let _guard = app_config_file::lock(&self.config_dir)?;
             let mut config = self
                 .read::<ConnectionStoreError>()?
                 .ok_or_else(|| ConnectionStoreError::NotFound(id.to_string()))?;
@@ -1487,7 +1483,7 @@ ssl_mode = "prefer"
         impl SecretStore for ConcurrentEditStore {
             fn set(&self, reference: &str, secret: &str) -> Result<(), SecretStoreError> {
                 self.inner.set(reference, secret)?;
-                let _guard = app_config_file::lock();
+                let _guard = app_config_file::lock(self.path.parent().unwrap()).unwrap();
                 let mut config: ConnectionConfigFile =
                     toml::from_str(&fs::read_to_string(&self.path).unwrap()).unwrap();
                 config.connections[0].name = "Concurrent edit".into();
@@ -1541,6 +1537,53 @@ ssl_mode = "prefer"
         }
 
         #[test]
+        fn separate_settings_writer_preserves_the_updated_password() {
+            const CHILD_DIR: &str = "SABIQL_CONFIG_SETTINGS_WRITER";
+            if let Some(dir) = std::env::var_os(CHILD_DIR) {
+                let store = TomlConfigStore::with_config_dir(dir.into());
+                for _ in 0..32 {
+                    outbound::SettingsStore::save(
+                        &store,
+                        AppSettings {
+                            theme_id: ThemeId::Light,
+                            ..AppSettings::default()
+                        },
+                    )
+                    .unwrap();
+                }
+                return;
+            }
+
+            let temp = TempDir::new().unwrap();
+            let secrets = Arc::new(RecordingSecretStore::default());
+            let store = store_with_secret_store(&temp, secrets.clone());
+            let mut profile = make_test_profile("Fixture");
+            store.save(&profile).unwrap();
+            let mut writer = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg("adapters::config_store::tests::responsiveness::separate_settings_writer_preserves_the_updated_password")
+                .env(CHILD_DIR, temp.path())
+                .spawn().unwrap();
+
+            for revision in 0..32 {
+                let ConnectionConfig::PostgreSQL(config) = &mut profile.config else {
+                    unreachable!()
+                };
+                config.password = format!("replacement-{revision}");
+                store.save(&profile).unwrap();
+            }
+            assert!(writer.wait().unwrap().success());
+
+            let reopened = store_with_secret_store(&temp, secrets);
+            assert_eq!(reopened.load_settings().unwrap().theme_id, ThemeId::Light);
+            let saved = reopened.find_by_id(&profile.id).unwrap().unwrap();
+            assert_eq!(
+                saved.config.as_postgres().unwrap().password,
+                "replacement-31"
+            );
+        }
+
+        #[test]
         fn settings_save_remains_responsive_during_secret_timeout() {
             for operation in ["get", "set", "delete"] {
                 let temp = TempDir::new().unwrap();
@@ -1571,14 +1614,18 @@ ssl_mode = "prefer"
                     _ => store.delete(&profile.id),
                 });
                 entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-                let path = initial.storage_path();
+                let config_dir = temp.path().to_owned();
                 let (saved_tx, saved_rx) = mpsc::channel();
                 let settings = std::thread::spawn(move || {
-                    let _guard = app_config_file::lock();
-                    let mut config: ConnectionConfigFile =
-                        toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-                    config.theme = Some("light".into());
-                    fs::write(path, toml::to_string(&config).unwrap()).unwrap();
+                    let store = TomlConfigStore::with_config_dir(config_dir);
+                    outbound::SettingsStore::save(
+                        &store,
+                        AppSettings {
+                            theme_id: ThemeId::Light,
+                            ..AppSettings::default()
+                        },
+                    )
+                    .unwrap();
                     saved_tx.send(()).unwrap();
                 });
 
