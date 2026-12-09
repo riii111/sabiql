@@ -5,7 +5,6 @@ use crate::domain::connection::PostgresEndpoint;
 use crate::domain::{QueryResult, QuerySource, WriteExecutionResult};
 
 use super::PostgresAdapter;
-use crate::domain::connection::postgres_conninfo;
 
 impl PostgresAdapter {
     pub async fn execute_preview(
@@ -39,15 +38,14 @@ impl PostgresAdapter {
         // Editing a cell re-fetches the same page; stable ordering prevents the
         // edited row from shifting position after the refresh.
         // On failure, falls back to unordered preview (rows may shift after edits).
-        let dsn = postgres_conninfo(endpoint);
         let order_columns = page
             .order_columns
-            .get_or_try_init(|| self.fetch_preview_order_columns(&dsn, schema, table))
+            .get_or_try_init(|| self.fetch_preview_order_columns(endpoint, schema, table))
             .await
             .map_or(&[][..], Vec::as_slice);
         let query =
             Self::build_preview_query(schema, table, order_columns, page.limit, page.offset);
-        self.execute_query_result(&dsn, &query, QuerySource::Preview, true)
+        self.execute_query_result(endpoint, &query, QuerySource::Preview, true)
             .await
     }
 
@@ -58,7 +56,7 @@ impl PostgresAdapter {
         access_mode: AccessMode,
     ) -> Result<QueryResult, DbOperationError> {
         self.execute_query_result(
-            &postgres_conninfo(endpoint),
+            endpoint,
             query,
             QuerySource::Adhoc,
             access_mode.is_read_only(),
@@ -72,12 +70,8 @@ impl PostgresAdapter {
         query: &str,
         access_mode: AccessMode,
     ) -> Result<WriteExecutionResult, DbOperationError> {
-        self.execute_write_raw(
-            &postgres_conninfo(endpoint),
-            query,
-            access_mode.is_read_only(),
-        )
-        .await
+        self.execute_write_raw(endpoint, query, access_mode.is_read_only())
+            .await
     }
 }
 

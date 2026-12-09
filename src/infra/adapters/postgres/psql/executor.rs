@@ -1,3 +1,4 @@
+use crate::domain::connection::{PostgresEndpoint, postgres_conninfo, quote_conninfo_value};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,7 +13,7 @@ use crate::domain::postgres_sql::next_command_word;
 use crate::domain::{CommandTag, QueryResult, QuerySource, RefreshScope, WriteExecutionResult};
 
 use super::super::PostgresAdapter;
-use super::super::dsn::{add_uri_password_file, quote_conninfo_value, take_explicit_password};
+use super::super::dsn::{add_uri_password_file, take_uri_password};
 use super::error::{classify_cli_spawn_error, classify_query_error, is_transport_interruption};
 use super::parser::{ParseCommandTagError, split_sql_statements};
 use super::passfile::Passfile;
@@ -141,7 +142,7 @@ impl PostgresAdapter {
     const PGOPTIONS_READ_ONLY: &str = "-c default_transaction_read_only=on";
 
     fn build_psql_command(
-        dsn: &str,
+        endpoint: &PostgresEndpoint,
         extra_args: &[&str],
         query_args: &[&str],
         read_only: bool,
@@ -150,7 +151,7 @@ impl PostgresAdapter {
         if read_only {
             Self::apply_read_only_pgoptions(&mut cmd);
         }
-        let passfile = Self::apply_psql_base_args(&mut cmd, dsn)?;
+        let passfile = Self::apply_psql_base_args(&mut cmd, endpoint)?;
         cmd.args(extra_args).args(query_args);
         Ok((cmd, passfile))
     }
@@ -165,31 +166,37 @@ impl PostgresAdapter {
 
     fn apply_psql_base_args(
         cmd: &mut Command,
-        dsn: &str,
+        endpoint: &PostgresEndpoint,
     ) -> Result<Option<Passfile>, DbOperationError> {
-        let passfile = if let Some((mut connection, password)) = take_explicit_password(dsn)
-            .map_err(|message| DbOperationError::ConnectionFailed(message.into()))?
-        {
+        let (mut connection, password) = match endpoint {
+            PostgresEndpoint::Uri(uri) => take_uri_password(uri)
+                .map_err(|message| DbOperationError::ConnectionFailed(message.into()))?,
+            PostgresEndpoint::Settings(config) => (
+                config.conninfo_without_password(),
+                (!config.password.is_empty()).then(|| config.password.clone()),
+            ),
+            PostgresEndpoint::Service(_) => (postgres_conninfo(endpoint), None),
+        };
+        let passfile = if let Some(password) = password {
             let passfile = Passfile::create(&password)?;
             let path = passfile.path.to_str().ok_or_else(|| {
                 DbOperationError::ConnectionFailed(
                     "PostgreSQL password file path is not UTF-8".into(),
                 )
             })?;
-            if dsn.starts_with("postgres://") || dsn.starts_with("postgresql://") {
-                cmd.arg(add_uri_password_file(&connection, path))
-                    .env("PGPASSFILE", path)
-                    .env_remove("PGPASSWORD");
+            if matches!(endpoint, PostgresEndpoint::Uri(_)) {
+                connection = add_uri_password_file(&connection, path);
+                cmd.env("PGPASSFILE", path);
             } else {
-                connection.push_str(" passfile=");
+                connection.push_str(" password='' passfile=");
                 connection.push_str(&quote_conninfo_value(path));
-                cmd.arg(connection).env_remove("PGPASSWORD");
             }
+            cmd.env_remove("PGPASSWORD");
             Some(passfile)
         } else {
-            cmd.arg(dsn);
             None
         };
+        cmd.arg(connection);
         cmd.arg("-X")
             .arg("-v")
             .arg("ON_ERROR_STOP=1")
@@ -294,7 +301,7 @@ impl PostgresAdapter {
     // Arbitrary user SQL must continue to use -c so psql cannot interpret metacommands.
     pub(in crate::adapters::postgres) async fn execute_batch_metadata_sql(
         &self,
-        dsn: &str,
+        endpoint: &PostgresEndpoint,
         query: &str,
     ) -> Result<String, DbOperationError> {
         if query.contains('\\') {
@@ -303,7 +310,7 @@ impl PostgresAdapter {
             ));
         }
         let (mut cmd, passfile) =
-            Self::build_psql_command(dsn, &["-t", "-A"], &["-f", "-"], false)?;
+            Self::build_psql_command(endpoint, &["-t", "-A"], &["-f", "-"], false)?;
         let script = format!("{query};\n");
         Self::collect_output_with_input(
             &mut cmd,
@@ -317,18 +324,18 @@ impl PostgresAdapter {
 
     pub(in crate::adapters::postgres) async fn execute_raw_output(
         &self,
-        dsn: &str,
+        endpoint: &PostgresEndpoint,
         query: &str,
     ) -> Result<String, DbOperationError> {
         let (mut cmd, passfile) =
-            Self::build_psql_command(dsn, &["-t", "-A"], &["-c", query], false)?;
+            Self::build_psql_command(endpoint, &["-t", "-A"], &["-c", query], false)?;
 
         Self::collect_output(&mut cmd, passfile, self.timeout_secs).await
     }
 
     pub(in crate::adapters::postgres) async fn execute_query_result(
         &self,
-        dsn: &str,
+        endpoint: &PostgresEndpoint,
         query: &str,
         source: QuerySource,
         read_only: bool,
@@ -336,10 +343,10 @@ impl PostgresAdapter {
         let statements = split_sql_statements(query);
         if statements.len() <= 1 {
             return self
-                .execute_single_statement(dsn, query, source, read_only)
+                .execute_single_statement(endpoint, query, source, read_only)
                 .await;
         }
-        self.execute_segmented_statements(dsn, query, &statements, source, read_only)
+        self.execute_segmented_statements(endpoint, query, &statements, source, read_only)
             .await
     }
 
@@ -347,7 +354,7 @@ impl PostgresAdapter {
     // --single-transaction path.
     async fn execute_single_statement(
         &self,
-        dsn: &str,
+        endpoint: &PostgresEndpoint,
         query: &str,
         source: QuerySource,
         read_only: bool,
@@ -359,7 +366,7 @@ impl PostgresAdapter {
         let start = Instant::now();
 
         let (mut cmd, passfile) =
-            Self::build_psql_command(dsn, &["--csv"], &["-c", query], read_only).map_err(
+            Self::build_psql_command(endpoint, &["--csv"], &["-c", query], read_only).map_err(
                 |error| {
                     PsqlExecutionFailure::BeforeSpawn(error)
                         .into_query_error(query, read_only, None)
@@ -401,7 +408,7 @@ impl PostgresAdapter {
 
     async fn execute_segmented_statements(
         &self,
-        dsn: &str,
+        endpoint: &PostgresEndpoint,
         query: &str,
         statements: &[&str],
         source: QuerySource,
@@ -416,14 +423,16 @@ impl PostgresAdapter {
         let marker = boundary_marker();
         let args = segmented_query_args(statements, &marker);
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (mut cmd, passfile) = Self::build_psql_command(dsn, &["--csv"], &arg_refs, read_only)
-            .map_err(|error| {
-            PsqlExecutionFailure::BeforeSpawn(error).into_query_error(
-                query,
-                read_only,
-                Some(&marker),
-            )
-        })?;
+        let (mut cmd, passfile) =
+            Self::build_psql_command(endpoint, &["--csv"], &arg_refs, read_only).map_err(
+                |error| {
+                    PsqlExecutionFailure::BeforeSpawn(error).into_query_error(
+                        query,
+                        read_only,
+                        Some(&marker),
+                    )
+                },
+            )?;
         let output = Self::collect_output_with_phase(&mut cmd, passfile, self.timeout_secs)
             .await
             .map_err(|error| error.into_query_error(query, read_only, Some(&marker)))?;
@@ -616,14 +625,14 @@ impl PostgresAdapter {
 
     pub(in crate::adapters::postgres) async fn execute_write_raw(
         &self,
-        dsn: &str,
+        endpoint: &PostgresEndpoint,
         query: &str,
         read_only: bool,
     ) -> Result<WriteExecutionResult, DbOperationError> {
-        let (mut cmd, passfile) = Self::build_psql_command(dsn, &[], &["-c", query], read_only)
-            .map_err(|error| {
-                PsqlExecutionFailure::BeforeSpawn(error).into_write_error(read_only)
-            })?;
+        let (mut cmd, passfile) =
+            Self::build_psql_command(endpoint, &[], &["-c", query], read_only).map_err(
+                |error| PsqlExecutionFailure::BeforeSpawn(error).into_write_error(read_only),
+            )?;
         let output = Self::collect_output_with_phase(&mut cmd, passfile, self.timeout_secs)
             .await
             .map_err(|error| error.into_write_error(read_only))?;
@@ -647,12 +656,12 @@ impl PostgresAdapter {
 
     pub(in crate::adapters::postgres) async fn fetch_preview_order_columns(
         &self,
-        dsn: &str,
+        endpoint: &PostgresEndpoint,
         schema: &str,
         table: &str,
     ) -> Result<Vec<String>, DbOperationError> {
         let query = Self::preview_pk_columns_query(schema, table);
-        let raw = self.execute_raw_output(dsn, &query).await?;
+        let raw = self.execute_raw_output(endpoint, &query).await?;
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed == "null" {
             return Ok(vec![]);
@@ -755,13 +764,12 @@ mod tests {
     }
 
     mod connection_argument {
-        use crate::domain::connection::postgres_conninfo;
         use crate::domain::connection::{ConnectionProfile, PostgresEndpoint, SslMode};
 
         use super::super::PostgresAdapter;
 
-        fn first_psql_argument(dsn: &str) -> String {
-            PostgresAdapter::build_psql_command(dsn, &[], &[], false)
+        fn first_psql_argument(endpoint: &PostgresEndpoint) -> String {
+            PostgresAdapter::build_psql_command(endpoint, &[], &[], false)
                 .unwrap()
                 .0
                 .as_std()
@@ -786,19 +794,18 @@ mod tests {
             .unwrap();
             let endpoint =
                 PostgresEndpoint::Settings(profile.config.as_postgres().unwrap().clone());
-            let dsn = postgres_conninfo(&endpoint);
 
-            let arg = first_psql_argument(&dsn);
-            assert!(arg.starts_with("host='db.example' port='5433' dbname='my db' user='app user' password='' sslmode='require' passfile="));
+            let arg = first_psql_argument(&endpoint);
+            assert!(arg.starts_with("host='db.example' port='5433' dbname='my db' user='app user' sslmode='require' password='' passfile="));
         }
 
         #[test]
         fn service_connections_pass_the_service_name_as_the_first_argument() {
-            let endpoint = PostgresEndpoint::Service("my service".to_string());
+            let endpoint = PostgresEndpoint::Service(r"ops team's\reporting".to_string());
 
             assert_eq!(
-                first_psql_argument(&postgres_conninfo(&endpoint)),
-                "service=my service"
+                first_psql_argument(&endpoint),
+                r"service='ops team\'s\\reporting'"
             );
         }
     }
