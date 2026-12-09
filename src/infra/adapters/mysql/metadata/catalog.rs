@@ -169,83 +169,30 @@ pub(super) async fn execute_metadata_queries_in_session(
     .await
 }
 
-pub(super) async fn execute_table_query_with_optional_effective_user(
+pub(super) async fn fetch_table_catalog(
     target: &NormalizedMySqlConfig,
-    table_query: &str,
-    table_columns: &[&str],
-    effective_user_query: &str,
-    effective_user_columns: &[&str],
-) -> Result<
-    (
-        MySqlServerCapabilities,
-        MySqlResultSet,
-        Option<MySqlResultSet>,
-    ),
-    DbOperationError,
-> {
-    execute_table_query_with_optional_effective_user_with_program(
-        target,
-        table_query,
-        table_columns,
-        effective_user_query,
-        effective_user_columns,
-        OsStr::new("mysql"),
-        MYSQL_QUERY_TIMEOUT,
-    )
-    .await
-}
-
-pub(super) async fn execute_table_query_with_optional_effective_user_with_program(
-    target: &NormalizedMySqlConfig,
-    table_query: &str,
-    table_columns: &[&str],
-    effective_user_query: &str,
-    effective_user_columns: &[&str],
     program: &OsStr,
     timeout: Duration,
-) -> Result<
-    (
-        MySqlServerCapabilities,
-        MySqlResultSet,
-        Option<MySqlResultSet>,
-    ),
-    DbOperationError,
-> {
+) -> Result<(MySqlServerCapabilities, MySqlResultSet, Option<String>), DbOperationError> {
     let option_file = MySqlOptionFile::create(target)?;
     let mut session = MySqlMetadataSession::spawn_with_metadata_program(program, option_file)?;
-    let deadline = tokio::time::Instant::now() + timeout;
-    let remaining_timeout = || deadline.saturating_duration_since(tokio::time::Instant::now());
-    let required_result = tokio::time::timeout(remaining_timeout(), async {
-        let capabilities = session.prepare_read_only_and_probe().await?;
-        let table_result = session
-            .execute_with_expected_columns(table_query, table_columns)
+    let result = tokio::time::timeout(timeout, async {
+        let (capabilities, effective_user) = session.prepare_read_only_with_identity(true).await?;
+        let tables = session
+            .execute_with_expected_columns(
+                &super::super::sql::tables_query(""),
+                TABLES_RESULT_COLUMNS,
+            )
             .await?;
-        Ok((capabilities, table_result))
+        Ok((capabilities, tables, effective_user))
     })
     .await;
-    let (capabilities, table_result) = session
-        .resolve_timed_result(required_result)
+    let catalog = session
+        .resolve_timed_result(result)
         .await
         .map_err(|error| map_mysql_tls_failure(error, target.ssl_mode))?;
-    let effective_user_result = if let Ok(Ok(result)) = tokio::time::timeout(
-        remaining_timeout(),
-        session.execute_with_expected_columns(effective_user_query, effective_user_columns),
-    )
-    .await
-    {
-        Some(result)
-    } else {
-        session.cleanup().await;
-        None
-    };
-    if effective_user_result.is_some() {
-        let finish_result = tokio::time::timeout(remaining_timeout(), session.finish()).await;
-        session
-            .resolve_timed_result(finish_result)
-            .await
-            .map_err(|error| map_mysql_tls_failure(error, target.ssl_mode))?;
-    }
-    Ok((capabilities, table_result, effective_user_result))
+    session.cleanup().await;
+    Ok(catalog)
 }
 
 pub(super) async fn execute_metadata_queries_in_session_with_program(
@@ -849,86 +796,47 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn effective_user_failure_keeps_table_metadata() {
+    async fn publishes_complete_table_frame_and_probe_user_even_if_client_exits_with_error() {
         let directory = tempfile::tempdir().unwrap();
         let program = directory.path().join("mysql");
-        fs::write(&program, OPTIONAL_EFFECTIVE_USER_FAILURE_PROGRAM).unwrap();
+        fs::write(&program, TABLE_CATALOG_PROGRAM).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
 
         let target = NormalizedMySqlConfig::new(&super::super::test_support::connection_config(
             "app", "", "app",
         ))
         .unwrap();
-        let result = execute_table_query_with_optional_effective_user_with_program(
-            &target,
-            "SELECT TABLES",
-            TABLES_RESULT_COLUMNS,
-            "SELECT CURRENT_USER()",
-            &["CURRENT_USER()"],
-            program.as_os_str(),
-            Duration::from_secs(5),
-        )
-        .await
-        .unwrap();
+        let (capabilities, tables, effective_user) =
+            fetch_table_catalog(&target, program.as_os_str(), Duration::from_secs(5))
+                .await
+                .unwrap();
 
-        assert_eq!(result.0.lower_case_table_names, 0);
-        assert_eq!(result.1.values.len(), 1);
-        assert!(result.2.is_none());
+        assert_eq!(capabilities.lower_case_table_names, 0);
+        assert_eq!(tables.values.len(), 1);
+        assert_eq!(effective_user.as_deref(), Some("app@localhost"));
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn effective_user_timeout_keeps_table_metadata() {
-        let directory = tempfile::tempdir().unwrap();
-        let program = directory.path().join("mysql");
-        fs::write(&program, OPTIONAL_EFFECTIVE_USER_FAILURE_PROGRAM).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let target = NormalizedMySqlConfig::new(&super::super::test_support::connection_config(
-            "app", "", "app",
-        ))
-        .unwrap();
-        let result = execute_table_query_with_optional_effective_user_with_program(
-            &target,
-            "SELECT TABLES",
-            TABLES_RESULT_COLUMNS,
-            "SELECT CURRENT_USER() /* sabiql_hang */",
-            &["CURRENT_USER()"],
-            program.as_os_str(),
-            Duration::from_secs(5),
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(result.0.lower_case_table_names, 0);
-        assert_eq!(result.1.values.len(), 1);
-        assert!(result.2.is_none());
-    }
-
-    #[cfg(unix)]
-    const OPTIONAL_EFFECTIVE_USER_FAILURE_PROGRAM: &str = r#"#!/bin/sh
+    const TABLE_CATALOG_PROGRAM: &str = r#"#!/bin/sh
 eof=$(printf '\004')
 while IFS= read -r line; do
   case "$line" in
+    ";"|"") continue ;;
     *"$eof"*) exit 0 ;;
     *"SET SESSION autocommit=1, completion_type=NO_CHAIN"*|*"SET SESSION TRANSACTION READ ONLY"*) ;;
     *__sabiql_session_marker*)
       marker=$(printf '%s\n' "$line" | sed "s/.*SELECT '\([^']*\)' AS __sabiql_session_marker.*/\1/")
       printf '%s\n' '<resultset><row><field name="__sabiql_session_marker">'"$marker"'</field><field name="__sabiql_sql_mode">STRICT_TRANS_TABLES</field></row></resultset>'
       ;;
-    *__sabiql_probe*)
+    *__sabiql_probe*"CURRENT_USER() AS __sabiql_effective_user"*)
       marker=$(printf '%s\n' "$line" | sed "s/.*SELECT '\([^']*\)' AS __sabiql_probe.*/\1/")
-      printf '%s\n' '<resultset><row><field name="__sabiql_probe">'"$marker"'</field><field name="__sabiql_server_version">8.4.10</field><field name="__sabiql_lower_case_table_names">0</field></row></resultset>'
+      printf '%s\n' '<resultset><row><field name="__sabiql_probe">'"$marker"'</field><field name="__sabiql_server_version">8.4.10</field><field name="__sabiql_lower_case_table_names">0</field><field name="__sabiql_effective_user">app@localhost</field></row></resultset>'
       ;;
-    *"SELECT TABLES"*)
+    *"FROM INFORMATION_SCHEMA.TABLES"*)
       printf '%s\n' '<resultset><row><field name="TABLE_SCHEMA">app</field><field name="TABLE_NAME">users</field><field name="TABLE_TYPE">BASE TABLE</field><field name="TABLE_ROWS">1</field><field name="TABLE_COMMENT"></field><field name="ENGINE">InnoDB</field><field name="ROW_FORMAT">Dynamic</field><field name="TABLE_COLLATION">utf8mb4_bin</field><field name="CREATE_OPTIONS"></field></row></resultset>'
+      exit 1
       ;;
-    *"SELECT CURRENT_USER()"*)
-      case "$line" in
-        *sabiql_hang*) read -r ignored ;;
-        *) printf '%s\n' 'ERROR 1142 (42000): access denied' >&2; exit 1 ;;
-      esac
-      ;;
+    *) exit 2 ;;
   esac
 done
 "#;
