@@ -6,6 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use crate::app::policy::sql::statement_classifier::{self, StatementKind};
 use crate::app::ports::outbound::DbOperationError;
 use crate::domain::{CommandTag, QueryResult, QuerySource, RefreshScope, WriteExecutionResult};
 
@@ -512,7 +513,7 @@ impl PostgresAdapter {
 
         for (mut sql, output) in statements.into_iter().zip(segments) {
             if output.is_empty() {
-                break;
+                continue;
             }
             let statement = sql;
             let mut words =
@@ -556,7 +557,14 @@ impl PostgresAdapter {
                 _ => {
                     let scope = match first.as_str() {
                         // RETURNING produces CSV instead of a completion tag.
-                        "insert" | "update" | "delete" | "merge" | "with" => RefreshScope::Data,
+                        "insert" | "update" | "delete" | "merge" => RefreshScope::Data,
+                        "with" => Self::parse_aggregate_command_tag(output, statement).map_or_else(
+                            || match statement_classifier::classify(statement) {
+                                StatementKind::Select => RefreshScope::None,
+                                _ => RefreshScope::Data,
+                            },
+                            |tag| tag.refresh_scope(),
+                        ),
                         "select" | "values" | "table" if !output.starts_with("SELECT ") => {
                             RefreshScope::None
                         }

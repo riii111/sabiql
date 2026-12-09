@@ -279,6 +279,8 @@ mod multi_statement_boundaries {
                 for (statements, expected) in [
                     (format!("CREATE TABLE {relation}(v int); SELECT 1; COMMIT"), RefreshScope::Metadata),
                     (format!("INSERT INTO {relation} VALUES (7); SELECT 1; COMMIT"), RefreshScope::Data),
+                    (format!("WITH changed AS (INSERT INTO {relation} VALUES (10) RETURNING v) SELECT v FROM changed; COMMIT"), RefreshScope::Data),
+                    ("WITH x AS (SELECT 1 AS n) SELECT n FROM x; COMMIT".into(), RefreshScope::None),
                     (format!("COMMIT; BEGIN; INSERT INTO {relation} VALUES (8)"), RefreshScope::None),
                     (format!("SAVEPOINT before_insert; INSERT INTO {relation} VALUES (9); ROLLBACK TO before_insert; COMMIT"), RefreshScope::None),
                 ] {
@@ -295,8 +297,8 @@ mod multi_statement_boundaries {
                 }
                 let rows = db.adapter().execute_adhoc(db.dsn(), &format!("SELECT v FROM {relation} ORDER BY v"), AccessMode::ReadOnly)
                     .await.map_err(|err| err.to_string())?;
-                if rows.data_row_count() != 1 || rows.display_row_at(0) != Some(vec!["7".into()]) {
-                    return Err("expected only the committed insert to survive".into());
+                if rows.data_row_count() != 2 || rows.display_row_at(0) != Some(vec!["7".into()]) || rows.display_row_at(1) != Some(vec!["10".into()]) {
+                    return Err("expected only the two committed inserts to survive".into());
                 }
                 Ok(())
             })
