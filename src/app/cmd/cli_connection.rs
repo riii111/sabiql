@@ -64,12 +64,15 @@ impl CliUriTarget {
         }
         reject_ambiguous_uri_delimiters(dsn, label)?;
 
+        let parsed = Url::parse(dsn).ok();
         let endpoint = if database_type == DatabaseType::MySQL {
-            ConnectionEndpoint::MySQL(parse_mysql_dsn(dsn)?)
+            let url = parsed
+                .as_ref()
+                .ok_or(CliConnectionResolveError::InvalidUri("MySQL"))?;
+            ConnectionEndpoint::MySQL(parse_mysql_dsn(url, remainder)?)
         } else {
             ConnectionEndpoint::PostgreSQL(PostgresEndpoint::Uri(dsn.to_owned()))
         };
-        let parsed = Url::parse(dsn).ok();
         let host = parsed
             .as_ref()
             .and_then(Url::host_str)
@@ -89,110 +92,58 @@ impl CliUriTarget {
     }
 }
 
-fn parse_mysql_dsn(dsn: &str) -> Result<MySqlConnectionConfig, CliConnectionResolveError> {
-    let url = Url::parse(dsn).map_err(|_| CliConnectionResolveError::InvalidUri("MySQL"))?;
-    if url.scheme() != "mysql" {
-        return Err(CliConnectionResolveError::InvalidUri("MySQL"));
+fn parse_mysql_dsn(
+    url: &Url,
+    remainder: &str,
+) -> Result<MySqlConnectionConfig, CliConnectionResolveError> {
+    let invalid = || CliConnectionResolveError::InvalidUri("MySQL");
+    let host = url.host_str().ok_or_else(invalid)?;
+    // URL parsing normalizes dot segments. Validate the supplied database path before that can select a different database.
+    let authority_and_path = remainder.split(['?', '#']).next().unwrap_or_default();
+    let path = authority_and_path
+        .split_once('/')
+        .map_or("", |(_, path)| path);
+    let database_name = path.strip_suffix('/').unwrap_or(path);
+    if path == "/" || database_name.contains('/') {
+        return Err(invalid());
     }
-    for (key, _) in url.query_pairs() {
-        if !matches!(
-            key.as_ref(),
-            "ssl-mode"
-                | "ssl-ca"
-                | "ssl-cert"
-                | "ssl-key"
-                | "server-public-key-path"
-                | "get-server-public-key"
-                | "enable-cleartext-plugin"
-                | "transport"
-                | "transport-path"
-        ) {
-            return Err(CliConnectionResolveError::InvalidUri("MySQL"));
+    let database = (!database_name.is_empty())
+        .then(|| decode_url_component(database_name))
+        .transpose()?;
+    let mut config = MySqlConnectionConfig::new(
+        normalize_mysql_host(host),
+        url.port().unwrap_or(3306),
+        database,
+        decode_url_component(url.username())?,
+        decode_url_component(url.password().unwrap_or_default())?,
+        MySqlSslMode::default(),
+    );
+    let mut seen = std::collections::HashSet::new();
+    for (key, value) in url.query_pairs() {
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        match key.as_ref() {
+            "ssl-mode" => config.ssl_mode = value.parse().map_err(|_| invalid())?,
+            "ssl-ca" => config.ssl_ca = Some(value.into_owned()),
+            "ssl-cert" => config.ssl_cert = Some(value.into_owned()),
+            "ssl-key" => config.ssl_key = Some(value.into_owned()),
+            "server-public-key-path" => config.server_public_key_path = Some(value.into_owned()),
+            "get-server-public-key" => {
+                config.get_server_public_key = value.parse().map_err(|_| invalid())?;
+            }
+            "enable-cleartext-plugin" => {
+                config.enable_cleartext_plugin = value.parse().map_err(|_| invalid())?;
+            }
+            "transport" => config.transport = value.parse().map_err(|_| invalid())?,
+            "transport-path" => config.transport_path = Some(value.into_owned()),
+            _ => return Err(invalid()),
         }
     }
-    let host = url
-        .host_str()
-        .ok_or(CliConnectionResolveError::InvalidUri("MySQL"))?;
-    let host = normalize_mysql_host(host);
-    let username = decode_url_component(url.username())?;
-    let password = decode_url_component(url.password().unwrap_or_default())?;
-    let database = url
-        .path_segments()
-        .and_then(|mut segments| segments.next())
-        .filter(|segment| !segment.is_empty())
-        .map(decode_url_component)
-        .transpose()?;
-    let ssl_mode = url
-        .query_pairs()
-        .find_map(|(key, value)| (key == "ssl-mode").then(|| parse_ssl_mode(&value)))
-        .transpose()?
-        .unwrap_or_default();
-    let ssl_ca = ssl_mode.uses_ca().then(|| {
-        url.query_pairs()
-            .find_map(|(key, value)| (key == "ssl-ca").then(|| value.into_owned()))
-    });
-    let ssl_ca = ssl_ca.flatten();
-    let ssl_cert = url
-        .query_pairs()
-        .find_map(|(key, value)| (key == "ssl-cert").then(|| value.into_owned()));
-    let ssl_key = url
-        .query_pairs()
-        .find_map(|(key, value)| (key == "ssl-key").then(|| value.into_owned()));
-    let server_public_key_path = url
-        .query_pairs()
-        .find_map(|(key, value)| (key == "server-public-key-path").then(|| value.into_owned()));
-    let get_server_public_key = url
-        .query_pairs()
-        .find_map(|(key, value)| (key == "get-server-public-key").then(|| value.into_owned()))
-        .map(|value| match value.as_str() {
-            "true" => Ok(true),
-            "false" => Ok(false),
-            _ => Err(CliConnectionResolveError::InvalidUri("MySQL")),
-        })
-        .transpose()?
-        .unwrap_or(false);
-    let enable_cleartext_plugin = url
-        .query_pairs()
-        .find_map(|(key, value)| (key == "enable-cleartext-plugin").then(|| value.into_owned()))
-        .map(|value| match value.as_str() {
-            "true" => Ok(true),
-            "false" => Ok(false),
-            _ => Err(CliConnectionResolveError::InvalidUri("MySQL")),
-        })
-        .transpose()?
-        .unwrap_or(false);
-    let transport = url
-        .query_pairs()
-        .find_map(|(key, value)| (key == "transport").then(|| value.parse()))
-        .transpose()
-        .map_err(|_: String| CliConnectionResolveError::InvalidUri("MySQL"))?
-        .unwrap_or_default();
-    let transport_path = url
-        .query_pairs()
-        .find_map(|(key, value)| (key == "transport-path").then(|| value.into_owned()));
-
-    Ok(MySqlConnectionConfig {
-        transport,
-        transport_path,
-        host,
-        port: url.port().unwrap_or(3306),
-        database,
-        username,
-        password,
-        ssl_mode,
-        ssl_ca,
-        ssl_cert,
-        ssl_key,
-        server_public_key_path,
-        get_server_public_key,
-        enable_cleartext_plugin,
-    })
-}
-
-fn parse_ssl_mode(value: &str) -> Result<MySqlSslMode, CliConnectionResolveError> {
-    value
-        .parse()
-        .map_err(|_| CliConnectionResolveError::InvalidUri("MySQL"))
+    if !config.ssl_mode.uses_ca() {
+        config.ssl_ca = None;
+    }
+    Ok(config)
 }
 
 fn decode_url_component(value: &str) -> Result<String, CliConnectionResolveError> {
@@ -526,6 +477,41 @@ mod tests {
             let result = resolve_cli_connection_target(uri, &AcceptingValidator);
             assert!(result.is_ok(), "{uri}");
         }
+    }
+
+    #[rstest::rstest]
+    #[case("accounts/archive")]
+    #[case("accounts/../archive")]
+    #[case("accounts/%2e%2e/archive")]
+    #[case("/")]
+    fn rejects_extra_mysql_path_segments(#[case] path: &str) {
+        let uri = format!("mysql://host/{path}");
+
+        assert!(matches!(
+            resolve_cli_connection_target(&uri, &AcceptingValidator),
+            Err(CliConnectionResolveError::InvalidUri("MySQL"))
+        ));
+    }
+
+    #[test]
+    fn mysql_uri_decodes_database_once_and_uses_first_option_values() {
+        let target = resolve_cli_connection_target(
+            "mysql://host/my%252Fdb/?ssl-ca=%2Fca&ssl-mode=VERIFY_CA&ssl-mode=invalid&get-server-public-key=true&get-server-public-key=invalid",
+            &AcceptingValidator,
+        )
+        .unwrap();
+
+        let CliConnectionTarget::Uri(target) = target else {
+            panic!("expected URI")
+        };
+        let ConnectionEndpoint::MySQL(config) = target.endpoint else {
+            panic!("expected MySQL")
+        };
+        assert_eq!(target.name, "host/my%2Fdb");
+        assert_eq!(config.database.as_deref(), Some("my%2Fdb"));
+        assert_eq!(config.ssl_mode, MySqlSslMode::VerifyCa);
+        assert_eq!(config.ssl_ca.as_deref(), Some("/ca"));
+        assert!(config.get_server_public_key);
     }
 
     #[test]
