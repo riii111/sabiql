@@ -418,6 +418,14 @@ pub enum ConnectionConfig {
 }
 
 impl ConnectionConfig {
+    pub fn password_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::PostgreSQL(config) => Some(&mut config.password),
+            Self::MySQL(config) => Some(&mut config.password),
+            Self::SQLite(_) => None,
+        }
+    }
+
     pub fn database_type(&self) -> super::DatabaseType {
         match self {
             Self::PostgreSQL(_) => super::DatabaseType::PostgreSQL,

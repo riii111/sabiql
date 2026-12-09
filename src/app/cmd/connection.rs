@@ -57,6 +57,11 @@ pub(in crate::cmd) async fn save_and_connect(
     let outcome = async {
         let id = id.unwrap_or_else(ConnectionId::new);
         let mut profile = ConnectionProfile::with_id_and_config(id, name, config)?;
+        let store = connection.connection_store;
+        let still_missing_reference =
+            recover_missing_password(&mut profile, &password_update, &store)
+                .await
+                .map_err(|error| ConnectionSaveError::Store(error.to_string()))?;
         let mut mysql_lower_case_table_names = None;
         let mut metadata = None;
         match profile.database_type() {
@@ -79,9 +84,15 @@ pub(in crate::cmd) async fn save_and_connect(
             }
         }
         let target = ConnectionTarget::from_profile(&profile);
-        let store = Arc::clone(&connection.connection_store);
         let saved = run_blocking(move || {
-            save_if_active(&run_guard, run_id, || store.save(&profile, password_update))
+            save_if_active(&run_guard, run_id, || {
+                if let Some(reference) = still_missing_reference
+                    && !current_password(store.as_ref(), &profile.id, &reference)?.is_empty()
+                {
+                    return Err(ConnectionStoreError::ConcurrentModification);
+                }
+                store.save(&profile, password_update)
+            })
         })
         .await;
         match saved {
@@ -98,6 +109,46 @@ pub(in crate::cmd) async fn save_and_connect(
     outcome
         .transpose()
         .map(|outcome| Action::ConnectionSaved { run_id, outcome })
+}
+
+// An OS-store entry can reappear without changing its reference in TOML.
+async fn recover_missing_password(
+    profile: &mut ConnectionProfile,
+    update: &PasswordUpdate,
+    store: &Arc<dyn ConnectionStore>,
+) -> Result<Option<String>, ConnectionStoreError> {
+    let PasswordUpdate::KeepStored(Some(reference)) = update else {
+        return Ok(None);
+    };
+    let Some(password) = profile
+        .config
+        .password_mut()
+        .filter(|password| password.is_empty())
+    else {
+        return Ok(None);
+    };
+    let store = Arc::clone(store);
+    let id = profile.id.clone();
+    let expected = reference.clone();
+    *password = run_blocking(move || current_password(store.as_ref(), &id, &expected)).await?;
+    Ok(password.is_empty().then(|| reference.clone()))
+}
+
+fn current_password(
+    store: &dyn ConnectionStore,
+    id: &ConnectionId,
+    reference: &str,
+) -> Result<String, ConnectionStoreError> {
+    let mut current = store
+        .find_by_id(id)?
+        .filter(|stored| stored.credential_revision.as_deref() == Some(reference))
+        .ok_or(ConnectionStoreError::ConcurrentModification)?;
+    current
+        .profile
+        .config
+        .password_mut()
+        .map(std::mem::take)
+        .ok_or(ConnectionStoreError::ConcurrentModification)
 }
 
 pub(in crate::cmd) async fn probe_mysql_connection(
@@ -514,6 +565,97 @@ mod tests {
                 run.actions.into_iter().next(),
                 Some(Action::ConnectionSaved { run_id: 1, outcome: Ok(SavedConnection { metadata: Some(metadata), .. }), .. }) if metadata.database_name == "app"
             ));
+        }
+
+        #[rstest::rstest]
+        #[case(false)]
+        #[case(true)]
+        #[tokio::test]
+        async fn a_restored_password_is_probed_before_the_saved_target_can_be_activated(
+            #[case] restored_during_probe: bool,
+        ) {
+            use crate::domain::connection::ConnectionProfile;
+            use crate::ports::outbound::connection_store::StoredProfile;
+            let id = ConnectionId::new();
+            let mut edited = postgres_config();
+            edited.password_mut().unwrap().clear();
+            let expected_endpoint = if restored_during_probe {
+                ConnectionEndpoint::from(&edited)
+            } else {
+                ConnectionEndpoint::from(&postgres_config())
+            };
+            let mut provider = MockMetadataProvider::new();
+            provider
+                .expect_fetch_metadata()
+                .with(eq(expected_endpoint.clone()))
+                .once()
+                .returning(|_| Ok(DatabaseMetadata::new("app".to_owned())));
+            let mut store = MockConnectionStore::new();
+            let mut passwords = if restored_during_probe {
+                vec!["", "secret"]
+            } else {
+                vec!["secret"]
+            }
+            .into_iter();
+            store
+                .expect_find_by_id()
+                .with(eq(id.clone()))
+                .times(passwords.len())
+                .returning(move |id| {
+                    let mut config = postgres_config();
+                    *config.password_mut().unwrap() = passwords.next().unwrap().into();
+                    Ok(Some(StoredProfile {
+                        profile: ConnectionProfile::with_id_and_config(
+                            id.clone(),
+                            "Before edit",
+                            config,
+                        )
+                        .unwrap(),
+                        credential_revision: Some("existing".into()),
+                    }))
+                });
+            store
+                .expect_save()
+                .times(usize::from(!restored_during_probe))
+                .returning(|profile, _| {
+                    assert_eq!(profile.name.as_str(), "Renamed");
+                    assert_eq!(profile.config.as_postgres().unwrap().password, "secret");
+                    Ok(())
+                });
+
+            let (tx, mut rx) = mpsc::channel(8);
+            let runner = test_fixtures::make_runner(
+                Arc::new(provider),
+                Arc::new(MockQueryExecutor::new()),
+                Arc::new(store),
+                tx,
+            );
+            let run = test_fixtures::run_one_effect(
+                &runner,
+                Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::KeepStored(Some("existing".into())),
+                    id: Some(id),
+                    name: "Renamed".into(),
+                    config: Box::new(edited),
+                    run_id: 1,
+                    run_guard: test_fixtures::active_connection_save_guard(1),
+                },
+                AppState::new("test".into()),
+                &mut rx,
+                Some(std::time::Duration::from_secs(2)),
+            )
+            .await
+            .unwrap();
+
+            if restored_during_probe {
+                assert!(
+                    matches!(run.actions.first(), Some(Action::ConnectionSaved {outcome: Err(ConnectionSaveError::Store(error)), ..}) if error == &ConnectionStoreError::ConcurrentModification.to_string())
+                );
+            } else {
+                assert!(
+                    matches!(run.actions.first(), Some(Action::ConnectionSaved {outcome: Ok(saved), ..}) if *saved.target.endpoint == expected_endpoint && saved.target.name == "Renamed")
+                );
+            }
         }
 
         #[tokio::test]
