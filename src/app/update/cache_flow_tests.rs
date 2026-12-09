@@ -284,6 +284,8 @@ fn open_er_diagram(driver: &mut CacheFlowDriver, tables: &[&str]) {
 
 mod completion {
     use super::*;
+    use crate::ports::outbound::DbOperationError;
+    use crate::update::action::InputTarget;
 
     #[test]
     fn prefetches_referenced_table_then_offers_its_columns() {
@@ -310,14 +312,12 @@ mod completion {
         driver.dispatch(Action::TableDetailsCached {
             endpoint: fetch.endpoint,
             run_id: fetch.run_id,
-            outcome: Err(crate::ports::outbound::DbOperationError::ConnectionLost(
-                "disconnected".into(),
-            )),
+            outcome: Err(DbOperationError::ConnectionLost("disconnected".into())),
         });
 
         for ch in ['e', 'm', 'a'] {
             driver.dispatch(Action::TextInput {
-                target: crate::update::action::InputTarget::SqlModal,
+                target: InputTarget::SqlModal,
                 ch,
             });
             driver.now = driver
