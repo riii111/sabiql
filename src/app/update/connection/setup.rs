@@ -36,10 +36,12 @@ pub(in crate::update) fn open_modal_connection_setup(state: &mut AppState) -> Ve
 pub(in crate::update) fn connection_edit_loaded(
     state: &mut AppState,
     profile: &ConnectionProfile,
+    credential_revision: Option<String>,
 ) -> Vec<Effect> {
     state.session.cancel_connection_save_and_disconnect();
     let cancel_effects = cancel_connection_task_effects(state);
     state.connection_setup = ConnectionSetupState::from(profile);
+    state.connection_setup.password_update = PasswordUpdate::KeepStored(credential_revision);
     state.modal.set_mode(InputMode::ConnectionSetup);
     cancel_effects
 }
@@ -98,7 +100,7 @@ pub(in crate::update) fn connection_setup_save(state: &mut AppState) -> Vec<Effe
         &state.query,
         vec![Effect::SaveAndConnect {
             id: state.connection_setup.editing_id().cloned(),
-            password_update: state.connection_setup.password_update,
+            password_update: state.connection_setup.password_update.clone(),
             name: state
                 .connection_setup
                 .input(ConnectionField::Name)
@@ -106,7 +108,7 @@ pub(in crate::update) fn connection_setup_save(state: &mut AppState) -> Vec<Effe
                 .content()
                 .trim()
                 .to_string(),
-            config,
+            config: Box::new(config),
             run_id,
             run_guard,
         }],
@@ -284,7 +286,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::domain::connection::{ConnectionConfig, SslMode};
+    use crate::domain::connection::SslMode;
     use crate::domain::{ConnectionId, DatabaseType};
     use crate::model::er_state::ErStatus;
     use crate::test_support::endpoint;
@@ -949,9 +951,9 @@ mod tests {
             assert!(matches!(
                 effects.as_slice(),
                 [Effect::CancelTrackedTasks, Effect::SaveAndConnect {
-                    config: ConnectionConfig::PostgreSQL(config),
+                    config,
                     ..
-                }] if config.ssl_mode == SslMode::Require
+                }] if config.as_postgres().is_some_and(|config| config.ssl_mode == SslMode::Require)
             ));
         }
 
@@ -959,14 +961,14 @@ mod tests {
         fn editing_a_name_preserves_the_password_and_clearing_the_password_replaces_it() {
             let profile = create_profile("Original");
             let mut state = AppState::new("test".into());
-            state.connection_setup = ConnectionSetupState::from(&profile);
+            connection_edit_loaded(&mut state, &profile, Some("revision".into()));
             state.connection_setup.focused_field = ConnectionField::Name;
             insert_form_value(&mut state.connection_setup, "2");
             let effects = connection_setup_save(&mut state);
             assert!(effects.iter().any(|effect| matches!(
                 effect,
                 Effect::SaveAndConnect {
-                    password_update: PasswordUpdate::KeepStored,
+                    password_update: PasswordUpdate::KeepStored(_),
                     ..
                 }
             )));
@@ -979,7 +981,7 @@ mod tests {
                 None,
             );
             let effects = connection_setup_save(&mut state);
-            assert!(effects.iter().any(|effect| matches!(effect, Effect::SaveAndConnect { password_update: PasswordUpdate::UseInput, config: ConnectionConfig::PostgreSQL(pg), .. } if pg.password.is_empty())));
+            assert!(effects.iter().any(|effect| matches!(effect, Effect::SaveAndConnect { password_update: PasswordUpdate::UseInput, config, .. } if config.as_postgres().is_some_and(|pg| pg.password.is_empty()))));
         }
 
         #[test]
@@ -1013,13 +1015,13 @@ mod tests {
                 effects.as_slice(),
                 [Effect::CancelTrackedTasks, Effect::SaveAndConnect {
                     name,
-                    config: ConnectionConfig::PostgreSQL(config),
+                    config,
                     ..
                 }] if name == "test-db"
-                    && config.host == "localhost"
+                    && config.as_postgres().is_some_and(|config| config.host == "localhost"
                     && config.database == "mydb"
                     && config.username == "postgres"
-                    && config.password == "  pass  "
+                    && config.password == "  pass  ")
             ));
         }
 
@@ -1339,7 +1341,7 @@ mod tests {
         fn loading_edit_clears_pending_probe() {
             let mut state = state_with_pending_mysql_probe();
 
-            let effects = connection_edit_loaded(&mut state, &create_profile("edited"));
+            let effects = connection_edit_loaded(&mut state, &create_profile("edited"), None);
 
             assert!(state.session.pending_mysql_connection_probe().is_none());
             assert!(matches!(effects.as_slice(), [Effect::CancelConnectionTask]));
@@ -1349,7 +1351,7 @@ mod tests {
         fn loading_edit_retries_interrupted_table_detail() {
             let mut state = state_with_interrupted_table_detail();
 
-            let effects = connection_edit_loaded(&mut state, &create_profile("edited"));
+            let effects = connection_edit_loaded(&mut state, &create_profile("edited"), None);
 
             assert!(state.session.pending_mysql_connection_probe().is_none());
             assert_table_detail_retry(&effects);

@@ -202,7 +202,7 @@ impl EffectRunner {
                         password_update,
                         id,
                         name,
-                        config,
+                        config: *config,
                         run_id,
                         run_guard,
                     },
@@ -217,15 +217,10 @@ impl EffectRunner {
                 );
                 self.connection_task.replace(self.report(task)).await;
             }
-            Effect::LoadConnectionProfile {
-                id,
-                purpose,
-                run_id,
-            } => {
+            Effect::LoadConnectionProfile { id, run_id } => {
                 self.spawn_report(cmd_connection::load_connection_profile(
                     Arc::clone(&self.connection.connection_store),
                     id,
-                    purpose,
                     run_id,
                 ));
             }
@@ -1740,7 +1735,7 @@ mod tests {
                         password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "old".to_string(),
-                        config: mysql_config(),
+                        config: Box::new(mysql_config()),
                         run_id: 1,
                         run_guard: test_fixtures::active_connection_save_guard(1),
                     }],
@@ -1850,10 +1845,10 @@ mod tests {
                         password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "Local".to_string(),
-                        config: ConnectionConfig::SQLite(
+                        config: Box::new(ConnectionConfig::SQLite(
                             SqliteConnectionConfig::new(path.to_string_lossy().to_string())
                                 .unwrap(),
-                        ),
+                        )),
                         run_id,
                         run_guard,
                     }],
@@ -1902,7 +1897,7 @@ mod tests {
                         password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "PostgreSQL".to_string(),
-                        config: postgres_config(),
+                        config: Box::new(postgres_config()),
                         run_id: 1,
                         run_guard: test_fixtures::active_connection_save_guard(1),
                     }],

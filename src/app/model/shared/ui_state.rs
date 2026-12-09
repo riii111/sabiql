@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use super::focused_pane::FocusedPane;
+use crate::domain::ConnectionId;
+use crate::model::connection::list::ProfileLoadPurpose;
 
 use super::help::HelpState;
 use super::inspector_tab::InspectorTab;
@@ -155,7 +157,8 @@ pub struct UiState {
     // scroll_max_offset may temporarily return the full content width.
     pub explorer_content_width: usize,
 
-    pub(crate) profile_load: super::async_run::AsyncRun,
+    profile_load: super::async_run::AsyncRun,
+    requested_profile: Option<(ConnectionId, ProfileLoadPurpose)>,
     connection_list_selected: usize,
     connection_list_scroll_offset: usize,
     connection_list_pane_height: u16,
@@ -419,10 +422,41 @@ impl UiState {
         }
     }
 
+    pub(crate) fn request_profile(
+        &mut self,
+        id: &ConnectionId,
+        purpose: ProfileLoadPurpose,
+    ) -> Option<u64> {
+        if let Some((pending_id, pending_purpose)) = &mut self.requested_profile
+            && pending_id == id
+        {
+            *pending_purpose = purpose;
+            return None;
+        }
+        self.requested_profile = Some((id.clone(), purpose));
+        Some(self.profile_load.begin())
+    }
+
+    pub(crate) fn cancel_profile_load(&mut self) {
+        self.profile_load.clear_active();
+        self.requested_profile = None;
+    }
+
+    pub(crate) fn finish_profile_load(
+        &mut self,
+        run_id: u64,
+    ) -> Option<(ConnectionId, ProfileLoadPurpose)> {
+        if !self.profile_load.is_current(run_id) {
+            return None;
+        }
+        self.profile_load.clear_active();
+        self.requested_profile.take()
+    }
+
     pub fn set_connection_list_selection(&mut self, index: Option<usize>) {
         if let Some(i) = index {
             if self.connection_list_selected != i {
-                self.profile_load.clear_active();
+                self.cancel_profile_load();
             }
             self.connection_list_scroll_offset = clamp_scroll_offset(
                 i,
@@ -431,7 +465,7 @@ impl UiState {
             );
             self.connection_list_selected = i;
         } else {
-            self.profile_load.clear_active();
+            self.cancel_profile_load();
             self.connection_list_selected = 0;
             self.connection_list_scroll_offset = 0;
         }

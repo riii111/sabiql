@@ -16,8 +16,7 @@ use crate::ports::outbound::{
     PgServiceEntryReader, ServiceFileError, SqlitePathValidator,
 };
 use crate::update::action::{
-    Action, ConnectionSaveError, ConnectionTarget, ConnectionsLoadedPayload, ProfileLoadPurpose,
-    SavedConnection,
+    Action, ConnectionSaveError, ConnectionTarget, ConnectionsLoadedPayload, SavedConnection,
 };
 
 fn save_if_active<T>(
@@ -120,22 +119,15 @@ pub(in crate::cmd) async fn probe_mysql_connection(
 pub(in crate::cmd) async fn load_connection_profile(
     store: Arc<dyn ConnectionStore>,
     id: ConnectionId,
-    purpose: ProfileLoadPurpose,
     run_id: u64,
 ) -> Action {
-    let selected = id.clone();
-    let outcome = run_blocking(move || match store.find_by_id(&selected) {
+    let outcome = run_blocking(move || match store.find_by_id(&id) {
         Ok(Some(profile)) => Ok(Box::new(profile)),
-        Ok(None) => Err(ConnectionStoreError::NotFound(selected.to_string()).to_string()),
+        Ok(None) => Err(ConnectionStoreError::NotFound(id.to_string()).to_string()),
         Err(error) => Err(error.to_string()),
     })
     .await;
-    Action::ConnectionProfileLoaded {
-        id,
-        run_id,
-        purpose,
-        outcome,
-    }
+    Action::ConnectionProfileLoaded { run_id, outcome }
 }
 
 pub(in crate::cmd) async fn load_connections(
@@ -310,7 +302,7 @@ mod tests {
                     password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "MySQL".to_string(),
-                    config: mysql_config(Some("app")),
+                    config: Box::new(mysql_config(Some("app"))),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -359,7 +351,7 @@ mod tests {
                     password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "MySQL".to_string(),
-                    config: mysql_config(None),
+                    config: Box::new(mysql_config(None)),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -416,7 +408,7 @@ mod tests {
                         password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "MySQL".to_string(),
-                        config: mysql_config(Some("app")),
+                        config: Box::new(mysql_config(Some("app"))),
                         run_id: 1,
                         run_guard,
                     }],
@@ -464,7 +456,7 @@ mod tests {
                         password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "PostgreSQL".to_string(),
-                        config: postgres_config(),
+                        config: Box::new(postgres_config()),
                         run_id: 1,
                         run_guard,
                     }],
@@ -507,7 +499,7 @@ mod tests {
                     password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "PostgreSQL".to_string(),
-                    config: postgres_config(),
+                    config: Box::new(postgres_config()),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -554,7 +546,7 @@ mod tests {
                     password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "PostgreSQL".to_string(),
-                    config: postgres_config(),
+                    config: Box::new(postgres_config()),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -661,9 +653,9 @@ mod tests {
                     password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "Local".to_string(),
-                    config: ConnectionConfig::SQLite(
+                    config: Box::new(ConnectionConfig::SQLite(
                         SqliteConnectionConfig::new(input_path).unwrap(),
-                    ),
+                    )),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -712,9 +704,9 @@ mod tests {
                             password_update: PasswordUpdate::UseInput,
                             id: None,
                             name: "Local".to_string(),
-                            config: ConnectionConfig::SQLite(
+                            config: Box::new(ConnectionConfig::SQLite(
                                 SqliteConnectionConfig::new(path).unwrap(),
-                            ),
+                            )),
                             run_id: 1,
                             run_guard,
                         },
@@ -756,9 +748,9 @@ mod tests {
                     password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "Local".to_string(),
-                    config: ConnectionConfig::SQLite(
+                    config: Box::new(ConnectionConfig::SQLite(
                         SqliteConnectionConfig::new(path_str).unwrap(),
-                    ),
+                    )),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -860,7 +852,6 @@ mod tests {
 
     mod load_connection_for_edit {
         use super::*;
-        use crate::update::action::ProfileLoadPurpose;
 
         #[tokio::test]
         async fn missing_connection_returns_display_error() {
@@ -882,7 +873,6 @@ mod tests {
                 &runner,
                 Effect::LoadConnectionProfile {
                     run_id: 1,
-                    purpose: ProfileLoadPurpose::Edit,
                     id: ConnectionId::from_string("id"),
                 },
                 AppState::new("test".to_string()),

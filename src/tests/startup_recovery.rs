@@ -1,7 +1,9 @@
 use sabiql_app::domain::connection::{ConnectionId, ConnectionProfile};
 use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::input_mode::InputMode;
-use sabiql_app::ports::outbound::connection_store::{PasswordUpdate, SecretStoreFailure};
+use sabiql_app::ports::outbound::connection_store::{
+    PasswordUpdate, SecretStoreFailure, StoredProfile,
+};
 use sabiql_app::ports::outbound::{
     ConnectionStore, ConnectionStoreError, PgServiceEntryReader, ServiceFileContents,
     ServiceFileError,
@@ -20,10 +22,7 @@ impl ConnectionStore for Store {
     fn delete(&self, _: &ConnectionId) -> Result<(), ConnectionStoreError> {
         panic!("startup must not delete")
     }
-    fn find_by_id(
-        &self,
-        _: &ConnectionId,
-    ) -> Result<Option<ConnectionProfile>, ConnectionStoreError> {
+    fn find_by_id(&self, _: &ConnectionId) -> Result<Option<StoredProfile>, ConnectionStoreError> {
         panic!("startup only loads")
     }
 }

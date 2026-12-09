@@ -6,7 +6,7 @@ use crate::domain::query_history::QueryHistoryScope;
 use crate::domain::{ErTableInfo, QueryResult};
 use crate::model::browse::session::ConnectionSaveGuard;
 use crate::ports::outbound::{AccessMode, AppSettings};
-use crate::update::action::{ConnectionTarget, CopyTarget, ProfileLoadPurpose};
+use crate::update::action::{ConnectionTarget, CopyTarget};
 
 #[derive(Debug, Clone)]
 pub enum Effect {
@@ -16,7 +16,7 @@ pub enum Effect {
         password_update: PasswordUpdate,
         id: Option<ConnectionId>,
         name: String,
-        config: ConnectionConfig,
+        config: Box<ConnectionConfig>,
         run_id: u64,
         run_guard: Arc<ConnectionSaveGuard>,
     },
@@ -26,7 +26,6 @@ pub enum Effect {
     },
     LoadConnectionProfile {
         id: ConnectionId,
-        purpose: ProfileLoadPurpose,
         run_id: u64,
     },
     LoadConnections,

@@ -4,7 +4,7 @@
 // - Perform I/O operations
 // - Spawn async tasks
 
-use crate::update::action::ProfileLoadPurpose;
+use crate::model::connection::list::ProfileLoadPurpose;
 use std::time::Instant;
 
 use super::{
@@ -197,12 +197,9 @@ pub(in crate::update) fn route(state: &mut AppState, action: Action, now: Instan
             run_id,
             outcome,
         } => connection::lifecycle::mysql_connection_probed(state, target, run_id, outcome),
-        Action::ConnectionProfileLoaded {
-            id,
-            run_id,
-            purpose,
-            outcome,
-        } => connection::selector::profile_loaded(state, id, run_id, purpose, outcome),
+        Action::ConnectionProfileLoaded { run_id, outcome } => {
+            connection::selector::profile_loaded(state, run_id, outcome)
+        }
         Action::CloseConnectionError => connection::error::close_connection_error(state),
         Action::ToggleConnectionErrorDetails => {
             state.connection_error.toggle_details();

@@ -606,7 +606,6 @@ fn base_from_profile(profile: &ConnectionProfile) -> ConnectionSetupState {
         name: TextInputState::new(name, name.chars().count()),
         is_first_run: false,
         editing_id: Some(profile.id.clone()),
-        password_update: PasswordUpdate::KeepStored,
         ..ConnectionSetupState::default()
     }
 }

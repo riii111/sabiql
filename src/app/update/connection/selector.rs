@@ -1,5 +1,7 @@
 use crate::domain::connection::ConnectionProfile;
-use crate::update::action::{ConnectionTarget, ProfileLoadPurpose};
+use crate::model::connection::list::ProfileLoadPurpose;
+use crate::ports::outbound::connection_store::StoredProfile;
+use crate::update::action::ConnectionTarget;
 use std::time::Instant;
 
 use crate::cmd::effect::Effect;
@@ -11,14 +13,14 @@ use crate::update::connection::helpers::reset_active_connection_state;
 use crate::update::query_context::termination_effects;
 
 pub(in crate::update) fn open_modal_connection_selector(state: &mut AppState) -> Vec<Effect> {
-    state.ui.profile_load.clear_active();
+    state.ui.cancel_profile_load();
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
     vec![Effect::LoadConnections]
 }
 
 pub(in crate::update) fn request_delete_selected_connection(state: &mut AppState) -> Vec<Effect> {
-    state.ui.profile_load.clear_active();
+    state.ui.cancel_profile_load();
     use crate::model::connection::list::ConnectionListItem;
     let selected_idx = state.ui.connection_list_selected();
     let profile_idx = match state.connection_list_items().get(selected_idx) {
@@ -122,32 +124,24 @@ pub(in crate::update) fn load_selected_profile(
     state: &mut AppState,
     purpose: ProfileLoadPurpose,
 ) -> Vec<Effect> {
-    if state.ui.profile_load.active_id().is_some() {
-        return vec![];
-    }
     let Some(profile) = selected_profile(state) else {
         return vec![];
     };
     let id = profile.id.clone();
-    let run_id = state.ui.profile_load.begin();
-    vec![Effect::LoadConnectionProfile {
-        id,
-        purpose,
-        run_id,
-    }]
+    let Some(run_id) = state.ui.request_profile(&id, purpose) else {
+        return vec![];
+    };
+    vec![Effect::LoadConnectionProfile { id, run_id }]
 }
 
 pub(in crate::update) fn profile_loaded(
     state: &mut AppState,
-    id: ConnectionId,
     run_id: u64,
-    purpose: ProfileLoadPurpose,
-    outcome: Result<Box<ConnectionProfile>, String>,
+    outcome: Result<Box<StoredProfile>, String>,
 ) -> Vec<Effect> {
-    if !state.ui.profile_load.is_current(run_id) {
+    let Some((id, purpose)) = state.ui.finish_profile_load(run_id) else {
         return vec![];
-    }
-    state.ui.profile_load.clear_active();
+    };
     if state.input_mode() != InputMode::ConnectionSelector
         || selected_profile(state).is_none_or(|profile| profile.id != id)
     {
@@ -161,10 +155,17 @@ pub(in crate::update) fn profile_loaded(
         }
     };
     match purpose {
-        ProfileLoadPurpose::Edit => super::setup::connection_edit_loaded(state, &profile),
+        ProfileLoadPurpose::Edit => super::setup::connection_edit_loaded(
+            state,
+            &profile.profile,
+            profile.credential_revision,
+        ),
         ProfileLoadPurpose::Connect => {
             state.modal.set_mode(InputMode::Normal);
-            super::lifecycle::switch_connection(state, ConnectionTarget::from_profile(&profile))
+            super::lifecycle::switch_connection(
+                state,
+                ConnectionTarget::from_profile(&profile.profile),
+            )
         }
     }
 }

@@ -1,3 +1,4 @@
+use crate::model::connection::list::ProfileLoadPurpose;
 use crate::update::connection::selector::load_selected_profile;
 use std::sync::Arc;
 
@@ -5,9 +6,7 @@ use crate::cmd::effect::Effect;
 use crate::domain::connection::ConnectionEndpoint;
 use crate::model::app_state::AppState;
 use crate::model::shared::input_mode::InputMode;
-use crate::update::action::{
-    ConnectionTarget, ConnectionsLoadedPayload, ListMotion, ProfileLoadPurpose,
-};
+use crate::update::action::{ConnectionTarget, ConnectionsLoadedPayload, ListMotion};
 use crate::update::connection::lifecycle::switch_connection;
 
 pub(in crate::update) fn list_select_connection_list(
@@ -325,6 +324,7 @@ mod tests {
 
     mod confirm_connection_selection {
         use super::*;
+        use crate::ports::outbound::connection_store::StoredProfile;
 
         fn create_test_profile_with_id(name: &str, id: ConnectionId) -> ConnectionProfile {
             ConnectionProfile::with_id_postgres(
@@ -341,14 +341,7 @@ mod tests {
         }
 
         fn finish_selected_lookup(state: &mut AppState, effects: &[Effect]) -> Vec<Effect> {
-            let [
-                Effect::LoadConnectionProfile {
-                    id,
-                    purpose,
-                    run_id,
-                },
-            ] = effects
-            else {
+            let [Effect::LoadConnectionProfile { id, run_id }] = effects else {
                 panic!("expected a profile lookup")
             };
             let profile = state
@@ -360,10 +353,11 @@ mod tests {
             route(
                 state,
                 Action::ConnectionProfileLoaded {
-                    id: id.clone(),
-                    purpose: *purpose,
                     run_id: *run_id,
-                    outcome: Ok(Box::new(profile)),
+                    outcome: Ok(Box::new(StoredProfile {
+                        profile,
+                        credential_revision: None,
+                    })),
                 },
                 Instant::now(),
             )
@@ -483,6 +477,34 @@ mod tests {
                     .iter()
                     .any(|e| matches!(e, Effect::FetchMetadata { .. }))
             );
+        }
+
+        #[rstest::rstest]
+        #[case(
+            ProfileLoadPurpose::Edit,
+            ProfileLoadPurpose::Connect,
+            InputMode::Normal
+        )]
+        #[case(
+            ProfileLoadPurpose::Connect,
+            ProfileLoadPurpose::Edit,
+            InputMode::ConnectionSetup
+        )]
+        fn repeated_selection_uses_one_lookup_and_applies_the_latest_intent(
+            #[case] first: ProfileLoadPurpose,
+            #[case] latest: ProfileLoadPurpose,
+            #[case] expected_mode: InputMode,
+        ) {
+            let mut state = AppState::new("test".into());
+            state.set_connections(vec![create_test_profile("saved")]);
+            state.modal.set_mode(InputMode::ConnectionSelector);
+            let effects = load_selected_profile(&mut state, first);
+
+            assert!(load_selected_profile(&mut state, first).is_empty());
+            assert!(load_selected_profile(&mut state, latest).is_empty());
+            finish_selected_lookup(&mut state, &effects);
+
+            assert_eq!(state.input_mode(), expected_mode);
         }
 
         #[test]

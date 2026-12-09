@@ -1,4 +1,5 @@
 use crate::ports::outbound::ClipboardOutcome;
+use crate::ports::outbound::connection_store::StoredProfile;
 use std::sync::Arc;
 
 use crate::domain::connection::{
@@ -301,12 +302,6 @@ pub struct ConnectionsLoadedPayload {
     pub service_load_warning: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProfileLoadPurpose {
-    Connect,
-    Edit,
-}
-
 #[derive(Debug, Clone)]
 pub struct ConnectionTarget {
     pub id: ConnectionId,
@@ -429,10 +424,8 @@ pub enum Action {
         outcome: Result<u8, DbOperationError>,
     },
     ConnectionProfileLoaded {
-        id: ConnectionId,
         run_id: u64,
-        purpose: ProfileLoadPurpose,
-        outcome: Result<Box<ConnectionProfile>, String>,
+        outcome: Result<Box<StoredProfile>, String>,
     },
     CloseConnectionError,
     ToggleConnectionErrorDetails,

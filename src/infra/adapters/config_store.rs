@@ -11,7 +11,7 @@ use super::app_config_file::{
 use crate::app::model::shared::settings::{ClipboardBackend, IconMode, KeymapPreset};
 use crate::app::model::shared::theme_id::ThemeId;
 use crate::app::ports::outbound::connection_store::{
-    ConnectionStore, ConnectionStoreError, PasswordUpdate,
+    ConnectionStore, ConnectionStoreError, PasswordUpdate, StoredProfile,
 };
 use crate::app::ports::outbound::{self, AppSettings, SettingsStoreError};
 use crate::config::{
@@ -184,15 +184,27 @@ impl ConnectionStore for TomlConfigStore {
                 .into_iter()
                 .find(|entry| entry.id == profile.id.as_str())
         };
-        if password_update == PasswordUpdate::KeepStored && existing.is_none() {
-            return Err(ConnectionStoreError::ConcurrentModification);
-        }
         let old_ref = existing
             .as_ref()
             .and_then(|entry| entry.password_ref.clone());
         let mut new_ref = None;
-        let keep_reference =
-            password_update == PasswordUpdate::KeepStored && Self::password(profile).is_some();
+        let keep_reference = if let PasswordUpdate::KeepStored(expected) = password_update {
+            let previous = existing
+                .as_ref()
+                .ok_or(ConnectionStoreError::ConcurrentModification)?;
+            if expected != old_ref
+                || (old_ref.is_none()
+                    && previous
+                        .password()
+                        .zip(Self::password(profile))
+                        .is_some_and(|(stored, probed)| stored != probed))
+            {
+                return Err(ConnectionStoreError::ConcurrentModification);
+            }
+            Self::password(profile).is_some()
+        } else {
+            false
+        };
         let password = if keep_reference {
             existing.as_ref().and_then(ConnectionConfigEntry::password)
         } else {
@@ -246,10 +258,7 @@ impl ConnectionStore for TomlConfigStore {
         Ok(())
     }
 
-    fn find_by_id(
-        &self,
-        id: &ConnectionId,
-    ) -> Result<Option<ConnectionProfile>, ConnectionStoreError> {
+    fn find_by_id(&self, id: &ConnectionId) -> Result<Option<StoredProfile>, ConnectionStoreError> {
         let Some(config) = self.read::<ConnectionStoreError>()? else {
             return Ok(None);
         };
@@ -260,9 +269,13 @@ impl ConnectionStore for TomlConfigStore {
             .find(|entry| entry.id == id.as_str())
             .map(|entry| {
                 let password = self.password_for_entry(entry)?;
-                entry
+                let profile = entry
                     .to_profile_with_password(password)
-                    .map_err(ConnectionStoreError::InvalidProfile)
+                    .map_err(ConnectionStoreError::InvalidProfile)?;
+                Ok(StoredProfile {
+                    profile,
+                    credential_revision: entry.password_ref.clone(),
+                })
             })
             .transpose()
     }
@@ -700,7 +713,10 @@ ssl_mode = "prefer"
                     .is_empty()
             );
             let reloaded = store.find_by_id(&profile.id).unwrap().unwrap();
-            assert_eq!(reloaded.config.as_postgres().unwrap().password, "testpass");
+            assert_eq!(
+                reloaded.profile.config.as_postgres().unwrap().password,
+                "testpass"
+            );
         }
 
         #[test]
@@ -729,6 +745,7 @@ ssl_mode = "prefer"
                     .find_by_id(&profile.id)
                     .unwrap()
                     .unwrap()
+                    .profile
                     .config
                     .as_mysql()
                     .unwrap()
@@ -780,6 +797,7 @@ ssl_mode = "prefer"
                     .find_by_id(&profile.id)
                     .unwrap()
                     .unwrap()
+                    .profile
                     .config
                     .as_postgres()
                     .unwrap()
@@ -823,7 +841,8 @@ ssl_mode = "prefer"
             let profile = store
                 .find_by_id(&ConnectionId::from_string("legacy-one"))
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .profile;
 
             store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
@@ -865,6 +884,7 @@ ssl_mode = "prefer"
                     .find_by_id(&profile.id)
                     .unwrap()
                     .unwrap()
+                    .profile
                     .config
                     .as_postgres()
                     .unwrap()
@@ -981,6 +1001,7 @@ ssl_mode = "prefer"
                     .find_by_id(&profile.id)
                     .unwrap()
                     .unwrap()
+                    .profile
                     .config
                     .as_postgres()
                     .unwrap()
@@ -1028,6 +1049,7 @@ ssl_mode = "prefer"
                     .find_by_id(&profile.id)
                     .unwrap()
                     .unwrap()
+                    .profile
                     .config
                     .as_postgres()
                     .unwrap()
@@ -1141,6 +1163,7 @@ password_ref = "connection:same"
                     .find_by_id(&profile.id)
                     .unwrap()
                     .unwrap()
+                    .profile
                     .config
                     .as_postgres()
                     .unwrap()
@@ -1273,7 +1296,7 @@ password_ref = "connection:same"
             let found = store.find_by_id(&profile.id).unwrap();
 
             assert!(found.is_some());
-            assert_eq!(found.unwrap().name.as_str(), "Test");
+            assert_eq!(found.unwrap().profile.name.as_str(), "Test");
         }
 
         #[test]
@@ -1289,10 +1312,10 @@ password_ref = "connection:same"
 
     mod roundtrip {
         use super::*;
+        use crate::domain::connection::ConnectionName;
 
         #[test]
         fn listing_and_renaming_only_read_the_selected_password() {
-            use crate::domain::connection::ConnectionName;
             let dir = TempDir::new().unwrap();
             let secrets = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&dir, secrets.clone());
@@ -1305,8 +1328,13 @@ password_ref = "connection:same"
 
             assert_eq!(store.list_profiles().unwrap().len(), 2);
             let mut selected = store.find_by_id(&first.id).unwrap().unwrap();
-            selected.name = ConnectionName::new("Renamed").unwrap();
-            store.save(&selected, PasswordUpdate::KeepStored).unwrap();
+            selected.profile.name = ConnectionName::new("Renamed").unwrap();
+            store
+                .save(
+                    &selected.profile,
+                    PasswordUpdate::KeepStored(selected.credential_revision.clone()),
+                )
+                .unwrap();
 
             assert_eq!(
                 secrets.state.lock().unwrap().calls,
@@ -1315,6 +1343,37 @@ password_ref = "connection:same"
             assert_eq!(stored_reference(&store), reference);
             let reopened = store_with_secret_store(&dir, secrets);
             assert_eq!(reopened.find_by_id(&first.id).unwrap(), Some(selected));
+        }
+
+        #[test]
+        fn editing_other_fields_rejects_a_credential_rotated_since_the_form_opened() {
+            let dir = TempDir::new().unwrap();
+            let secrets = Arc::new(RecordingSecretStore::default());
+            let store = store_with_secret_store(&dir, secrets.clone());
+            let other = store_with_secret_store(&dir, secrets);
+            let mut profile = make_test_profile("Production");
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
+            let mut edited = store.find_by_id(&profile.id).unwrap().unwrap();
+            edited.profile.name = ConnectionName::new("Renamed").unwrap();
+
+            let ConnectionConfig::PostgreSQL(config) = &mut profile.config else {
+                unreachable!()
+            };
+            config.password = "rotated".into();
+            other.save(&profile, PasswordUpdate::UseInput).unwrap();
+            let result = store.save(
+                &edited.profile,
+                PasswordUpdate::KeepStored(edited.credential_revision),
+            );
+
+            assert!(matches!(
+                result,
+                Err(ConnectionStoreError::ConcurrentModification)
+            ));
+            assert_eq!(
+                store.find_by_id(&profile.id).unwrap().unwrap().profile,
+                profile
+            );
         }
 
         #[test]
@@ -1611,7 +1670,7 @@ ssl_mode = "prefer"
             assert_eq!(reopened.load_settings().unwrap().theme_id, ThemeId::Light);
             let saved = reopened.find_by_id(&profile.id).unwrap().unwrap();
             assert_eq!(
-                saved.config.as_postgres().unwrap().password,
+                saved.profile.config.as_postgres().unwrap().password,
                 "replacement-31"
             );
         }
@@ -1732,6 +1791,7 @@ ssl_mode = "prefer"
                         .find_by_id(&profile.id)
                         .unwrap()
                         .unwrap()
+                        .profile
                         .config
                         .as_postgres()
                         .unwrap()
@@ -1744,6 +1804,7 @@ ssl_mode = "prefer"
                         .find_by_id(&profile.id)
                         .unwrap()
                         .unwrap()
+                        .profile
                         .config
                         .as_postgres()
                         .unwrap()
@@ -1799,10 +1860,15 @@ ssl_mode = "prefer"
             let reference = stored_reference(&store);
             secrets.state.lock().unwrap().values.remove(&reference);
             let mut loaded = store.find_by_id(&profile.id).unwrap().unwrap();
-            loaded.name = ConnectionName::new("Renamed").unwrap();
+            loaded.profile.name = ConnectionName::new("Renamed").unwrap();
             secrets.set(&reference, "restored fake password").unwrap();
 
-            store.save(&loaded, PasswordUpdate::KeepStored).unwrap();
+            store
+                .save(
+                    &loaded.profile,
+                    PasswordUpdate::KeepStored(loaded.credential_revision.clone()),
+                )
+                .unwrap();
 
             assert_eq!(stored_reference(&store), reference);
             assert_eq!(secrets.get(&reference).unwrap(), "restored fake password");
@@ -1855,7 +1921,8 @@ ssl_mode = "prefer"
             let profile = store
                 .find_by_id(&ConnectionId::from_string("legacy"))
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .profile;
 
             let error = store.save(&profile, PasswordUpdate::UseInput).unwrap_err();
 
