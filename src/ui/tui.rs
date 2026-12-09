@@ -395,6 +395,7 @@ mod tests {
                 Some(Err(event_stream_ended())),
                 "terminal event stream ended",
             ),
+            (None, "terminal event channel closed unexpectedly"),
         ];
 
         for (event, expected) in cases {

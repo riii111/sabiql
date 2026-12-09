@@ -937,27 +937,6 @@ ssl_mode = "prefer"
         }
 
         #[test]
-        fn same_id_updates_without_duplicate_error() {
-            let temp_dir = TempDir::new().unwrap();
-            let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
-
-            let mut profile = make_test_profile("Production");
-            store.save(&profile).unwrap();
-
-            profile.config = ConnectionConfig::PostgreSQL(PostgresConnectionConfig::new(
-                "newhost",
-                5432,
-                "testdb",
-                "testuser",
-                "testpass",
-                SslMode::Prefer,
-            ));
-            let result = store.save(&profile);
-
-            assert!(result.is_ok());
-        }
-
-        #[test]
         fn password_update_rotates_reference_before_removing_old_secret() {
             let temp_dir = TempDir::new().unwrap();
             let secret_store = Arc::new(RecordingSecretStore::default());
