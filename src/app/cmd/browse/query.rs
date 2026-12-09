@@ -12,7 +12,8 @@ use crate::domain::{
 use crate::model::app_state::AppState;
 use crate::policy::mask_password;
 use crate::ports::outbound::{
-    AccessMode, CachedResultExporter, DbOperationError, QueryExecutor, QueryHistoryStore,
+    AccessMode, CachedResultExporter, DbOperationError, PreviewPage, QueryExecutor,
+    QueryHistoryStore,
 };
 use crate::update::action::{Action, CsvExport, ExplainPlan, QueryContext, WriteOutcome};
 
@@ -111,11 +112,10 @@ pub(in crate::cmd) async fn execute_preview(
     table: String,
     run_id: u64,
     context: QueryContext,
-    limit: usize,
-    offset: usize,
+    page: PreviewPage,
 ) -> Action {
     let outcome = executor
-        .execute_preview(&endpoint, &schema, &table, limit, offset)
+        .execute_preview(&endpoint, &schema, &table, page)
         .await
         .map(Arc::new);
     Action::QueryCompleted {
@@ -1074,7 +1074,7 @@ mod tests {
             mock_executor
                 .expect_execute_preview()
                 .once()
-                .returning(|_, _, _, _, _| Ok(test_fixtures::sample_query_result()));
+                .returning(|_, _, _, _| Ok(test_fixtures::sample_query_result()));
 
             let (tx, mut rx) = mpsc::channel(8);
             let runner = test_fixtures::make_runner(
@@ -1116,7 +1116,7 @@ mod tests {
             mock_executor
                 .expect_execute_preview()
                 .once()
-                .returning(|_, _, _, _, _| {
+                .returning(|_, _, _, _| {
                     Err(DbOperationError::QueryFailed("syntax error".to_string()))
                 });
 
