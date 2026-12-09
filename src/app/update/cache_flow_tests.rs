@@ -284,6 +284,8 @@ fn open_er_diagram(driver: &mut CacheFlowDriver, tables: &[&str]) {
 
 mod completion {
     use super::*;
+    use crate::ports::outbound::DbOperationError;
+    use crate::update::action::InputTarget;
 
     #[test]
     fn prefetches_referenced_table_then_offers_its_columns() {
@@ -298,6 +300,43 @@ mod completion {
         assert_eq!(fetched_before_completion, ["public.users"]);
         assert!(driver.is_cached("public.users"));
         assert!(candidate_texts(&driver.state).contains(&"email".to_string()));
+    }
+
+    #[test]
+    fn typing_after_a_disconnect_waits_for_reload_before_retrying_the_table() {
+        let mut state = postgres_state(&["users"]);
+        open_sql_modal(&mut state, "SELECT * FROM public.users WHERE ");
+        let mut driver = CacheFlowDriver::new(state);
+        driver.dispatch(Action::CompletionRequest);
+        let fetch = driver.pending_fetches.pop().unwrap();
+        driver.dispatch(Action::TableDetailsCached {
+            endpoint: fetch.endpoint,
+            run_id: fetch.run_id,
+            outcome: Err(DbOperationError::ConnectionLost("disconnected".into())),
+        });
+
+        for ch in ['e', 'm', 'a'] {
+            driver.dispatch(Action::TextInput {
+                target: InputTarget::SqlModal,
+                ch,
+            });
+            driver.now = driver
+                .state
+                .sql_modal
+                .consume_completion_debounce()
+                .unwrap();
+            driver.dispatch(Action::CompletionRequest);
+        }
+        assert_eq!(driver.fetched_tables(), ["public.users"]);
+
+        driver.dispatch(Action::ReloadMetadata);
+        driver.dispatch(Action::MetadataLoaded {
+            run_id: driver.metadata_fetch_run().unwrap(),
+            outcome: Ok(metadata(&["users"])),
+        });
+        open_sql_modal(&mut driver.state, "SELECT * FROM public.users WHERE ");
+        driver.dispatch(Action::CompletionRequest);
+        assert_eq!(driver.fetched_tables(), ["public.users", "public.users"]);
     }
 
     #[test]

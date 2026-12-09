@@ -149,26 +149,25 @@ pub(in crate::update) fn table_details_cached(
                     .fail(name, "Table not found".to_string());
             }
         }
-        Err(
-            error @ (DbOperationError::ConnectionLost(_)
-            | DbOperationError::ConnectionFailed(_)
-            | DbOperationError::ConnectionFailedWithKind { .. }),
-        ) => {
-            let tracks_er = state.table_prefetch.prefetch_tracks_er();
-            state.table_prefetch.reset_prefetch();
-            if tracks_er {
-                state.er_preparation.invalidate_run();
-            }
-            state.messages.set_error(format!(
-                "Metadata prefetch stopped: {}",
-                error.user_message()
-            ));
-            return vec![];
-        }
         Err(error) => {
-            let error = error.user_message();
+            let message = error.user_message();
             for name in remaining {
-                state.table_prefetch.fail(name, error.clone());
+                state.table_prefetch.fail(name, message.clone());
+            }
+            if matches!(
+                error,
+                DbOperationError::ConnectionLost(_)
+                    | DbOperationError::ConnectionFailed(_)
+                    | DbOperationError::ConnectionFailedWithKind { .. }
+            ) {
+                if state.table_prefetch.prefetch_tracks_er() {
+                    state.er_preparation.invalidate_run();
+                }
+                state.table_prefetch.invalidate_prefetch();
+                state
+                    .messages
+                    .set_error(format!("Metadata prefetch stopped: {message}"));
+                return vec![];
             }
         }
     }
