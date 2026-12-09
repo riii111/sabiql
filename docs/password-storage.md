@@ -16,8 +16,9 @@ see [MySQL support](mysql.md).
 
 ## Recovery
 
-A password-store error does not mean saved connections were deleted. Check the
-store's lock, permissions, service, and login session, then restart sabiql.
+The connection list opens without reading passwords. Opening or editing a
+saved connection reads only its credential. If that read fails, check the
+store's lock, permissions, service, and login session, then retry the connection.
 If a credential is missing, set a new password. Editing unrelated fields keeps
 its existing reference. Copying configuration to another machine does not copy
 OS-store credentials.

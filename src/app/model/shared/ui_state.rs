@@ -155,6 +155,7 @@ pub struct UiState {
     // scroll_max_offset may temporarily return the full content width.
     pub explorer_content_width: usize,
 
+    pub(crate) profile_load: super::async_run::AsyncRun,
     connection_list_selected: usize,
     connection_list_scroll_offset: usize,
     connection_list_pane_height: u16,
@@ -420,6 +421,9 @@ impl UiState {
 
     pub fn set_connection_list_selection(&mut self, index: Option<usize>) {
         if let Some(i) = index {
+            if self.connection_list_selected != i {
+                self.profile_load.clear_active();
+            }
             self.connection_list_scroll_offset = clamp_scroll_offset(
                 i,
                 self.connection_list_scroll_offset,
@@ -427,6 +431,7 @@ impl UiState {
             );
             self.connection_list_selected = i;
         } else {
+            self.profile_load.clear_active();
             self.connection_list_selected = 0;
             self.connection_list_scroll_offset = 0;
         }

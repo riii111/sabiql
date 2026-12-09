@@ -188,6 +188,7 @@ impl EffectRunner {
             }
 
             Effect::SaveAndConnect {
+                password_update,
                 id,
                 name,
                 config,
@@ -198,6 +199,7 @@ impl EffectRunner {
                     self.connection.clone(),
                     metadata(),
                     SaveAndConnectRequest {
+                        password_update,
                         id,
                         name,
                         config,
@@ -215,10 +217,16 @@ impl EffectRunner {
                 );
                 self.connection_task.replace(self.report(task)).await;
             }
-            Effect::LoadConnectionForEdit { id } => {
-                self.spawn_report(cmd_connection::load_connection_for_edit(
+            Effect::LoadConnectionProfile {
+                id,
+                purpose,
+                run_id,
+            } => {
+                self.spawn_report(cmd_connection::load_connection_profile(
                     Arc::clone(&self.connection.connection_store),
                     id,
+                    purpose,
+                    run_id,
                 ));
             }
             Effect::LoadConnections => {
@@ -1535,6 +1543,7 @@ mod tests {
     }
 
     mod connection_task_lifecycle {
+        use crate::ports::outbound::connection_store::PasswordUpdate;
         use std::fs;
         use std::future::pending;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1728,6 +1737,7 @@ mod tests {
             runner
                 .execute_effects(
                     vec![Effect::SaveAndConnect {
+                        password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "old".to_string(),
                         config: mysql_config(),
@@ -1837,6 +1847,7 @@ mod tests {
             runner
                 .execute_effects(
                     vec![Effect::SaveAndConnect {
+                        password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "Local".to_string(),
                         config: ConnectionConfig::SQLite(
@@ -1888,6 +1899,7 @@ mod tests {
             runner
                 .execute_effects(
                     vec![Effect::SaveAndConnect {
+                        password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "PostgreSQL".to_string(),
                         config: postgres_config(),

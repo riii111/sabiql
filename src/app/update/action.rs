@@ -301,6 +301,12 @@ pub struct ConnectionsLoadedPayload {
     pub service_load_warning: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileLoadPurpose {
+    Connect,
+    Edit,
+}
+
 #[derive(Debug, Clone)]
 pub struct ConnectionTarget {
     pub id: ConnectionId,
@@ -422,7 +428,12 @@ pub enum Action {
         run_id: u64,
         outcome: Result<u8, DbOperationError>,
     },
-    ConnectionEditLoaded(Result<Box<ConnectionProfile>, String>),
+    ConnectionProfileLoaded {
+        id: ConnectionId,
+        run_id: u64,
+        purpose: ProfileLoadPurpose,
+        outcome: Result<Box<ConnectionProfile>, String>,
+    },
     CloseConnectionError,
     ToggleConnectionErrorDetails,
     CopyConnectionError,

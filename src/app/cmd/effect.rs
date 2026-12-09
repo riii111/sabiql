@@ -1,3 +1,4 @@
+use crate::ports::outbound::connection_store::PasswordUpdate;
 use std::sync::Arc;
 
 use crate::domain::connection::{ConnectionConfig, ConnectionEndpoint, ConnectionId};
@@ -5,13 +6,14 @@ use crate::domain::query_history::QueryHistoryScope;
 use crate::domain::{ErTableInfo, QueryResult};
 use crate::model::browse::session::ConnectionSaveGuard;
 use crate::ports::outbound::{AccessMode, AppSettings};
-use crate::update::action::{ConnectionTarget, CopyTarget};
+use crate::update::action::{ConnectionTarget, CopyTarget, ProfileLoadPurpose};
 
 #[derive(Debug, Clone)]
 pub enum Effect {
     Render,
 
     SaveAndConnect {
+        password_update: PasswordUpdate,
         id: Option<ConnectionId>,
         name: String,
         config: ConnectionConfig,
@@ -22,8 +24,10 @@ pub enum Effect {
         target: ConnectionTarget,
         run_id: u64,
     },
-    LoadConnectionForEdit {
+    LoadConnectionProfile {
         id: ConnectionId,
+        purpose: ProfileLoadPurpose,
+        run_id: u64,
     },
     LoadConnections,
     DeleteConnection {

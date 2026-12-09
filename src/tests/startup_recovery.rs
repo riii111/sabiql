@@ -1,7 +1,7 @@
 use sabiql_app::domain::connection::{ConnectionId, ConnectionProfile};
 use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::input_mode::InputMode;
-use sabiql_app::ports::outbound::connection_store::SecretStoreFailure;
+use sabiql_app::ports::outbound::connection_store::{PasswordUpdate, SecretStoreFailure};
 use sabiql_app::ports::outbound::{
     ConnectionStore, ConnectionStoreError, PgServiceEntryReader, ServiceFileContents,
     ServiceFileError,
@@ -11,10 +11,10 @@ use crate::initialize_connection_list;
 
 struct Store(Result<Vec<ConnectionProfile>, ConnectionStoreError>);
 impl ConnectionStore for Store {
-    fn load_all(&self) -> Result<Vec<ConnectionProfile>, ConnectionStoreError> {
+    fn list_profiles(&self) -> Result<Vec<ConnectionProfile>, ConnectionStoreError> {
         self.0.clone()
     }
-    fn save(&self, _: &ConnectionProfile) -> Result<(), ConnectionStoreError> {
+    fn save(&self, _: &ConnectionProfile, _: PasswordUpdate) -> Result<(), ConnectionStoreError> {
         panic!("startup must not save")
     }
     fn delete(&self, _: &ConnectionId) -> Result<(), ConnectionStoreError> {

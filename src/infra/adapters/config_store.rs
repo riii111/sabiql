@@ -2,7 +2,7 @@ use super::secret_store::{PlatformSecretStore, SecretStore, SecretStoreError};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::app_config_file::{
@@ -10,7 +10,9 @@ use super::app_config_file::{
 };
 use crate::app::model::shared::settings::{ClipboardBackend, IconMode, KeymapPreset};
 use crate::app::model::shared::theme_id::ThemeId;
-use crate::app::ports::outbound::connection_store::{ConnectionStore, ConnectionStoreError};
+use crate::app::ports::outbound::connection_store::{
+    ConnectionStore, ConnectionStoreError, PasswordUpdate,
+};
 use crate::app::ports::outbound::{self, AppSettings, SettingsStoreError};
 use crate::config::{
     CURRENT_VERSION, ConfigVersionCheck, ConnectionConfigEntry, ConnectionConfigFile,
@@ -21,7 +23,6 @@ use crate::domain::connection::{ConnectionConfig, ConnectionId, ConnectionProfil
 pub struct TomlConfigStore {
     config_dir: PathBuf,
     secret_store: Arc<dyn SecretStore>,
-    missing_references: Mutex<HashSet<String>>,
 }
 
 trait ConfigFileError: From<std::io::Error> + From<toml::de::Error> + From<toml::ser::Error> {
@@ -55,7 +56,6 @@ impl TomlConfigStore {
         Self {
             config_dir,
             secret_store: Arc::new(PlatformSecretStore::new()),
-            missing_references: Mutex::default(),
         }
     }
 
@@ -106,23 +106,6 @@ impl TomlConfigStore {
         Ok(())
     }
 
-    fn load_profiles(
-        &self,
-        config: &ConnectionConfigFile,
-    ) -> Result<Vec<ConnectionProfile>, ConnectionStoreError> {
-        validate_password_refs(config)?;
-        config
-            .connections
-            .iter()
-            .map(|entry| {
-                let password = self.password_for_entry(entry)?;
-                entry
-                    .to_profile_with_password(password)
-                    .map_err(ConnectionStoreError::InvalidProfile)
-            })
-            .collect()
-    }
-
     fn validate_profiles_without_secrets(
         config: &ConnectionConfigFile,
     ) -> Result<Vec<ConnectionProfile>, ConnectionStoreError> {
@@ -149,20 +132,8 @@ impl TomlConfigStore {
             return Ok(entry.password().unwrap_or_default().to_owned());
         };
         match self.secret_store.get(reference) {
-            Ok(password) => {
-                self.missing_references
-                    .lock()
-                    .expect("missing reference lock poisoned")
-                    .remove(reference);
-                Ok(password)
-            }
-            Err(SecretStoreError::NoEntry) => {
-                self.missing_references
-                    .lock()
-                    .expect("missing reference lock poisoned")
-                    .insert(reference.to_string());
-                Ok(String::new())
-            }
+            Ok(password) => Ok(password),
+            Err(SecretStoreError::NoEntry) => Ok(String::new()),
             Err(error) => Err(error.into()),
         }
     }
@@ -192,15 +163,19 @@ impl TomlConfigStore {
 }
 
 impl ConnectionStore for TomlConfigStore {
-    fn load_all(&self) -> Result<Vec<ConnectionProfile>, ConnectionStoreError> {
+    fn list_profiles(&self) -> Result<Vec<ConnectionProfile>, ConnectionStoreError> {
         let config = self.read::<ConnectionStoreError>()?;
         match config {
-            Some(config) => self.load_profiles(&config),
+            Some(config) => Self::validate_profiles_without_secrets(&config),
             None => Ok(vec![]),
         }
     }
 
-    fn save(&self, profile: &ConnectionProfile) -> Result<(), ConnectionStoreError> {
+    fn save(
+        &self,
+        profile: &ConnectionProfile,
+        password_update: PasswordUpdate,
+    ) -> Result<(), ConnectionStoreError> {
         let existing = {
             let config = self.read::<ConnectionStoreError>()?.unwrap_or_default();
             validate_save(&config, profile)?;
@@ -209,39 +184,32 @@ impl ConnectionStore for TomlConfigStore {
                 .into_iter()
                 .find(|entry| entry.id == profile.id.as_str())
         };
+        if password_update == PasswordUpdate::KeepStored && existing.is_none() {
+            return Err(ConnectionStoreError::ConcurrentModification);
+        }
         let old_ref = existing
             .as_ref()
             .and_then(|entry| entry.password_ref.clone());
-        let password = Self::password(profile).filter(|password| !password.is_empty());
         let mut new_ref = None;
-        let mut keep_missing_ref = false;
-        if let Some(password) = password {
-            // Unique even on first save: concurrent attempts must not overwrite
-            // the credential belonging to another successful commit.
+        let keep_reference =
+            password_update == PasswordUpdate::KeepStored && Self::password(profile).is_some();
+        let password = if keep_reference {
+            existing.as_ref().and_then(ConnectionConfigEntry::password)
+        } else {
+            Self::password(profile)
+        };
+        let reference = if keep_reference && old_ref.is_some() {
+            old_ref.clone()
+        } else if let Some(password) = password.filter(|value| !value.is_empty()) {
+            // A failed or stale commit must only clean up its own credential.
             let reference = Self::replacement_password_ref(profile);
             self.secret_store
                 .set(&reference, password)
                 .map_err(ConnectionStoreError::from)?;
-            new_ref = Some(reference);
-        } else if let Some(reference) = old_ref.as_deref()
-            && Self::password(profile).is_some()
-        {
-            let was_missing = self
-                .missing_references
-                .lock()
-                .expect("missing reference lock poisoned")
-                .contains(reference);
-            keep_missing_ref = was_missing
-                || match self.secret_store.get(reference) {
-                    Ok(_) => false,
-                    Err(SecretStoreError::NoEntry) => true,
-                    Err(error) => return Err(error.into()),
-                };
-        }
-        let reference = if keep_missing_ref {
-            old_ref.clone()
+            new_ref = Some(reference.clone());
+            Some(reference)
         } else {
-            new_ref.clone()
+            None
         };
         let entry = ConnectionConfigEntry::from_profile_with_password_ref(profile, reference);
         let committed = (|| {
@@ -267,7 +235,7 @@ impl ConnectionStore for TomlConfigStore {
             }
             return Err(error);
         }
-        if !keep_missing_ref
+        if entry.password_ref != old_ref
             && let Some(reference) = old_ref
             && let Err(error) = self.delete_secret(&reference)
         {
@@ -282,8 +250,21 @@ impl ConnectionStore for TomlConfigStore {
         &self,
         id: &ConnectionId,
     ) -> Result<Option<ConnectionProfile>, ConnectionStoreError> {
-        let profiles = self.load_all()?;
-        Ok(profiles.into_iter().find(|p| &p.id == id))
+        let Some(config) = self.read::<ConnectionStoreError>()? else {
+            return Ok(None);
+        };
+        validate_password_refs(&config)?;
+        config
+            .connections
+            .iter()
+            .find(|entry| entry.id == id.as_str())
+            .map(|entry| {
+                let password = self.password_for_entry(entry)?;
+                entry
+                    .to_profile_with_password(password)
+                    .map_err(ConnectionStoreError::InvalidProfile)
+            })
+            .transpose()
     }
 
     fn delete(&self, id: &ConnectionId) -> Result<(), ConnectionStoreError> {
@@ -432,6 +413,7 @@ mod tests {
     };
     use std::collections::HashMap;
     use std::path::Path;
+    use std::sync::Mutex;
     use tempfile::TempDir;
 
     fn stored_reference(store: &TomlConfigStore) -> String {
@@ -480,6 +462,7 @@ mod tests {
     #[derive(Default)]
     struct SecretStoreState {
         values: HashMap<String, String>,
+        calls: Vec<(&'static str, String)>,
         set_error: Option<SecretStoreError>,
         get_error: Option<SecretStoreError>,
         delete_error: Option<SecretStoreError>,
@@ -503,6 +486,7 @@ mod tests {
     impl SecretStore for RecordingSecretStore {
         fn set(&self, reference: &str, secret: &str) -> Result<(), SecretStoreError> {
             let mut state = self.state.lock().unwrap();
+            state.calls.push(("set", reference.to_owned()));
             if let Some(error) = &state.set_error {
                 return Err(error.clone());
             }
@@ -513,7 +497,8 @@ mod tests {
         }
 
         fn get(&self, reference: &str) -> Result<String, SecretStoreError> {
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            state.calls.push(("get", reference.to_owned()));
             if let Some(error) = &state.get_error {
                 return Err(error.clone());
             }
@@ -526,6 +511,7 @@ mod tests {
 
         fn delete(&self, reference: &str) -> Result<(), SecretStoreError> {
             let mut state = self.state.lock().unwrap();
+            state.calls.push(("delete", reference.to_owned()));
             if let Some(error) = &state.delete_error {
                 return Err(error.clone());
             }
@@ -544,7 +530,6 @@ mod tests {
         TomlConfigStore {
             config_dir: temp_dir.path().to_path_buf(),
             secret_store,
-            missing_references: Mutex::default(),
         }
     }
 
@@ -552,7 +537,6 @@ mod tests {
         TomlConfigStore {
             config_dir,
             secret_store: Arc::new(TestSecretStore::default()),
-            missing_references: Mutex::default(),
         }
     }
 
@@ -577,7 +561,7 @@ mod tests {
             let temp_dir = TempDir::new().unwrap();
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
 
-            let result = store.load_all().unwrap();
+            let result = store.list_profiles().unwrap();
 
             assert!(result.is_empty());
         }
@@ -602,7 +586,7 @@ ssl_mode = "prefer"
             fs::write(&config_path, content).unwrap();
 
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
-            let result = store.load_all();
+            let result = store.list_profiles();
 
             assert!(matches!(
                 result,
@@ -621,7 +605,7 @@ ssl_mode = "prefer"
             fs::write(&config_path, "invalid toml {{{{").unwrap();
 
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
-            let result = store.load_all();
+            let result = store.list_profiles();
 
             assert!(matches!(
                 result,
@@ -650,7 +634,7 @@ ssl_mode = "prefer"
             fs::write(&config_path, content).unwrap();
 
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
-            let profiles = store.load_all().unwrap();
+            let profiles = store.list_profiles().unwrap();
 
             assert_eq!(profiles.len(), 1);
             assert_eq!(profiles[0].database_type(), DatabaseType::PostgreSQL);
@@ -682,7 +666,7 @@ ssl_mode = "prefer"
             fs::write(&config_path, content).unwrap();
 
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
-            let profiles = store.load_all().unwrap();
+            let profiles = store.list_profiles().unwrap();
 
             assert_eq!(profiles.len(), 1);
             let config = profiles[0].config.as_postgres().unwrap();
@@ -701,17 +685,22 @@ ssl_mode = "prefer"
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let profile = make_test_profile("PostgreSQL");
 
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let content = fs::read_to_string(store.storage_path()).unwrap();
             assert!(!content.contains("testpass"));
             assert!(content.contains("password_ref = \"connection:"));
 
-            let reloaded = store.load_all().unwrap();
-            assert_eq!(
-                reloaded[0].config.as_postgres().unwrap().password,
-                "testpass"
+            assert!(
+                store.list_profiles().unwrap()[0]
+                    .config
+                    .as_postgres()
+                    .unwrap()
+                    .password
+                    .is_empty()
             );
+            let reloaded = store.find_by_id(&profile.id).unwrap().unwrap();
+            assert_eq!(reloaded.config.as_postgres().unwrap().password, "testpass");
         }
 
         #[test]
@@ -730,13 +719,16 @@ ssl_mode = "prefer"
             )
             .unwrap();
 
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let content = fs::read_to_string(store.storage_path()).unwrap();
             assert!(!content.contains("testpass"));
             assert!(content.contains("password_ref = \"connection:"));
             assert_eq!(
-                store.load_all().unwrap()[0]
+                store
+                    .find_by_id(&profile.id)
+                    .unwrap()
+                    .unwrap()
                     .config
                     .as_mysql()
                     .unwrap()
@@ -752,12 +744,12 @@ ssl_mode = "prefer"
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let profile = ConnectionProfile::new_sqlite("SQLite", "/tmp/test.db").unwrap();
 
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let content = fs::read_to_string(store.storage_path()).unwrap();
             assert!(!content.contains("password_ref"));
             assert_eq!(
-                store.load_all().unwrap()[0].database_type(),
+                store.list_profiles().unwrap()[0].database_type(),
                 DatabaseType::SQLite
             );
         }
@@ -778,13 +770,16 @@ ssl_mode = "prefer"
             )
             .unwrap();
 
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let content = fs::read_to_string(store.storage_path()).unwrap();
             assert!(!content.contains("password ="));
             assert!(!content.contains("password_ref"));
             assert_eq!(
-                store.load_all().unwrap()[0]
+                store
+                    .find_by_id(&profile.id)
+                    .unwrap()
+                    .unwrap()
                     .config
                     .as_postgres()
                     .unwrap()
@@ -830,7 +825,7 @@ ssl_mode = "prefer"
                 .unwrap()
                 .unwrap();
 
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let content = fs::read_to_string(config_path).unwrap();
             assert!(content.contains("password_ref = \"connection:legacy-one:"));
@@ -846,7 +841,7 @@ ssl_mode = "prefer"
             let secret_store = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let mut profile = make_test_profile("Production");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
             let old_reference = stored_reference(&store);
             secret_store
                 .state
@@ -863,10 +858,13 @@ ssl_mode = "prefer"
                 "newpass",
                 SslMode::Prefer,
             ));
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             assert_eq!(
-                store.load_all().unwrap()[0]
+                store
+                    .find_by_id(&profile.id)
+                    .unwrap()
+                    .unwrap()
                     .config
                     .as_postgres()
                     .unwrap()
@@ -881,7 +879,7 @@ ssl_mode = "prefer"
             let secret_store = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let mut profile = make_test_profile("Password");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
             let reference = stored_reference(&store);
 
             profile.config = ConnectionConfig::PostgreSQL(PostgresConnectionConfig::new(
@@ -892,7 +890,7 @@ ssl_mode = "prefer"
                 "",
                 SslMode::Prefer,
             ));
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let content = fs::read_to_string(store.storage_path()).unwrap();
             assert!(!content.contains("password_ref"));
@@ -909,7 +907,7 @@ ssl_mode = "prefer"
             let store = store_with_test_secret_store(config_dir.clone());
             let profile = make_test_profile("Test");
 
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             assert!(config_dir.exists());
             assert!(store.storage_path().exists());
@@ -923,8 +921,8 @@ ssl_mode = "prefer"
             let profile1 = make_test_profile("Production");
             let profile2 = make_test_profile("production"); // case-insensitive match
 
-            store.save(&profile1).unwrap();
-            let result = store.save(&profile2);
+            store.save(&profile1, PasswordUpdate::UseInput).unwrap();
+            let result = store.save(&profile2, PasswordUpdate::UseInput);
 
             assert!(matches!(
                 result,
@@ -938,7 +936,7 @@ ssl_mode = "prefer"
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
 
             let mut profile = make_test_profile("Production");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             profile.config = ConnectionConfig::PostgreSQL(PostgresConnectionConfig::new(
                 "newhost",
@@ -948,7 +946,7 @@ ssl_mode = "prefer"
                 "testpass",
                 SslMode::Prefer,
             ));
-            let result = store.save(&profile);
+            let result = store.save(&profile, PasswordUpdate::UseInput);
 
             assert!(result.is_ok());
         }
@@ -959,7 +957,7 @@ ssl_mode = "prefer"
             let secret_store = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let mut profile = make_test_profile("Production");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
             let initial: ConnectionConfigFile =
                 toml::from_str(&fs::read_to_string(store.storage_path()).unwrap()).unwrap();
             let old_reference = initial.connections[0].password_ref.clone().unwrap();
@@ -972,14 +970,17 @@ ssl_mode = "prefer"
                 "newpass",
                 SslMode::Prefer,
             ));
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let updated: ConnectionConfigFile =
                 toml::from_str(&fs::read_to_string(store.storage_path()).unwrap()).unwrap();
             let new_reference = updated.connections[0].password_ref.clone().unwrap();
             assert_ne!(new_reference, old_reference);
             assert_eq!(
-                store.load_all().unwrap()[0]
+                store
+                    .find_by_id(&profile.id)
+                    .unwrap()
+                    .unwrap()
                     .config
                     .as_postgres()
                     .unwrap()
@@ -1002,7 +1003,7 @@ ssl_mode = "prefer"
             let secret_store = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let mut profile = make_test_profile("Production");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
             let before = fs::read_to_string(store.storage_path()).unwrap();
 
             profile.config = ConnectionConfig::PostgreSQL(PostgresConnectionConfig::new(
@@ -1015,7 +1016,7 @@ ssl_mode = "prefer"
             ));
             secret_store.delete_error(SecretStoreError::OperationFailed);
 
-            let result = store.save(&profile);
+            let result = store.save(&profile, PasswordUpdate::UseInput);
 
             assert!(matches!(
                 result,
@@ -1023,7 +1024,10 @@ ssl_mode = "prefer"
             ));
             assert_ne!(fs::read_to_string(store.storage_path()).unwrap(), before);
             assert_eq!(
-                store.load_all().unwrap()[0]
+                store
+                    .find_by_id(&profile.id)
+                    .unwrap()
+                    .unwrap()
                     .config
                     .as_postgres()
                     .unwrap()
@@ -1039,11 +1043,11 @@ ssl_mode = "prefer"
             let secret_store = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let profile = make_test_profile("Production");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
             let before = fs::read_to_string(store.storage_path()).unwrap();
 
             secret_store.set_error(SecretStoreError::OperationFailed);
-            let result = store.save(&profile);
+            let result = store.save(&profile, PasswordUpdate::UseInput);
 
             assert!(matches!(result, Err(ConnectionStoreError::SecretStore(_))));
             assert_eq!(fs::read_to_string(store.storage_path()).unwrap(), before);
@@ -1066,7 +1070,7 @@ password_ref = "connection:second"
             .unwrap();
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
 
-            let result = store.load_all();
+            let result = store.list_profiles();
 
             assert!(matches!(
                 result,
@@ -1097,7 +1101,7 @@ password_ref = "connection:same"
             .unwrap();
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
 
-            let result = store.load_all();
+            let result = store.list_profiles();
 
             assert!(matches!(
                 result,
@@ -1115,7 +1119,7 @@ password_ref = "connection:same"
             let secret_store = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let mut profile = make_test_profile("Production");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
             let before = fs::read_to_string(store.storage_path()).unwrap();
 
             profile.config = ConnectionConfig::PostgreSQL(PostgresConnectionConfig::new(
@@ -1127,13 +1131,16 @@ password_ref = "connection:same"
                 SslMode::Prefer,
             ));
             fs::set_permissions(temp_dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
-            let result = store.save(&profile);
+            let result = store.save(&profile, PasswordUpdate::UseInput);
             fs::set_permissions(temp_dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
 
             assert!(matches!(result, Err(ConnectionStoreError::Io(_))));
             assert_eq!(fs::read_to_string(store.storage_path()).unwrap(), before);
             assert_eq!(
-                store.load_all().unwrap()[0]
+                store
+                    .find_by_id(&profile.id)
+                    .unwrap()
+                    .unwrap()
                     .config
                     .as_postgres()
                     .unwrap()
@@ -1154,7 +1161,7 @@ password_ref = "connection:same"
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
             let profile = make_test_profile("Test");
 
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let content = fs::read_to_string(config_path).unwrap();
             assert!(content.contains("theme = \"light\""));
@@ -1173,7 +1180,7 @@ password_ref = "connection:same"
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
             let profile = make_test_profile("Test");
 
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let path = store.storage_path();
             let metadata = fs::metadata(&path).unwrap();
@@ -1191,12 +1198,12 @@ password_ref = "connection:same"
             let secret_store = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let profile = make_test_profile("Test");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let reference = stored_reference(&store);
             store.delete(&profile.id).unwrap();
 
-            assert!(store.load_all().unwrap().is_empty());
+            assert!(store.list_profiles().unwrap().is_empty());
             assert!(matches!(
                 secret_store.get(&reference),
                 Err(SecretStoreError::NoEntry)
@@ -1209,7 +1216,7 @@ password_ref = "connection:same"
             let secret_store = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let profile = make_test_profile("Test");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
             secret_store
                 .state
                 .lock()
@@ -1219,7 +1226,7 @@ password_ref = "connection:same"
 
             store.delete(&profile.id).unwrap();
 
-            assert!(store.load_all().unwrap().is_empty());
+            assert!(store.list_profiles().unwrap().is_empty());
         }
 
         #[test]
@@ -1228,7 +1235,7 @@ password_ref = "connection:same"
             let secret_store = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let profile = make_test_profile("Test");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             secret_store.delete_error(SecretStoreError::OperationFailed);
             let result = store.delete(&profile.id);
@@ -1237,7 +1244,7 @@ password_ref = "connection:same"
                 result,
                 Err(ConnectionStoreError::CleanupIncomplete(_))
             ));
-            assert!(store.load_all().unwrap().is_empty());
+            assert!(store.list_profiles().unwrap().is_empty());
             assert_eq!(secret_store.state.lock().unwrap().values.len(), 1);
         }
 
@@ -1261,7 +1268,7 @@ password_ref = "connection:same"
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
 
             let profile = make_test_profile("Test");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let found = store.find_by_id(&profile.id).unwrap();
 
@@ -1284,15 +1291,43 @@ password_ref = "connection:same"
         use super::*;
 
         #[test]
-        fn secret_store_read_failure_does_not_return_partial_profiles() {
+        fn listing_and_renaming_only_read_the_selected_password() {
+            use crate::domain::connection::ConnectionName;
+            let dir = TempDir::new().unwrap();
+            let secrets = Arc::new(RecordingSecretStore::default());
+            let store = store_with_secret_store(&dir, secrets.clone());
+            let first = make_test_profile("First");
+            let second = make_test_profile("Second");
+            store.save(&first, PasswordUpdate::UseInput).unwrap();
+            let reference = stored_reference(&store);
+            store.save(&second, PasswordUpdate::UseInput).unwrap();
+            secrets.state.lock().unwrap().calls.clear();
+
+            assert_eq!(store.list_profiles().unwrap().len(), 2);
+            let mut selected = store.find_by_id(&first.id).unwrap().unwrap();
+            selected.name = ConnectionName::new("Renamed").unwrap();
+            store.save(&selected, PasswordUpdate::KeepStored).unwrap();
+
+            assert_eq!(
+                secrets.state.lock().unwrap().calls,
+                [("get", reference.clone())]
+            );
+            assert_eq!(stored_reference(&store), reference);
+            let reopened = store_with_secret_store(&dir, secrets);
+            assert_eq!(reopened.find_by_id(&first.id).unwrap(), Some(selected));
+        }
+
+        #[test]
+        fn listing_succeeds_when_the_selected_secret_cannot_be_read() {
             let temp_dir = TempDir::new().unwrap();
             let secret_store = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
             let profile = make_test_profile("Test");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
             secret_store.get_error(SecretStoreError::OperationFailed);
 
-            let result = store.load_all();
+            assert_eq!(store.list_profiles().unwrap()[0].id, profile.id);
+            let result = store.find_by_id(&profile.id);
 
             assert!(matches!(result, Err(ConnectionStoreError::SecretStore(_))));
         }
@@ -1314,7 +1349,7 @@ path = ""
             fs::write(&config_path, content).unwrap();
 
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
-            let result = store.load_all();
+            let result = store.list_profiles();
 
             assert!(matches!(
                 result,
@@ -1361,7 +1396,7 @@ ssl_mode = "prefer"
 
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
             let profile = make_test_profile("New Connection");
-            let result = store.save(&profile);
+            let result = store.save(&profile, PasswordUpdate::UseInput);
 
             assert!(matches!(
                 result,
@@ -1385,7 +1420,7 @@ ssl_mode = "prefer"
             let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
             let profile = make_test_profile("Test");
 
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
             let tmp_files: Vec<_> = fs::read_dir(temp_dir.path())
                 .unwrap()
@@ -1408,8 +1443,8 @@ ssl_mode = "prefer"
 
             let profile1 = make_test_profile("First");
             let mut profile2 = make_test_profile("Second");
-            store.save(&profile1).unwrap();
-            store.save(&profile2).unwrap();
+            store.save(&profile1, PasswordUpdate::UseInput).unwrap();
+            store.save(&profile2, PasswordUpdate::UseInput).unwrap();
 
             profile2.config = ConnectionConfig::PostgreSQL(PostgresConnectionConfig::new(
                 "updated-host",
@@ -1419,9 +1454,9 @@ ssl_mode = "prefer"
                 "testpass",
                 SslMode::Prefer,
             ));
-            store.save(&profile2).unwrap();
+            store.save(&profile2, PasswordUpdate::UseInput).unwrap();
 
-            let all = store.load_all().unwrap();
+            let all = store.list_profiles().unwrap();
             assert_eq!(all.len(), 2);
             assert!(all.iter().any(|p| p.name.as_str() == "First"));
             assert!(all.iter().any(|p| {
@@ -1506,10 +1541,9 @@ ssl_mode = "prefer"
             let initial = TomlConfigStore {
                 config_dir: temp.path().into(),
                 secret_store: inner.clone(),
-                missing_references: Mutex::default(),
             };
             let profile = make_test_profile("Fixture");
-            initial.save(&profile).unwrap();
+            initial.save(&profile, PasswordUpdate::UseInput).unwrap();
             let reference = stored_reference(&initial);
             let store = TomlConfigStore {
                 config_dir: temp.path().into(),
@@ -1517,10 +1551,9 @@ ssl_mode = "prefer"
                     path: initial.storage_path(),
                     inner: inner.clone(),
                 }),
-                missing_references: Mutex::default(),
             };
 
-            let result = store.save(&profile);
+            let result = store.save(&profile, PasswordUpdate::UseInput);
 
             assert!(matches!(
                 result,
@@ -1558,7 +1591,7 @@ ssl_mode = "prefer"
             let secrets = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp, secrets.clone());
             let mut profile = make_test_profile("Fixture");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
             let mut writer = std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--exact")
                 .arg("adapters::config_store::tests::responsiveness::separate_settings_writer_preserves_the_updated_password")
@@ -1570,7 +1603,7 @@ ssl_mode = "prefer"
                     unreachable!()
                 };
                 config.password = format!("replacement-{revision}");
-                store.save(&profile).unwrap();
+                store.save(&profile, PasswordUpdate::UseInput).unwrap();
             }
             assert!(writer.wait().unwrap().success());
 
@@ -1591,10 +1624,9 @@ ssl_mode = "prefer"
                 let initial = TomlConfigStore {
                     config_dir: temp.path().into(),
                     secret_store: inner.clone(),
-                    missing_references: Mutex::default(),
                 };
                 let profile = make_test_profile("Fixture");
-                initial.save(&profile).unwrap();
+                initial.save(&profile, PasswordUpdate::UseInput).unwrap();
                 let reference = stored_reference(&initial);
                 let (entered_tx, entered_rx) = mpsc::channel();
                 let (release_tx, release_rx) = mpsc::channel();
@@ -1606,11 +1638,10 @@ ssl_mode = "prefer"
                         release: Mutex::new(release_rx),
                         inner,
                     }),
-                    missing_references: Mutex::default(),
                 };
                 let worker = std::thread::spawn(move || match operation {
-                    "get" => store.load_all().map(|_| ()),
-                    "set" => store.save(&profile),
+                    "get" => store.find_by_id(&profile.id).map(|_| ()),
+                    "set" => store.save(&profile, PasswordUpdate::UseInput),
                     _ => store.delete(&profile.id),
                 });
                 entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1674,7 +1705,7 @@ ssl_mode = "prefer"
                 let secrets = Arc::new(RecordingSecretStore::default());
                 let store = store_with_secret_store(&temp, secrets.clone());
                 let mut profile = make_test_profile("Fixture");
-                store.save(&profile).unwrap();
+                store.save(&profile, PasswordUpdate::UseInput).unwrap();
                 let old_reference = stored_reference(&store);
                 profile.config = ConnectionConfig::PostgreSQL(PostgresConnectionConfig::new(
                     "localhost",
@@ -1686,7 +1717,7 @@ ssl_mode = "prefer"
                 ));
                 secrets.state.lock().unwrap().delete_then_error = Some(failure);
 
-                let result = store.save(&profile);
+                let result = store.save(&profile, PasswordUpdate::UseInput);
 
                 assert!(matches!(
                     result,
@@ -1697,7 +1728,10 @@ ssl_mode = "prefer"
                 assert_eq!(secrets.get(&old_reference), Err(SecretStoreError::NoEntry));
                 assert_eq!(secrets.get(&new_reference).unwrap(), "replacement");
                 assert_eq!(
-                    store.load_all().unwrap()[0]
+                    store
+                        .find_by_id(&profile.id)
+                        .unwrap()
+                        .unwrap()
                         .config
                         .as_postgres()
                         .unwrap()
@@ -1706,7 +1740,10 @@ ssl_mode = "prefer"
                 );
                 let reopened = store_with_secret_store(&temp, secrets);
                 assert_eq!(
-                    reopened.load_all().unwrap()[0]
+                    reopened
+                        .find_by_id(&profile.id)
+                        .unwrap()
+                        .unwrap()
                         .config
                         .as_postgres()
                         .unwrap()
@@ -1726,7 +1763,7 @@ ssl_mode = "prefer"
                 let secrets = Arc::new(RecordingSecretStore::default());
                 let store = store_with_secret_store(&temp, secrets.clone());
                 let profile = make_test_profile("Fixture");
-                store.save(&profile).unwrap();
+                store.save(&profile, PasswordUpdate::UseInput).unwrap();
                 let reference = stored_reference(&store);
                 secrets.state.lock().unwrap().delete_then_error = Some(failure);
 
@@ -1737,10 +1774,10 @@ ssl_mode = "prefer"
                     Err(ConnectionStoreError::CleanupIncomplete(_))
                 ));
                 assert_eq!(secrets.get(&reference), Err(SecretStoreError::NoEntry));
-                assert!(store.load_all().unwrap().is_empty());
+                assert!(store.list_profiles().unwrap().is_empty());
                 assert!(
                     store_with_secret_store(&temp, secrets)
-                        .load_all()
+                        .list_profiles()
                         .unwrap()
                         .is_empty()
                 );
@@ -1758,18 +1795,18 @@ ssl_mode = "prefer"
             let secrets = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp, secrets.clone());
             let profile = make_test_profile("Fixture");
-            store.save(&profile).unwrap();
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
             let reference = stored_reference(&store);
             secrets.state.lock().unwrap().values.remove(&reference);
-            let mut loaded = store.load_all().unwrap().remove(0);
+            let mut loaded = store.find_by_id(&profile.id).unwrap().unwrap();
             loaded.name = ConnectionName::new("Renamed").unwrap();
             secrets.set(&reference, "restored fake password").unwrap();
 
-            store.save(&loaded).unwrap();
+            store.save(&loaded, PasswordUpdate::KeepStored).unwrap();
 
             assert_eq!(stored_reference(&store), reference);
             assert_eq!(secrets.get(&reference).unwrap(), "restored fake password");
-            assert_eq!(store.load_all().unwrap()[0].name.as_str(), "Renamed");
+            assert_eq!(store.list_profiles().unwrap()[0].name.as_str(), "Renamed");
         }
 
         #[test]
@@ -1793,7 +1830,7 @@ ssl_mode = "prefer"
                 )
                 .unwrap();
 
-                store.save(&profile).unwrap();
+                store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
                 assert_eq!(
                     store
@@ -1815,9 +1852,12 @@ ssl_mode = "prefer"
             let store = store_with_secret_store(&temp, secrets);
             let original = "version = 3\n[[connections]]\nid = 'legacy'\nname = 'Fixture'\ndatabase = 'db'\npassword = 'fake legacy secret'\n";
             fs::write(store.storage_path(), original).unwrap();
-            let profile = store.load_all().unwrap().remove(0);
+            let profile = store
+                .find_by_id(&ConnectionId::from_string("legacy"))
+                .unwrap()
+                .unwrap();
 
-            let error = store.save(&profile).unwrap_err();
+            let error = store.save(&profile, PasswordUpdate::UseInput).unwrap_err();
 
             assert!(error.to_string().contains("unsupported"));
             assert!(error.to_string().contains("--connection-env"));

@@ -188,12 +188,10 @@ impl ConnectionConfigEntry {
         password_ref: Option<String>,
     ) -> Self {
         let mut entry = Self::from(profile);
-        if password_ref.is_some() {
-            match &mut entry.engine {
-                EngineConfigEntry::PostgreSQL(pg) => pg.password.clear(),
-                EngineConfigEntry::MySQL(mysql) => mysql.password.clear(),
-                EngineConfigEntry::SQLite(_) => {}
-            }
+        match &mut entry.engine {
+            EngineConfigEntry::PostgreSQL(pg) => pg.password.clear(),
+            EngineConfigEntry::MySQL(mysql) => mysql.password.clear(),
+            EngineConfigEntry::SQLite(_) => {}
         }
         entry.password_ref = password_ref;
         entry

@@ -4,6 +4,7 @@
 // - Perform I/O operations
 // - Spawn async tasks
 
+use crate::update::action::ProfileLoadPurpose;
 use std::time::Instant;
 
 use super::{
@@ -196,9 +197,12 @@ pub(in crate::update) fn route(state: &mut AppState, action: Action, now: Instan
             run_id,
             outcome,
         } => connection::lifecycle::mysql_connection_probed(state, target, run_id, outcome),
-        Action::ConnectionEditLoaded(outcome) => {
-            connection::setup::connection_edit_loaded(state, outcome)
-        }
+        Action::ConnectionProfileLoaded {
+            id,
+            run_id,
+            purpose,
+            outcome,
+        } => connection::selector::profile_loaded(state, id, run_id, purpose, outcome),
         Action::CloseConnectionError => connection::error::close_connection_error(state),
         Action::ToggleConnectionErrorDetails => {
             state.connection_error.toggle_details();
@@ -219,7 +223,7 @@ pub(in crate::update) fn route(state: &mut AppState, action: Action, now: Instan
             connection::selector::connection_deleted(state, outcome, now)
         }
         Action::RequestEditSelectedConnection => {
-            connection::selector::request_edit_selected_connection(state)
+            connection::selector::load_selected_profile(state, ProfileLoadPurpose::Edit)
         }
         Action::RunSqliteDiagnosticsQuickCheck => {
             modal::sqlite_diagnostics::run_sqlite_diagnostics_quick_check(state)

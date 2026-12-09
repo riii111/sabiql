@@ -1,3 +1,5 @@
+use crate::domain::connection::ConnectionProfile;
+use crate::update::action::{ConnectionTarget, ProfileLoadPurpose};
 use std::time::Instant;
 
 use crate::cmd::effect::Effect;
@@ -9,12 +11,14 @@ use crate::update::connection::helpers::reset_active_connection_state;
 use crate::update::query_context::termination_effects;
 
 pub(in crate::update) fn open_modal_connection_selector(state: &mut AppState) -> Vec<Effect> {
+    state.ui.profile_load.clear_active();
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
     vec![Effect::LoadConnections]
 }
 
 pub(in crate::update) fn request_delete_selected_connection(state: &mut AppState) -> Vec<Effect> {
+    state.ui.profile_load.clear_active();
     use crate::model::connection::list::ConnectionListItem;
     let selected_idx = state.ui.connection_list_selected();
     let profile_idx = match state.connection_list_items().get(selected_idx) {
@@ -103,25 +107,72 @@ pub(in crate::update) fn connection_deleted(
     }
 }
 
-pub(in crate::update) fn request_edit_selected_connection(state: &AppState) -> Vec<Effect> {
+pub(in crate::update) fn selected_profile(state: &AppState) -> Option<&ConnectionProfile> {
     use crate::model::connection::list::ConnectionListItem;
-    let selected_idx = state.ui.connection_list_selected();
-    let profile_idx = match state.connection_list_items().get(selected_idx) {
-        Some(ConnectionListItem::Profile(i)) => *i,
-        _ => return vec![],
+    let ConnectionListItem::Profile(index) = state
+        .connection_list_items()
+        .get(state.ui.connection_list_selected())?
+    else {
+        return None;
     };
-    if let Some(connection) = state.connections().get(profile_idx) {
-        let id = connection.id.clone();
-        vec![Effect::LoadConnectionForEdit { id }]
-    } else {
-        vec![]
+    state.connections().get(*index)
+}
+
+pub(in crate::update) fn load_selected_profile(
+    state: &mut AppState,
+    purpose: ProfileLoadPurpose,
+) -> Vec<Effect> {
+    if state.ui.profile_load.active_id().is_some() {
+        return vec![];
+    }
+    let Some(profile) = selected_profile(state) else {
+        return vec![];
+    };
+    let id = profile.id.clone();
+    let run_id = state.ui.profile_load.begin();
+    vec![Effect::LoadConnectionProfile {
+        id,
+        purpose,
+        run_id,
+    }]
+}
+
+pub(in crate::update) fn profile_loaded(
+    state: &mut AppState,
+    id: ConnectionId,
+    run_id: u64,
+    purpose: ProfileLoadPurpose,
+    outcome: Result<Box<ConnectionProfile>, String>,
+) -> Vec<Effect> {
+    if !state.ui.profile_load.is_current(run_id) {
+        return vec![];
+    }
+    state.ui.profile_load.clear_active();
+    if state.input_mode() != InputMode::ConnectionSelector
+        || selected_profile(state).is_none_or(|profile| profile.id != id)
+    {
+        return vec![];
+    }
+    let profile = match outcome {
+        Ok(profile) => profile,
+        Err(message) => {
+            state.messages.set_error(message);
+            return vec![];
+        }
+    };
+    match purpose {
+        ProfileLoadPurpose::Edit => super::setup::connection_edit_loaded(state, &profile),
+        ProfileLoadPurpose::Connect => {
+            state.modal.set_mode(InputMode::Normal);
+            super::lifecycle::switch_connection(state, ConnectionTarget::from_profile(&profile))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::connection::{ConnectionId, ConnectionProfile, DatabaseType, SslMode};
+    use crate::domain::connection::{ConnectionId, DatabaseType, SslMode};
     use crate::model::connection::list::build_connection_list;
     use crate::model::shared::ui_state::ResultNavMode;
     use crate::test_support::endpoint;
@@ -277,7 +328,6 @@ mod tests {
         use crate::test_support::connection::{
             assert_explain_state_cleared, assert_sqlite_diagnostics_cleared,
         };
-        use crate::update::action::ConnectionTarget;
 
         #[test]
         fn removes_connection_from_list() {

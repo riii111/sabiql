@@ -1,3 +1,4 @@
+use crate::ports::outbound::connection_store::PasswordUpdate;
 use std::collections::HashMap;
 
 use crate::domain::connection::{
@@ -165,6 +166,7 @@ pub struct ConnectionSetupState {
     pub(crate) database: TextInputState,
     pub(crate) user: TextInputState,
     pub(crate) password: TextInputState,
+    pub(crate) password_update: PasswordUpdate,
     pub(crate) ssl_ca: TextInputState,
     pub(crate) ssl_cert: TextInputState,
     pub(crate) ssl_key: TextInputState,
@@ -196,6 +198,7 @@ impl Default for ConnectionSetupState {
             database: TextInputState::default(),
             user: TextInputState::default(),
             password: TextInputState::default(),
+            password_update: PasswordUpdate::UseInput,
             ssl_ca: TextInputState::default(),
             ssl_cert: TextInputState::default(),
             ssl_key: TextInputState::default(),
@@ -603,6 +606,7 @@ fn base_from_profile(profile: &ConnectionProfile) -> ConnectionSetupState {
         name: TextInputState::new(name, name.chars().count()),
         is_first_run: false,
         editing_id: Some(profile.id.clone()),
+        password_update: PasswordUpdate::KeepStored,
         ..ConnectionSetupState::default()
     }
 }

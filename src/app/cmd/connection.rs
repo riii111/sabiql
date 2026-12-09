@@ -1,3 +1,4 @@
+use crate::ports::outbound::connection_store::PasswordUpdate;
 use std::sync::Arc;
 
 use crate::cmd::runner::ConnectionDeps;
@@ -15,7 +16,8 @@ use crate::ports::outbound::{
     PgServiceEntryReader, ServiceFileError, SqlitePathValidator,
 };
 use crate::update::action::{
-    Action, ConnectionSaveError, ConnectionTarget, ConnectionsLoadedPayload, SavedConnection,
+    Action, ConnectionSaveError, ConnectionTarget, ConnectionsLoadedPayload, ProfileLoadPurpose,
+    SavedConnection,
 };
 
 fn save_if_active<T>(
@@ -32,6 +34,7 @@ fn save_if_active<T>(
 }
 
 pub(in crate::cmd) struct SaveAndConnectRequest {
+    pub(in crate::cmd) password_update: PasswordUpdate,
     pub(in crate::cmd) id: Option<ConnectionId>,
     pub(in crate::cmd) name: String,
     pub(in crate::cmd) config: ConnectionConfig,
@@ -45,6 +48,7 @@ pub(in crate::cmd) async fn save_and_connect(
     request: SaveAndConnectRequest,
 ) -> Option<Action> {
     let SaveAndConnectRequest {
+        password_update,
         id,
         name,
         config,
@@ -77,8 +81,10 @@ pub(in crate::cmd) async fn save_and_connect(
         }
         let target = ConnectionTarget::from_profile(&profile);
         let store = Arc::clone(&connection.connection_store);
-        let saved =
-            run_blocking(move || save_if_active(&run_guard, run_id, || store.save(&profile))).await;
+        let saved = run_blocking(move || {
+            save_if_active(&run_guard, run_id, || store.save(&profile, password_update))
+        })
+        .await;
         match saved {
             None => Ok(None),
             Some(Err(error)) => Err(ConnectionSaveError::Store(error.to_string())),
@@ -111,17 +117,25 @@ pub(in crate::cmd) async fn probe_mysql_connection(
     }
 }
 
-pub(in crate::cmd) async fn load_connection_for_edit(
+pub(in crate::cmd) async fn load_connection_profile(
     store: Arc<dyn ConnectionStore>,
     id: ConnectionId,
+    purpose: ProfileLoadPurpose,
+    run_id: u64,
 ) -> Action {
-    let outcome = run_blocking(move || match store.find_by_id(&id) {
+    let selected = id.clone();
+    let outcome = run_blocking(move || match store.find_by_id(&selected) {
         Ok(Some(profile)) => Ok(Box::new(profile)),
-        Ok(None) => Err(ConnectionStoreError::NotFound(id.to_string()).to_string()),
+        Ok(None) => Err(ConnectionStoreError::NotFound(selected.to_string()).to_string()),
         Err(error) => Err(error.to_string()),
     })
     .await;
-    Action::ConnectionEditLoaded(outcome)
+    Action::ConnectionProfileLoaded {
+        id,
+        run_id,
+        purpose,
+        outcome,
+    }
 }
 
 pub(in crate::cmd) async fn load_connections(
@@ -129,7 +143,7 @@ pub(in crate::cmd) async fn load_connections(
     reader: Arc<dyn PgServiceEntryReader>,
 ) -> Action {
     run_blocking(move || {
-        let (profiles, profile_load_warning) = match store.load_all() {
+        let (profiles, profile_load_warning) = match store.list_profiles() {
             Ok(p) => (p, None),
             Err(e) => (vec![], Some(e.load_failure_message())),
         };
@@ -228,6 +242,7 @@ mod tests {
     };
 
     mod save_connection {
+        use super::super::PasswordUpdate;
         use super::super::save_if_active;
         use super::*;
         use crate::update::action::SavedConnection;
@@ -272,7 +287,7 @@ mod tests {
                 });
 
             let mut store = MockConnectionStore::new();
-            store.expect_save().once().returning(|profile| {
+            store.expect_save().once().returning(|profile, _| {
                 assert_eq!(profile.database_type(), DatabaseType::MySQL);
                 assert_eq!(
                     profile.config.as_mysql().unwrap().database.as_deref(),
@@ -292,6 +307,7 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "MySQL".to_string(),
                     config: mysql_config(Some("app")),
@@ -340,6 +356,7 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "MySQL".to_string(),
                     config: mysql_config(None),
@@ -396,6 +413,7 @@ mod tests {
             runner
                 .execute_effects(
                     vec![Effect::SaveAndConnect {
+                        password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "MySQL".to_string(),
                         config: mysql_config(Some("app")),
@@ -443,6 +461,7 @@ mod tests {
             runner
                 .execute_effects(
                     vec![Effect::SaveAndConnect {
+                        password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "PostgreSQL".to_string(),
                         config: postgres_config(),
@@ -473,7 +492,7 @@ mod tests {
                 .returning(|_| Ok(DatabaseMetadata::new("app".to_string())));
 
             let mut store = MockConnectionStore::new();
-            store.expect_save().once().returning(|_| Ok(()));
+            store.expect_save().once().returning(|_, _| Ok(()));
             let (tx, mut rx) = mpsc::channel(8);
             let runner = test_fixtures::make_runner(
                 Arc::new(provider),
@@ -485,6 +504,7 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "PostgreSQL".to_string(),
                     config: postgres_config(),
@@ -515,7 +535,7 @@ mod tests {
                 .returning(|_| Ok(DatabaseMetadata::new("app".to_string())));
 
             let mut store = MockConnectionStore::new();
-            store.expect_save().once().returning(|_| {
+            store.expect_save().once().returning(|_, _| {
                 Err(ConnectionStoreError::Io(Arc::new(std::io::Error::other(
                     "save failed",
                 ))))
@@ -531,6 +551,7 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "PostgreSQL".to_string(),
                     config: postgres_config(),
@@ -614,14 +635,17 @@ mod tests {
             );
 
             let mut mock_store = MockConnectionStore::new();
-            mock_store.expect_save().once().returning(move |profile| {
-                assert_eq!(profile.database_type(), DatabaseType::SQLite);
-                assert_eq!(
-                    profile.sqlite_config().unwrap().path(),
-                    expected_path.to_str().unwrap()
-                );
-                Ok(())
-            });
+            mock_store
+                .expect_save()
+                .once()
+                .returning(move |profile, _| {
+                    assert_eq!(profile.database_type(), DatabaseType::SQLite);
+                    assert_eq!(
+                        profile.sqlite_config().unwrap().path(),
+                        expected_path.to_str().unwrap()
+                    );
+                    Ok(())
+                });
 
             let (tx, mut rx) = mpsc::channel(8);
             let runner = test_fixtures::make_runner(
@@ -634,6 +658,7 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "Local".to_string(),
                     config: ConnectionConfig::SQLite(
@@ -684,6 +709,7 @@ mod tests {
                 .execute_effects(
                     vec![
                         Effect::SaveAndConnect {
+                            password_update: PasswordUpdate::UseInput,
                             id: None,
                             name: "Local".to_string(),
                             config: ConnectionConfig::SQLite(
@@ -727,6 +753,7 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "Local".to_string(),
                     config: ConnectionConfig::SQLite(
@@ -833,6 +860,7 @@ mod tests {
 
     mod load_connection_for_edit {
         use super::*;
+        use crate::update::action::ProfileLoadPurpose;
 
         #[tokio::test]
         async fn missing_connection_returns_display_error() {
@@ -852,7 +880,9 @@ mod tests {
 
             let run = test_fixtures::run_one_effect(
                 &runner,
-                Effect::LoadConnectionForEdit {
+                Effect::LoadConnectionProfile {
+                    run_id: 1,
+                    purpose: ProfileLoadPurpose::Edit,
                     id: ConnectionId::from_string("id"),
                 },
                 AppState::new("test".to_string()),
@@ -864,7 +894,7 @@ mod tests {
 
             assert!(matches!(
                 run.actions.into_iter().next(),
-                Some(Action::ConnectionEditLoaded(Err(error)))
+                Some(Action::ConnectionProfileLoaded { outcome: Err(error), .. })
                     if error == "Connection not found: id"
             ));
         }
@@ -875,7 +905,7 @@ mod tests {
         #[tokio::test]
         async fn error_returns_empty_connections_list() {
             let mut mock_store = MockConnectionStore::new();
-            mock_store.expect_load_all().once().returning(|| {
+            mock_store.expect_list_profiles().once().returning(|| {
                 Err(ConnectionStoreError::Io(Arc::new(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
                     "file not found",

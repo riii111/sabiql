@@ -1,10 +1,13 @@
+use crate::update::connection::selector::load_selected_profile;
 use std::sync::Arc;
 
 use crate::cmd::effect::Effect;
 use crate::domain::connection::ConnectionEndpoint;
 use crate::model::app_state::AppState;
 use crate::model::shared::input_mode::InputMode;
-use crate::update::action::{ConnectionTarget, ConnectionsLoadedPayload, ListMotion};
+use crate::update::action::{
+    ConnectionTarget, ConnectionsLoadedPayload, ListMotion, ProfileLoadPurpose,
+};
 use crate::update::connection::lifecycle::switch_connection;
 
 pub(in crate::update) fn list_select_connection_list(
@@ -71,24 +74,28 @@ pub(in crate::update) fn confirm_connection_selection(state: &mut AppState) -> V
     use crate::model::connection::list::ConnectionListItem;
     let selected_idx = state.ui.connection_list_selected();
 
-    let target = match state.connection_list_items().get(selected_idx) {
-        Some(ConnectionListItem::Profile(i)) => state
-            .connections()
-            .get(*i)
-            .filter(|c| state.session.active_connection_id() != Some(&c.id))
-            .map(ConnectionTarget::from_profile),
-        Some(ConnectionListItem::Service(i)) => {
-            state
-                .service_entries()
-                .get(*i)
-                .map(|entry| ConnectionTarget {
-                    id: entry.connection_id(),
-                    name: entry.display_name().to_owned(),
-                    endpoint: Arc::new(ConnectionEndpoint::from(entry)),
-                })
-        }
-        _ => None,
-    };
+    let target =
+        match state.connection_list_items().get(selected_idx) {
+            Some(ConnectionListItem::Profile(i)) => {
+                if state.connections().get(*i).is_some_and(|profile| {
+                    state.session.active_connection_id() != Some(&profile.id)
+                }) {
+                    return load_selected_profile(state, ProfileLoadPurpose::Connect);
+                }
+                None
+            }
+            Some(ConnectionListItem::Service(i)) => {
+                state
+                    .service_entries()
+                    .get(*i)
+                    .map(|entry| ConnectionTarget {
+                        id: entry.connection_id(),
+                        name: entry.display_name().to_owned(),
+                        endpoint: Arc::new(ConnectionEndpoint::from(entry)),
+                    })
+            }
+            _ => None,
+        };
 
     state.modal.set_mode(InputMode::Normal);
 
@@ -333,6 +340,35 @@ mod tests {
             .unwrap()
         }
 
+        fn finish_selected_lookup(state: &mut AppState, effects: &[Effect]) -> Vec<Effect> {
+            let [
+                Effect::LoadConnectionProfile {
+                    id,
+                    purpose,
+                    run_id,
+                },
+            ] = effects
+            else {
+                panic!("expected a profile lookup")
+            };
+            let profile = state
+                .connections()
+                .iter()
+                .find(|p| &p.id == id)
+                .unwrap()
+                .clone();
+            route(
+                state,
+                Action::ConnectionProfileLoaded {
+                    id: id.clone(),
+                    purpose: *purpose,
+                    run_id: *run_id,
+                    outcome: Ok(Box::new(profile)),
+                },
+                Instant::now(),
+            )
+        }
+
         #[test]
         fn service_entry_switches_to_service_endpoint() {
             let mut state = AppState::new("test".to_string());
@@ -384,6 +420,7 @@ mod tests {
                 "active",
                 &endpoint::postgres("postgres://localhost/test"),
             );
+            state.modal.set_mode(InputMode::ConnectionSelector);
             state.ui.set_connection_list_selection(Some(1));
 
             let effects = route(
@@ -392,6 +429,7 @@ mod tests {
                 Instant::now(),
             );
 
+            let effects = finish_selected_lookup(&mut state, &effects);
             assert!(effects.is_empty());
             assert_eq!(state.session.active_connection_id(), Some(&active_id));
             assert_eq!(
@@ -437,12 +475,32 @@ mod tests {
                 Instant::now(),
             );
 
+            assert_eq!(state.input_mode(), InputMode::ConnectionSelector);
+            let effects = finish_selected_lookup(&mut state, &effects);
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(
                 effects
                     .iter()
                     .any(|e| matches!(e, Effect::FetchMetadata { .. }))
             );
+        }
+
+        #[test]
+        fn selecting_another_profile_discards_the_previous_lookup() {
+            let mut state = AppState::new("test".into());
+            state.set_connections(vec![
+                create_test_profile("first"),
+                create_test_profile("second"),
+            ]);
+            state.modal.set_mode(InputMode::ConnectionSelector);
+            let first = confirm_connection_selection(&mut state);
+
+            state.ui.set_connection_list_selection(Some(1));
+            let second = confirm_connection_selection(&mut state);
+            assert!(finish_selected_lookup(&mut state, &first).is_empty());
+            assert_eq!(state.input_mode(), InputMode::ConnectionSelector);
+            assert!(!finish_selected_lookup(&mut state, &second).is_empty());
+            assert_eq!(state.session.active_connection_name(), Some("second"));
         }
 
         #[test]
