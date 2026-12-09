@@ -1,52 +1,53 @@
+use super::{PickerModal, render_picker, render_picker_list};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::Style;
-use ratatui::widgets::{List, ListItem, ListState};
+use ratatui::widgets::ListItem;
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::render_output::PickerLayout;
 use crate::app::policy::table_kind::table_display_name;
-use crate::app::update::input::keybindings::table_picker;
-use crate::primitives::molecules::{FooterHintBar, render_filter_input_line, render_modal};
+use crate::primitives::atoms::Icon;
+use crate::primitives::utils::list_window::visible_table_rows;
 use crate::theme::ThemePalette;
 
-pub struct TablePicker;
+pub(crate) struct TablePicker;
 
 impl TablePicker {
-    pub fn render(frame: &mut Frame, state: &AppState, theme: &ThemePalette) -> PickerLayout {
+    pub(crate) fn render(
+        frame: &mut Frame,
+        state: &AppState,
+        theme: &ThemePalette,
+    ) -> PickerLayout {
         let filtered_tables = state.filtered_tables();
         let filtered_count = filtered_tables.len();
-        let (_, inner) = render_modal(
+        let (list_area, visible_width) = render_picker(
             frame,
-            Constraint::Percentage(60),
-            Constraint::Percentage(70),
-            " Table Picker ",
-            FooterHintBar::with_prefix(
-                format!("{filtered_count} tables"),
-                [
-                    table_picker::ENTER_SELECT.as_hint(),
-                    table_picker::ESC_CLOSE.as_hint(),
-                ],
-            ),
+            state,
             theme,
+            PickerModal::Table {
+                count: filtered_count,
+            },
+            |inner| {
+                let areas: [_; 2] =
+                    Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+                areas.into()
+            },
         );
 
-        let [filter_area, list_area] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
-
-        let visible_width = render_filter_input_line(
-            frame,
-            filter_area,
-            state.ui.table_picker().filter_input(),
-            None,
-            theme,
+        let picker = state.ui.table_picker();
+        let (visible, list_state) = visible_table_rows(
+            &filtered_tables,
+            list_area.height,
+            picker.selected(),
+            picker.scroll_offset(),
         );
-
-        let items: Vec<ListItem> = filtered_tables
+        let items: Vec<ListItem> = visible
             .iter()
             .map(|t| {
                 let content = format!(
-                    "  {}",
+                    "  {}{}",
+                    Icon::from(t.kind_info.kind).prefix(state.settings.saved_icon_mode()),
                     table_display_name(
                         state.session.active_database_type_or_default(),
                         &t.schema,
@@ -57,22 +58,11 @@ impl TablePicker {
             })
             .collect();
 
-        let list = List::new(items)
-            .highlight_style(theme.picker_selected_style())
-            .highlight_symbol("▸ ");
-
-        let selected = if filtered_count > 0 {
-            Some(state.ui.table_picker().selected())
-        } else {
-            None
-        };
-        let mut list_state = ListState::default()
-            .with_selected(selected)
-            .with_offset(state.ui.table_picker().scroll_offset());
-        frame.render_stateful_widget(list, list_area, &mut list_state);
+        render_picker_list(frame, list_area, items, list_state, theme);
         PickerLayout {
             pane_height: list_area.height,
             filter_visible_width: visible_width,
+            filtered_item_count: Some(filtered_count),
         }
     }
 }

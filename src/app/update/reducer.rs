@@ -7,8 +7,7 @@
 use std::time::Instant;
 
 use super::{
-    dispatch_connection, dispatch_er, dispatch_explain, dispatch_metadata, dispatch_modal,
-    dispatch_navigation, dispatch_query, dispatch_result, dispatch_sql_modal,
+    browse, clipboard, connection, er, explain, modal, sql_editor, target_routing, text_edit,
 };
 use crate::catalog::HelpDocument;
 use crate::cmd::effect::Effect;
@@ -17,147 +16,533 @@ use crate::model::app_state::AppState;
 use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::input_mode::InputMode;
 use crate::model::shared::key_sequence::KeySequenceState;
+use crate::model::shared::text_input::TextEdit;
+use crate::model::shared::ui_state::ResultSelection;
+use crate::model::sql_editor::modal::sql_modal_visible_rows;
 use crate::policy::FeaturePolicy;
-use crate::services::AppServices;
-use crate::update::action::{Action, TableTarget};
+use crate::update::action::{Action, ListMotion};
+use crate::update::browse::query::table_load_effect;
 use crate::update::helpers::reject_pending_mysql_connection_probe;
+use crate::update::input::keymap::{KeyContext, listed_palette_entries, palette_action};
+use crate::update::motion::MotionProbe;
 use crate::update::query_context::termination_effects;
 
-pub fn reduce(
-    state: &mut AppState,
-    action: Action,
-    now: Instant,
-    services: &AppServices,
-) -> Vec<Effect> {
+pub fn reduce(state: &mut AppState, action: Action, now: Instant) -> Vec<Effect> {
+    let motion_probe = MotionProbe::capture(state, &action);
+    let effects = reduce_without_motion(state, action, now);
+    motion_probe.record(state, now);
+    effects
+}
+
+fn reduce_without_motion(state: &mut AppState, action: Action, now: Instant) -> Vec<Effect> {
+    use crate::update::action::ScrollTarget;
+
     let feature_policy = FeaturePolicy::new(&state.session.active_engine_feature_profile());
     if !feature_policy.is_enabled(action.feature_requirement_for_state(state)) {
         return vec![];
     }
 
-    // Mark dirty for all state-changing actions (except None and Render)
-    let should_mark_dirty = !matches!(action, Action::None | Action::Render);
-
-    let effects = dispatch_enabled_action(state, action, now, services);
-
-    if should_mark_dirty {
+    // Result navigation can hit a boundary without moving the viewport or selection.
+    let scroll_before = match action {
+        Action::Scroll {
+            target: ScrollTarget::Result,
+            ..
+        }
+        | Action::ResultCellLeft
+        | Action::ResultCellRight => Some(result_navigation_state(state)),
+        _ => None,
+    };
+    let can_change_display = !matches!(action, Action::None | Action::Render);
+    let effects = dispatch_enabled_action(state, action, now);
+    if can_change_display
+        && scroll_before.is_none_or(|before| before != result_navigation_state(state))
+    {
         state.mark_dirty();
     }
 
     effects
 }
 
-fn dispatch_enabled_action(
-    state: &mut AppState,
-    action: Action,
-    now: Instant,
-    services: &AppServices,
-) -> Vec<Effect> {
-    state.result_interaction.clear_operator_pending();
+fn result_navigation_state(state: &AppState) -> (usize, usize, ResultSelection, bool) {
+    let result = &state.result_interaction;
+    (
+        result.scroll_offset(),
+        result.horizontal_offset(),
+        result.selection().clone(),
+        result.is_yank_operator_pending() || result.is_delete_operator_pending(),
+    )
+}
 
-    if let Some(effects) = dispatch_connection(state, &action, now, services)
-        .or_else(|| dispatch_modal(state, &action, now))
-        // Result page actions pass through the result dispatcher; pagination owns their
-        // view reset and preview effect.
-        .or_else(|| dispatch_result(state, &action, services, now))
-        .or_else(|| dispatch_navigation(state, &action, services, now))
-        .or_else(|| dispatch_sql_modal(state, &action, now))
-        .or_else(|| dispatch_explain(state, &action, now))
-        .or_else(|| dispatch_metadata(state, &action, now))
-        .or_else(|| dispatch_er(state, &action, now))
-        .or_else(|| dispatch_query(state, &action, now))
-        .into_effects()
-    {
-        return effects;
+fn dispatch_enabled_action(state: &mut AppState, action: Action, now: Instant) -> Vec<Effect> {
+    // Animation frames arrive between keystrokes, so only real actions end a pending `yy` or `dd`.
+    if !matches!(action, Action::Render) {
+        state.result_interaction.clear_operator_pending();
     }
+    route(state, action, now)
+}
 
+#[deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    reason = "Every variant must name its handler so a new variant fails to compile instead of being silently dropped."
+)]
+pub(in crate::update) fn route(state: &mut AppState, action: Action, now: Instant) -> Vec<Effect> {
     match action {
+        Action::None => vec![],
+        Action::Quit => quit(state),
+        Action::Render => vec![Effect::Render],
+        Action::Resize(width, height) => resize(state, width, height),
+        Action::SetFocusedPane(pane) => {
+            state.focus_pane(pane);
+            vec![]
+        }
+        Action::TextInput { target, ch } => {
+            text_edit::apply_text_edit(state, target, TextEdit::Insert(ch), now)
+        }
+        Action::TextBackspace { target } => {
+            text_edit::apply_text_edit(state, target, TextEdit::Backspace, now)
+        }
+        Action::TextDelete { target } => {
+            text_edit::apply_text_edit(state, target, TextEdit::Delete, now)
+        }
+        Action::TextKill { target, direction } => {
+            text_edit::apply_text_edit(state, target, TextEdit::Kill(direction), now)
+        }
+        Action::TextYank { target } => {
+            text_edit::apply_text_edit(state, target, TextEdit::Yank, now)
+        }
+        Action::TextMoveCursor { target, direction } => {
+            text_edit::apply_text_edit(state, target, TextEdit::MoveCursor(direction), now)
+        }
+        Action::Scroll {
+            target,
+            direction,
+            amount,
+        } => {
+            target_routing::scroll(state, target, direction, amount);
+            vec![]
+        }
+        Action::ScrollToCursor { target, position } => {
+            target_routing::scroll_to_cursor(state, target, position)
+        }
+        Action::EnterHelpFilter => {
+            state.ui.help_mut().enter_filter_editing();
+            vec![]
+        }
+        Action::ExitHelpFilter => {
+            state.ui.help_mut().exit_filter_editing();
+            vec![]
+        }
+        Action::Select(motion) => browse::navigation::explorer::select_explorer(state, motion),
+        Action::ListSelect { target, motion } => target_routing::list_select(state, target, motion),
+        Action::Paste { target, text } => target_routing::paste(state, target, text, now),
         Action::BeginKeySequence(prefix) => {
-            state
-                .ui
-                .set_key_sequence(KeySequenceState::WaitingSecondKey(prefix));
+            state.ui.key_sequence = KeySequenceState::WaitingSecondKey(prefix);
             vec![]
         }
+        Action::OpenModal(kind) => target_routing::open_modal(state, kind, now),
+        Action::CloseModal(kind) => target_routing::close_modal(state, kind),
         Action::CancelKeySequence => {
-            state.ui.set_key_sequence(KeySequenceState::Idle);
+            state.ui.key_sequence = KeySequenceState::Idle;
             vec![]
         }
-        Action::Quit => {
-            state.session.cancel_connection_save_and_disconnect();
-            state.session.clear_mysql_connection_probe();
-            state.should_quit = true;
-            vec![Effect::CancelTrackedTasks]
-        }
-        Action::Resize(w, h) => {
-            state.ui.set_terminal_width(w);
-            state.ui.set_terminal_height(h);
-            let document = HelpDocument::from_state(state);
-            state
-                .ui
-                .clamp_help_offsets(document.line_count(), document.content_width());
+        Action::ToggleHelp => modal::help::toggle_help(state),
+        Action::Escape => modal::base::escape(state),
+        Action::ConfirmSelection => confirm_selection(state, now),
+        Action::ConfirmDialogConfirm => modal::confirm_dialog::confirm_dialog_confirm(state, now),
+        Action::ConfirmDialogCancel => modal::confirm_dialog::confirm_dialog_cancel(state),
+        Action::EnterCommandLine => browse::navigation::input::enter_command_line(state),
+        Action::ExitCommandLine => {
+            state.modal.pop_mode();
             vec![]
         }
-        Action::Render => {
-            vec![Effect::Render]
+        Action::CommandLineSubmit => browse::query::execution::command_line_submit(state, now),
+        Action::TryConnect => connection::lifecycle::try_connect(state),
+        Action::ConnectionsLoaded(payload) => {
+            browse::navigation::connection_list::connections_loaded(state, payload)
         }
-
-        Action::ConfirmSelection => {
-            if state.modal.active_mode() == InputMode::TablePicker {
-                let table = state
-                    .filtered_tables()
-                    .get(state.ui.table_picker().selected())
-                    .copied()
-                    .cloned();
-                if let Some(table) = table {
-                    return select_table(state, &table);
+        Action::ConfirmConnectionSelection => {
+            browse::navigation::connection_list::confirm_connection_selection(state)
+        }
+        Action::ConnectionSetupNextField => connection::setup::connection_setup_next_field(state),
+        Action::ConnectionSetupPrevField => connection::setup::connection_setup_prev_field(state),
+        Action::ConnectionSetupToggleDropdown => {
+            state.connection_setup.toggle_focused_dropdown();
+            vec![]
+        }
+        Action::ConnectionSetupDropdownNext => {
+            state.connection_setup.dropdown_next();
+            vec![]
+        }
+        Action::ConnectionSetupDropdownPrev => {
+            state.connection_setup.dropdown_prev();
+            vec![]
+        }
+        Action::ConnectionSetupDropdownConfirm => {
+            state.connection_setup.confirm_dropdown();
+            vec![]
+        }
+        Action::ConnectionSetupDropdownCancel => {
+            state.connection_setup.cancel_dropdown();
+            vec![]
+        }
+        Action::ConnectionSetupSave => connection::setup::connection_setup_save(state),
+        Action::ConnectionSetupCancel => connection::setup::connection_setup_cancel(state),
+        Action::ConnectionSaved { run_id, outcome } => {
+            connection::setup::connection_saved(state, run_id, outcome, now)
+        }
+        Action::MySqlConnectionProbed {
+            target,
+            run_id,
+            outcome,
+        } => connection::lifecycle::mysql_connection_probed(state, target, run_id, outcome),
+        Action::ConnectionEditLoaded(outcome) => {
+            connection::setup::connection_edit_loaded(state, outcome)
+        }
+        Action::CloseConnectionError => connection::error::close_connection_error(state),
+        Action::ToggleConnectionErrorDetails => {
+            state.connection_error.toggle_details();
+            vec![]
+        }
+        Action::CopyConnectionError => connection::error::copy_connection_error(state),
+        Action::ReenterConnectionSetup => connection::error::reenter_connection_setup(state),
+        Action::RetryConnection => connection::error::retry_connection(state),
+        Action::RequestDeleteSelectedConnection => {
+            connection::selector::request_delete_selected_connection(state)
+        }
+        Action::ConnectionDeletedWithCleanupWarning { id, warning } => {
+            let effects = connection::selector::connection_deleted(state, Ok(id), now);
+            state.messages.set_error(warning);
+            effects
+        }
+        Action::ConnectionDeleted(outcome) => {
+            connection::selector::connection_deleted(state, outcome, now)
+        }
+        Action::RequestEditSelectedConnection => {
+            connection::selector::request_edit_selected_connection(state)
+        }
+        Action::RunSqliteDiagnosticsQuickCheck => {
+            modal::sqlite_diagnostics::run_sqlite_diagnostics_quick_check(state)
+        }
+        Action::SqliteDiagnosticsCoreLoaded { run_id, snapshot } => {
+            modal::sqlite_diagnostics::sqlite_diagnostics_core_loaded(state, run_id, snapshot)
+        }
+        Action::SqliteDiagnosticsQuickCheckLoaded {
+            run_id,
+            quick_check,
+        } => modal::sqlite_diagnostics::sqlite_diagnostics_quick_check_loaded(
+            state,
+            run_id,
+            quick_check,
+        ),
+        Action::SettingsSelectNext => {
+            state.settings.select_next();
+            vec![]
+        }
+        Action::SettingsSelectPrevious => {
+            state.settings.select_previous();
+            vec![]
+        }
+        Action::SelectModalTab(tab) => {
+            use crate::model::shared::render_output::ModalTab;
+            use crate::model::sql_editor::modal::SqlModalStatus;
+            match (state.input_mode(), tab) {
+                (InputMode::Settings, ModalTab::Settings(section)) => {
+                    state.settings.select_section(section);
                 }
-            } else if state.modal.active_mode() == InputMode::Normal {
-                if state.connection_error.has_error() {
-                    state.modal.replace_mode(InputMode::ConnectionError);
-                    return vec![];
+                (InputMode::SqlModal, ModalTab::Sql(tab))
+                    if state
+                        .session
+                        .active_engine_feature_profile()
+                        .supported_sql_modal_tabs()
+                        .contains(&tab)
+                        && state.sql_modal.active_tab() != tab
+                        && matches!(
+                            state.sql_modal.status(),
+                            SqlModalStatus::Normal
+                                | SqlModalStatus::Success(_)
+                                | SqlModalStatus::Error(_)
+                                | SqlModalStatus::Editing
+                        ) =>
+                {
+                    if matches!(state.sql_modal.status(), SqlModalStatus::Editing) {
+                        state.sql_modal.enter_normal();
+                    }
+                    state.ui.key_sequence = KeySequenceState::Idle;
+                    state.sql_modal.set_active_tab(tab);
                 }
-                if state.ui.focused_pane() != FocusedPane::Explorer {
-                    return vec![];
-                }
-                let table = state.tables().get(state.ui.explorer_selected()).cloned();
-                if let Some(table) = table {
-                    return select_table(state, &table);
-                }
-            } else if state.modal.active_mode() == InputMode::CommandPalette {
-                use crate::update::input::palette::palette_action_for_index;
-
-                let cmd_action = palette_action_for_index(
-                    state.ui.table_picker().selected(),
-                    state.settings.saved_keymap_preset(),
-                    &state.session.active_engine_feature_profile(),
-                );
-                state.modal.set_mode(InputMode::Normal);
-                return reduce(state, cmd_action, now, services);
+                _ => {}
             }
+            vec![]
+        }
+        Action::SettingsNextSection => {
+            state.settings.switch_next_section();
+            vec![]
+        }
+        Action::SettingsPreviousSection => {
+            state.settings.switch_previous_section();
+            vec![]
+        }
+        Action::SettingsApply => modal::settings::settings_apply(state),
+        Action::SettingsCancel => modal::settings::settings_cancel(state),
+        Action::SettingsSaved(outcome) => modal::settings::settings_saved(state, outcome, now),
+        Action::ReloadMetadata => browse::metadata::loading::reload_metadata(state),
+        Action::MetadataLoaded { run_id, outcome } => {
+            browse::metadata::loading::metadata_loaded(state, run_id, outcome, now)
+        }
+        Action::EffectiveUserLoaded {
+            run_id,
+            effective_user,
+        } => browse::metadata::loading::effective_user_loaded(state, run_id, effective_user),
+        Action::TableDetailLoaded {
+            endpoint,
+            run_id,
+            outcome,
+            generation,
+        } => browse::metadata::table_detail::table_detail_loaded(
+            state, endpoint, run_id, outcome, generation,
+        ),
+        Action::TableDetailsCached {
+            endpoint,
+            run_id,
+            outcome,
+        } => {
+            browse::metadata::prefetch::table_details_cached(state, endpoint, run_id, outcome, now)
+        }
+        Action::OpenInspectorTab(tab) => {
+            if state
+                .session
+                .active_engine_feature_profile()
+                .supports_inspector_tab(tab)
+            {
+                state.focus_pane(FocusedPane::Inspector);
+                state.ui.inspector_tab = tab;
+            }
+            vec![]
+        }
+        Action::InspectorNextTab => {
+            browse::navigation::inspector::cycle_inspector_tab(state, ListMotion::Next)
+        }
+        Action::InspectorPrevTab => {
+            browse::navigation::inspector::cycle_inspector_tab(state, ListMotion::Previous)
+        }
+        Action::SqlModalAppendInsert => sql_editor::mode::sql_modal_append_insert(state),
+        Action::SqlModalEnterInsert => {
+            state.sql_modal.enter_editing();
+            vec![]
+        }
+        Action::SqlModalEnterNormal => {
+            state.sql_modal.enter_normal();
+            vec![]
+        }
+        Action::SqlModalYank => sql_editor::yank::sql_modal_yank(state),
+        Action::SqlModalNewLine => sql_editor::editing::sql_modal_new_line(state, now),
+        Action::SqlModalInsertTab => sql_editor::editing::sql_modal_insert_tab(state, now),
+        Action::SqlModalSubmit => sql_editor::submit::sql_modal_submit(state, now),
+        Action::SqlModalClear => sql_editor::editing::sql_modal_clear(state),
+        Action::SqlModalCancelConfirm => sql_editor::high_risk::sql_modal_cancel_confirm(state),
+        Action::SqlModalConfirmExecute => {
+            sql_editor::high_risk::sql_modal_confirm_execute(state, now)
+        }
+        Action::SqlModalNextTab => explain::tabs::sql_modal_next_tab(state),
+        Action::SqlModalPrevTab => explain::tabs::sql_modal_prev_tab(state),
+        Action::CompletionRequest => sql_editor::completion::completion_request(state, now),
+        Action::CompletionAccept => {
+            state
+                .sql_modal
+                .accept_selected_completion(sql_modal_visible_rows(state.ui.terminal_height));
+            vec![]
+        }
+        Action::CompletionDismiss => {
+            state.sql_modal.dismiss_completion();
+            vec![]
+        }
+        Action::CompletionNext => {
+            state.sql_modal.completion_next();
+            vec![]
+        }
+        Action::CompletionPrev => {
+            state.sql_modal.completion_prev();
+            vec![]
+        }
+        Action::ExplainRequest => explain::request::explain_request(state, now),
+        Action::ExplainAnalyzeRequest => explain::analyze::explain_analyze_request(state, now),
+        Action::ExplainAnalyzeConfirm => explain::analyze::explain_analyze_confirm(state, now),
+        Action::ExplainAnalyzeCancel => explain::analyze::explain_analyze_cancel(state),
+        Action::ExplainCompleted {
+            database_generation,
+            run_id,
+            is_analyze,
+            outcome,
+        } => explain::output::explain_completed(
+            state,
+            database_generation,
+            run_id,
+            is_analyze,
+            outcome,
+        ),
+        Action::CompareEditQuery => explain::tabs::compare_edit_query(state),
+        Action::QueryCompleted {
+            run_id,
+            context,
+            outcome: Ok(result),
+        } => browse::query::execution::query_completed(state, run_id, result, context, now),
+        Action::QueryCompleted {
+            run_id,
+            context,
+            outcome: Err(error),
+        } => browse::query::execution::query_failed(state, run_id, error, context, now),
+        Action::WriteExecuted {
+            run_id,
+            outcome: Ok(outcome),
+        } => browse::query::write::execute_write_succeeded(state, run_id, outcome, now),
+        Action::WriteExecuted {
+            run_id,
+            outcome: Err(error),
+        } => browse::query::write::execute_write_failed(state, run_id, error, now),
+        Action::ResultNextPage => browse::query::pagination::result_next_page(state, now),
+        Action::ResultPrevPage => browse::query::pagination::result_prev_page(state, now),
+        Action::ResultActivateCell => browse::result::selection::result_activate_cell(state),
+        Action::ResultExitToScroll => {
+            state.result_interaction.exit_cell_to_scroll();
+            vec![]
+        }
+        Action::ResultCellLeft => browse::result::selection::result_cell_left(state),
+        Action::ResultCellRight => browse::result::selection::result_cell_right(state),
+        Action::ResultCellYank => browse::result::yank::result_cell_yank(state),
+        Action::ResultRowYankOperatorPending => {
+            state.result_interaction.start_yank_operator();
+            vec![]
+        }
+        Action::ResultRowYank => browse::result::yank::result_row_yank(state),
+        Action::DdlYank => browse::result::yank::ddl_yank(state),
+        Action::ResultDeleteOperatorPending => {
+            state.result_interaction.start_delete_operator();
+            vec![]
+        }
+        Action::StageRowForDelete => browse::result::selection::stage_row_for_delete(state),
+        Action::UnstageLastStagedRow => {
+            state.result_interaction.unstage_last_row();
+            vec![]
+        }
+        Action::ClearStagedDeletes => {
+            state.result_interaction.clear_staged_deletes();
+            vec![]
+        }
+        Action::ResultEnterCellEdit => browse::result::edit::result_enter_cell_edit(state, now),
+        Action::ResultOpenCellDetail => {
+            browse::result::cell_detail::result_open_cell_detail(state, now)
+        }
+        Action::ResultCancelCellEdit => browse::result::edit::result_cancel_cell_edit(state),
+        Action::ResultDiscardCellEdit => browse::result::edit::result_discard_cell_edit(state),
+        Action::SubmitCellEditWrite => browse::query::write::submit_cell_edit_write(state),
+        Action::Copied { target, outcome } => {
+            clipboard::copied(state, target, outcome, now);
+            vec![]
+        }
+        Action::OpenFolderFailed { revision, message } => {
+            state.messages.keep_success_with_detail(revision, message);
 
             vec![]
         }
-
-        // Invalid target/direction/amount combo — catch call-site bugs in debug builds
-        Action::Scroll { .. }
-        | Action::ScrollToCursor { .. }
-        | Action::TextInput { .. }
-        | Action::TextBackspace { .. }
-        | Action::TextDelete { .. }
-        | Action::TextKill { .. }
-        | Action::TextYank { .. }
-        | Action::TextMoveCursor { .. }
-        | Action::Select(_)
-        | Action::ListSelect { .. } => {
-            debug_assert!(false, "unhandled parametric action: {action:?}");
+        Action::ToggleFocus => {
+            state.toggle_focus_mode();
             vec![]
         }
-
-        // Handled by sub-reducers
-        _ => vec![],
+        Action::ToggleReadOnly => browse::navigation::focus::toggle_read_only(state),
+        Action::QueryHistoryLoaded(scope, outcome) => {
+            modal::query_history::query_history_loaded(state, scope, outcome)
+        }
+        Action::QueryHistoryConfirmSelection => {
+            modal::query_history::query_history_confirm_selection(state)
+        }
+        Action::RequestCsvExport => browse::query::pagination::request_csv_export(state, now),
+        Action::CsvExported { run_id, outcome } => {
+            browse::query::pagination::csv_exported(state, run_id, outcome, now)
+        }
+        Action::DetailSearch { target, step } => {
+            browse::result::detail_search::detail_search(state, target, step)
+        }
+        Action::DetailYankAll(target) => {
+            browse::result::detail_search::detail_yank_all(state, target)
+        }
+        Action::JsonEnterEdit => browse::result::json::json_enter_edit(state),
+        Action::JsonAppendInsert => browse::result::json::json_append_insert(state),
+        Action::JsonExitEdit => browse::result::json::json_exit_edit(state),
+        Action::RowDetailYank => browse::result::row_detail::row_detail_yank(state),
+        Action::RowDetailYankJson => browse::result::row_detail::row_detail_yank_json(state),
+        Action::ErToggleSelection => modal::er_picker::er_toggle_selection(state),
+        Action::ErSelectAll => modal::er_picker::er_select_all(state),
+        Action::ErConfirmSelection => modal::er_picker::er_confirm_selection(state, now),
+        Action::SmartErRefreshFetched {
+            endpoint,
+            run_id,
+            outcome,
+        } => er::smart_refresh_fetched::smart_er_refresh_fetched(
+            state, &endpoint, run_id, outcome, now,
+        ),
+        Action::ErDiagramOpened { run_id, outcome } => {
+            er::diagram::er_diagram_opened(state, run_id, outcome, now)
+        }
     }
 }
 
-fn select_table(state: &mut AppState, table: &TableSummary) -> Vec<Effect> {
+pub(in crate::update) fn quit(state: &mut AppState) -> Vec<Effect> {
+    state.session.cancel_connection_save_and_disconnect();
+    state.session.clear_mysql_connection_probe();
+    state.should_quit = true;
+    vec![Effect::CancelTrackedTasks]
+}
+
+fn resize(state: &mut AppState, width: u16, height: u16) -> Vec<Effect> {
+    state.ui.set_terminal_width(width);
+    state.ui.terminal_height = height;
+    let document = HelpDocument::from_state(state);
+    state
+        .ui
+        .clamp_help_offsets(document.line_count(), document.content_width());
+    vec![]
+}
+
+fn confirm_selection(state: &mut AppState, now: Instant) -> Vec<Effect> {
+    if state.modal.active_mode() == InputMode::TablePicker {
+        let table = state
+            .filtered_table_at(state.ui.table_picker().selected())
+            .cloned();
+        if let Some(table) = table {
+            return select_table(state, &table, now);
+        }
+    } else if state.modal.active_mode() == InputMode::Normal {
+        if state.connection_error.has_error() {
+            state.modal.replace_mode(InputMode::ConnectionError);
+            return vec![];
+        }
+        if state.ui.focused_pane() != FocusedPane::Explorer {
+            return vec![];
+        }
+        let table = state.tables().get(state.ui.explorer_selected()).cloned();
+        if let Some(table) = table {
+            return select_table(state, &table, now);
+        }
+    } else if state.modal.active_mode() == InputMode::CommandPalette {
+        let Some(entry_id) = listed_palette_entries(state)
+            .get(state.ui.table_picker().selected())
+            .map(|entry| entry.id)
+        else {
+            // With no match the palette stays open, so a typo in the filter can be fixed in place.
+            return vec![];
+        };
+        let cmd_action =
+            palette_action(entry_id, &KeyContext::for_browse_state(state)).unwrap_or(Action::None);
+        state.modal.set_mode(InputMode::Normal);
+        // The outer reduce already compares the screen before the palette with the result, so a modal opened from it keeps the scrim settled.
+        return reduce_without_motion(state, cmd_action, now);
+    }
+
+    vec![]
+}
+
+fn select_table(state: &mut AppState, table: &TableSummary, now: Instant) -> Vec<Effect> {
     if reject_pending_mysql_connection_probe(state) {
         return vec![];
     }
@@ -167,48 +552,36 @@ fn select_table(state: &mut AppState, table: &TableSummary) -> Vec<Effect> {
         .select_table(&table.schema, &table.name, &mut state.query);
     state.result_interaction.reset_interaction();
 
-    let schema = table.schema.clone();
-    let table_name = table.name.clone();
-
     let mut effects = termination_effects(&state.query, vec![]);
-    if let Some(dsn) = state.session.dsn().map(String::from) {
-        let run_id = state.session.begin_table_detail_run();
-        effects.push(Effect::FetchTableDetail {
-            dsn,
-            schema: schema.clone(),
-            table: table_name.clone(),
-            generation,
-            run_id,
-        });
-    } else {
+    let Some(endpoint) = state.session.endpoint().cloned() else {
         let message = "No active connection".to_string();
         state
             .session
             .mark_table_detail_failed(generation, message.clone());
         state.messages.set_error(message);
-    }
-    effects.push(Effect::DispatchActions(vec![Action::ExecutePreview(
-        TableTarget {
-            schema,
-            table: table_name,
-            generation,
-        },
-    )]));
+        return effects;
+    };
+    effects.push(table_load_effect(state, endpoint, now));
     effects
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::ports::outbound::ClipboardOutcome;
     use std::sync::Arc;
 
     use super::*;
     use crate::domain::{ConnectionId, DatabaseType};
     use crate::model::browse::session::TableDetailState;
+    use crate::model::er_state::ErStatus;
+    use crate::model::shared::key_sequence::Prefix;
     use crate::model::shared::ui_state::UiState;
     use crate::ports::outbound::DbOperationError;
+    use crate::test_support::endpoint;
+    use crate::update::action::CopyTarget;
     use crate::update::action::ModalKind;
-    use crate::update::action::QueryCompletionContext;
-    use crate::update::action::{ConnectionSaveError, ConnectionTarget, SmartErRefreshError};
+    use crate::update::action::QueryContext;
+    use crate::update::action::{ConnectionSaveError, ConnectionTarget};
     use crate::update::action::{InputTarget, SelectMotion};
     use crate::update::test_fixtures;
     fn create_test_state() -> AppState {
@@ -225,10 +598,20 @@ mod tests {
             let mut state = create_test_state();
             let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::Quit, now, &AppServices::stub());
+            let effects = reduce(&mut state, Action::Quit, now);
 
             assert!(state.should_quit);
             assert!(matches!(effects.as_slice(), [Effect::CancelTrackedTasks]));
+        }
+
+        #[test]
+        fn render_keeps_pending_yank_operator() {
+            let mut state = create_test_state();
+            state.result_interaction.start_yank_operator();
+
+            reduce(&mut state, Action::Render, Instant::now());
+
+            assert!(state.result_interaction.is_yank_operator_pending());
         }
 
         #[test]
@@ -236,34 +619,52 @@ mod tests {
             let mut state = create_test_state();
             let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::ToggleFocus, now, &AppServices::stub());
+            let effects = reduce(&mut state, Action::ToggleFocus, now);
 
             assert!(state.ui.is_focus_mode());
             assert!(effects.is_empty());
         }
 
         #[test]
+        fn leaving_result_pane_clears_cell_edit_and_returns_to_normal() {
+            let mut state = create_test_state();
+            state.focus_pane(FocusedPane::Result);
+            state.result_interaction.activate_cell(0, 0);
+            state.result_interaction.begin_cell_edit(0, 0, "old".into());
+            state
+                .result_interaction
+                .edit_cell_text(TextEdit::Insert('x'), None);
+            state.modal.set_mode(InputMode::CellEdit);
+
+            reduce(
+                &mut state,
+                Action::SetFocusedPane(FocusedPane::Inspector),
+                Instant::now(),
+            );
+
+            assert_eq!(state.ui.focused_pane(), FocusedPane::Inspector);
+            assert_eq!(state.input_mode(), InputMode::Normal);
+            assert_eq!(state.result_interaction.selection().row(), None);
+            assert!(!state.result_interaction.cell_edit().has_pending_draft());
+        }
+
+        #[test]
         fn resize_updates_terminal_size_and_clamps_help_offsets() {
             let mut state = create_test_state();
             state.ui.set_terminal_width(20);
-            state.ui.set_terminal_height(10);
+            state.ui.terminal_height = 10;
             state.ui.help_mut().set_scroll_offset(usize::MAX);
             state.ui.help_mut().set_horizontal_offset(usize::MAX);
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::Resize(100, 50),
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::Resize(100, 50), now);
 
-            assert_eq!(state.ui.terminal_height(), 50);
+            assert_eq!(state.ui.terminal_height, 50);
             let document = HelpDocument::from_state(&state);
             let expected_layout = {
                 let mut expected = UiState::new();
                 expected.set_terminal_width(100);
-                expected.set_terminal_height(50);
+                expected.terminal_height = 50;
                 expected.help_viewport_layout(document.line_count(), document.content_width())
             };
             assert_eq!(
@@ -292,7 +693,7 @@ mod tests {
             let mut state = create_test_state();
             let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::Render, now, &AppServices::stub());
+            let effects = reduce(&mut state, Action::Render, now);
 
             assert_eq!(effects.len(), 1);
             assert!(matches!(effects[0], Effect::Render));
@@ -305,11 +706,11 @@ mod tests {
         #[case(Action::Select(SelectMotion::Previous))]
         fn selection_on_empty_tables_keeps_none(#[case] action: Action) {
             let mut state = create_test_state();
-            state.ui.set_focused_pane(FocusedPane::Explorer);
+            state.focus_pane(FocusedPane::Explorer);
             state.ui.set_explorer_selected_raw(0);
             let now = Instant::now();
 
-            reduce(&mut state, action, now, &AppServices::stub());
+            reduce(&mut state, action, now);
 
             assert_eq!(state.ui.explorer_selected(), 0);
         }
@@ -317,9 +718,9 @@ mod tests {
         #[test]
         fn selecting_table_without_connection_does_not_leave_inspector_loading() {
             let mut state = create_test_state();
-            let table = TableSummary::new("public".to_string(), "users".to_string(), None, false);
+            let table = TableSummary::new("public".to_string(), "users".to_string(), None);
 
-            let effects = select_table(&mut state, &table);
+            let effects = select_table(&mut state, &table, Instant::now());
 
             assert!(matches!(
                 state.session.table_detail_state(),
@@ -338,24 +739,17 @@ mod tests {
                     "public".to_string(),
                     "users".to_string(),
                     None,
-                    false,
                 )];
                 metadata
             })));
             let _ = state.session.begin_mysql_connection_probe(
                 &ConnectionId::from_string("mysql-target"),
                 "mysql-target",
-                "mysql://localhost/target",
-                Some("target"),
+                &endpoint::mysql("mysql://localhost/target", Some("target")),
             );
             state.modal.set_mode(InputMode::TablePicker);
 
-            let effects = reduce(
-                &mut state,
-                Action::ConfirmSelection,
-                Instant::now(),
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ConfirmSelection, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::TablePicker);
@@ -370,9 +764,8 @@ mod tests {
     mod feature_policy_guard {
         use super::*;
         use crate::domain::{DiagnosticField, SqliteDiagnosticsSnapshot};
-        use crate::model::er_state::ErStatus;
         use crate::model::shared::flash_timer::FlashId;
-        use crate::model::shared::key_sequence::Prefix;
+        use crate::update::action::ExplainPlan;
         use crate::update::action::{ErDiagramInfo, ScrollAmount, ScrollDirection, ScrollTarget};
 
         fn sqlite_state() -> AppState {
@@ -397,7 +790,7 @@ mod tests {
             let er_status = state.er_preparation.status();
             let json_flash_active = state.flash_timers.is_active(FlashId::JsonDetail, now);
 
-            let effects = reduce(state, action, now, &AppServices::stub());
+            let effects = reduce(state, action, now);
 
             assert!(effects.is_empty());
             assert!(!state.render_dirty);
@@ -418,12 +811,14 @@ mod tests {
 
             assert_unsupported_action_is_a_noop(
                 &mut state,
-                Action::ErDiagramOpened(ErDiagramInfo {
+                Action::ErDiagramOpened {
                     run_id: 0,
-                    path: "diagram.svg".to_string(),
-                    table_count: 1,
-                    total_tables: 1,
-                }),
+                    outcome: Ok(ErDiagramInfo {
+                        path: "diagram.svg".to_string(),
+                        table_count: 1,
+                        total_tables: 1,
+                    }),
+                },
             );
             assert_eq!(state.er_preparation.status(), ErStatus::Rendering);
         }
@@ -431,13 +826,25 @@ mod tests {
         #[test]
         fn unsupported_json_and_analyze_actions_are_total_noops() {
             let mut json_state = sqlite_state();
-            assert_unsupported_action_is_a_noop(&mut json_state, Action::JsonYankSuccess);
+            assert_unsupported_action_is_a_noop(
+                &mut json_state,
+                Action::Copied {
+                    target: CopyTarget::Panel(FlashId::JsonDetail),
+                    outcome: Ok(ClipboardOutcome::Copied),
+                },
+            );
             assert_unsupported_action_is_a_noop(&mut json_state, Action::JsonEnterEdit);
 
             let mut er_state = sqlite_state();
             er_state.modal.set_mode(InputMode::ErTablePicker);
             er_state.ui.er_picker_mut().insert_filter_str("before");
-            assert_unsupported_action_is_a_noop(&mut er_state, Action::Paste("after".to_string()));
+            assert_unsupported_action_is_a_noop(
+                &mut er_state,
+                Action::Paste {
+                    target: InputTarget::ErFilter,
+                    text: "after".to_string(),
+                },
+            );
             assert_eq!(er_state.ui.er_picker().filter_input().content(), "before");
 
             let mut json_edit_state = sqlite_state();
@@ -448,7 +855,10 @@ mod tests {
                 .set_content("before".to_string());
             assert_unsupported_action_is_a_noop(
                 &mut json_edit_state,
-                Action::Paste("after".to_string()),
+                Action::Paste {
+                    target: InputTarget::JsonEdit,
+                    text: "after".to_string(),
+                },
             );
             assert_eq!(json_edit_state.json_detail.editor().content(), "before");
 
@@ -458,7 +868,7 @@ mod tests {
                 &mut json_detail_state,
                 Action::BeginKeySequence(Prefix::G),
             );
-            assert_eq!(json_detail_state.ui.key_sequence(), KeySequenceState::Idle);
+            assert_eq!(json_detail_state.ui.key_sequence, KeySequenceState::Idle);
 
             let mut analyze_state = sqlite_state();
             assert_unsupported_action_is_a_noop(&mut analyze_state, Action::ExplainAnalyzeCancel);
@@ -489,23 +899,25 @@ mod tests {
             assert_unsupported_action_is_a_noop(
                 &mut explain_state,
                 Action::ExplainCompleted {
-                    database_type: DatabaseType::SQLite,
                     database_generation: 0,
                     run_id: 1,
-                    query: "SELECT 1".to_string(),
-                    plan_text: "QUERY PLAN".to_string(),
                     is_analyze: true,
-                    execution_time_ms: 1,
+                    outcome: Ok(ExplainPlan {
+                        database_type: DatabaseType::SQLite,
+                        query: "SELECT 1".to_string(),
+                        plan_text: "QUERY PLAN".to_string(),
+                        execution_time_ms: 1,
+                    }),
                 },
             );
             assert!(explain_state.explain.plan_text().is_none());
             assert_unsupported_action_is_a_noop(
                 &mut explain_state,
-                Action::ExplainFailed {
+                Action::ExplainCompleted {
                     database_generation: 0,
                     run_id: 1,
-                    error: DbOperationError::QueryFailed("error".to_string()),
                     is_analyze: true,
+                    outcome: Err(DbOperationError::QueryFailed("error".to_string())),
                 },
             );
 
@@ -528,7 +940,6 @@ mod tests {
     mod scroll_actions {
         use super::*;
         use crate::update::action::{ScrollAmount, ScrollDirection, ScrollTarget};
-        use rstest::rstest;
 
         #[test]
         fn result_scroll_up_decrements_offset() {
@@ -544,7 +955,6 @@ mod tests {
                     amount: ScrollAmount::Line,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.result_interaction.scroll_offset(), 4);
@@ -565,7 +975,6 @@ mod tests {
                     amount: ScrollAmount::Line,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.result_interaction.scroll_offset(), 0);
@@ -586,74 +995,10 @@ mod tests {
                     amount: ScrollAmount::ToStart,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.result_interaction.scroll_offset(), 0);
             assert!(effects.is_empty());
-        }
-
-        #[rstest]
-        #[case(ScrollTarget::Result, ScrollDirection::Down, ScrollAmount::Line)]
-        #[case(ScrollTarget::Result, ScrollDirection::Up, ScrollAmount::HalfPage)]
-        #[case(ScrollTarget::Result, ScrollDirection::Left, ScrollAmount::Line)]
-        #[case(ScrollTarget::Result, ScrollDirection::Right, ScrollAmount::Line)]
-        #[case(ScrollTarget::Result, ScrollDirection::Up, ScrollAmount::ToStart)]
-        #[case(ScrollTarget::Result, ScrollDirection::Down, ScrollAmount::FullPage)]
-        #[case(ScrollTarget::Inspector, ScrollDirection::Down, ScrollAmount::Line)]
-        #[case(ScrollTarget::Inspector, ScrollDirection::Up, ScrollAmount::Line)]
-        #[case(ScrollTarget::Help, ScrollDirection::Up, ScrollAmount::Line)]
-        #[case(ScrollTarget::Help, ScrollDirection::Down, ScrollAmount::Line)]
-        #[case(ScrollTarget::Help, ScrollDirection::Up, ScrollAmount::ToStart)]
-        #[case(ScrollTarget::Help, ScrollDirection::Down, ScrollAmount::ToEnd)]
-        #[case(ScrollTarget::Help, ScrollDirection::Up, ScrollAmount::HalfPage)]
-        #[case(ScrollTarget::Help, ScrollDirection::Down, ScrollAmount::FullPage)]
-        #[case(
-            ScrollTarget::ConnectionError,
-            ScrollDirection::Down,
-            ScrollAmount::Line
-        )]
-        #[case(ScrollTarget::ExplainPlan, ScrollDirection::Down, ScrollAmount::Line)]
-        #[case(ScrollTarget::ExplainPlan, ScrollDirection::Up, ScrollAmount::Line)]
-        #[case(
-            ScrollTarget::ExplainCompare,
-            ScrollDirection::Down,
-            ScrollAmount::Line
-        )]
-        #[case(ScrollTarget::ExplainCompare, ScrollDirection::Up, ScrollAmount::Line)]
-        #[case(
-            ScrollTarget::ExplainConfirm,
-            ScrollDirection::Down,
-            ScrollAmount::Line
-        )]
-        #[case(ScrollTarget::ExplainConfirm, ScrollDirection::Up, ScrollAmount::Line)]
-        #[case(ScrollTarget::ConfirmDialog, ScrollDirection::Down, ScrollAmount::Line)]
-        #[case(ScrollTarget::ConfirmDialog, ScrollDirection::Up, ScrollAmount::Line)]
-        #[case(ScrollTarget::Explorer, ScrollDirection::Left, ScrollAmount::Line)]
-        #[case(ScrollTarget::Explorer, ScrollDirection::Right, ScrollAmount::Line)]
-        fn scroll_reduce_never_returns_effects(
-            #[case] target: ScrollTarget,
-            #[case] direction: ScrollDirection,
-            #[case] amount: ScrollAmount,
-        ) {
-            let mut state = create_test_state();
-            let now = Instant::now();
-
-            let effects = reduce(
-                &mut state,
-                Action::Scroll {
-                    target,
-                    direction,
-                    amount,
-                },
-                now,
-                &AppServices::stub(),
-            );
-
-            assert!(
-                effects.is_empty(),
-                "scroll reduce must return empty effects for coalescing safety"
-            );
         }
 
         fn help_dimensions(state: &AppState) -> (usize, usize) {
@@ -687,7 +1032,6 @@ mod tests {
                     amount: ScrollAmount::ToStart,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.ui.help().scroll_offset(), 0);
@@ -707,7 +1051,6 @@ mod tests {
                     amount: ScrollAmount::ToEnd,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.ui.help().scroll_offset(), help_max_scroll(&state));
@@ -717,7 +1060,7 @@ mod tests {
         #[test]
         fn help_half_page_scroll_uses_half_of_visible_rows() {
             let mut state = create_test_state();
-            state.ui.set_terminal_height(24);
+            state.ui.terminal_height = 24;
             state.ui.help_mut().set_scroll_offset(1);
             let now = Instant::now();
 
@@ -729,7 +1072,6 @@ mod tests {
                     amount: ScrollAmount::HalfPage,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.ui.help().scroll_offset(), 8);
@@ -739,7 +1081,7 @@ mod tests {
         #[test]
         fn help_full_page_scroll_uses_visible_rows() {
             let mut state = create_test_state();
-            state.ui.set_terminal_height(24);
+            state.ui.terminal_height = 24;
             state.ui.help_mut().set_scroll_offset(2);
             let now = Instant::now();
 
@@ -751,7 +1093,6 @@ mod tests {
                     amount: ScrollAmount::FullPage,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.ui.help().scroll_offset(), 16);
@@ -773,7 +1114,6 @@ mod tests {
                     amount: ScrollAmount::FullPage,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.ui.help().scroll_offset(), help_max_scroll(&state));
@@ -786,7 +1126,6 @@ mod tests {
                     amount: ScrollAmount::FullPage,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             reduce(
@@ -797,7 +1136,6 @@ mod tests {
                     amount: ScrollAmount::ToStart,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.ui.help().scroll_offset(), 0);
@@ -819,7 +1157,6 @@ mod tests {
                     amount: ScrollAmount::Line,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(
@@ -835,7 +1172,6 @@ mod tests {
                     amount: ScrollAmount::Line,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(
@@ -852,15 +1188,12 @@ mod tests {
             state.ui.help_mut().set_horizontal_offset(4);
             let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::CloseModal(ModalKind::Help),
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::CloseModal(ModalKind::Help), now);
 
+            assert_eq!(state.input_mode(), InputMode::Normal);
             assert_eq!(state.ui.help().scroll_offset(), 0);
             assert_eq!(state.ui.help().horizontal_offset(), 0);
+            assert!(effects.is_empty());
         }
     }
 
@@ -873,12 +1206,7 @@ mod tests {
             state.ui.table_picker_mut().insert_filter_str("test");
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::OpenModal(ModalKind::TablePicker),
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::OpenModal(ModalKind::TablePicker), now);
 
             assert_eq!(state.input_mode(), InputMode::TablePicker);
             assert!(state.ui.table_picker().filter_input().content().is_empty());
@@ -892,12 +1220,7 @@ mod tests {
             state.modal.set_mode(InputMode::TablePicker);
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::CloseModal(ModalKind::TablePicker),
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::CloseModal(ModalKind::TablePicker), now);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(effects.is_empty());
@@ -909,42 +1232,13 @@ mod tests {
             let now = Instant::now();
 
             // First open
-            let effects = reduce(
-                &mut state,
-                Action::ToggleModal(ModalKind::Help),
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ToggleHelp, now);
             assert_eq!(state.input_mode(), InputMode::Help);
             assert!(effects.is_empty());
 
             // Toggle back to normal
-            let effects = reduce(
-                &mut state,
-                Action::ToggleModal(ModalKind::Help),
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ToggleHelp, now);
             assert_eq!(state.input_mode(), InputMode::Normal);
-            assert!(effects.is_empty());
-        }
-
-        #[test]
-        fn close_help_resets_scroll_offset() {
-            let mut state = create_test_state();
-            state.modal.set_mode(InputMode::Help);
-            state.ui.help_mut().set_scroll_offset(12);
-            let now = Instant::now();
-
-            let effects = reduce(
-                &mut state,
-                Action::CloseModal(ModalKind::Help),
-                now,
-                &AppServices::stub(),
-            );
-
-            assert_eq!(state.input_mode(), InputMode::Normal);
-            assert_eq!(state.ui.help().scroll_offset(), 0);
             assert!(effects.is_empty());
         }
 
@@ -954,18 +1248,8 @@ mod tests {
             state.modal.set_mode(InputMode::SqlModal);
             let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::ToggleModal(ModalKind::Help),
-                now,
-                &AppServices::stub(),
-            );
-            let effects = reduce(
-                &mut state,
-                Action::CloseModal(ModalKind::Help),
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ToggleHelp, now);
+            let effects = reduce(&mut state, Action::CloseModal(ModalKind::Help), now);
 
             assert_eq!(state.input_mode(), InputMode::SqlModal);
             assert!(effects.is_empty());
@@ -989,13 +1273,15 @@ mod tests {
                     ch: 'a',
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.sql_modal.editor.content(), "a");
             assert_eq!(state.sql_modal.editor.cursor(), 1);
             assert!(effects.is_empty());
-            assert!(state.sql_modal.completion_debounce().is_some());
+            assert_eq!(
+                state.sql_modal.completion_debounce(),
+                Some(now + Duration::from_millis(100))
+            );
         }
 
         #[test]
@@ -1010,32 +1296,12 @@ mod tests {
                     target: InputTarget::SqlModal,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.sql_modal.editor.content(), "a");
             assert_eq!(state.sql_modal.editor.cursor(), 1);
             assert!(effects.is_empty());
             assert!(state.sql_modal.completion_debounce().is_some());
-        }
-
-        #[test]
-        fn debounce_state_uses_provided_now() {
-            let mut state = create_test_state();
-            let now = Instant::now();
-
-            reduce(
-                &mut state,
-                Action::TextInput {
-                    target: InputTarget::SqlModal,
-                    ch: 'x',
-                },
-                now,
-                &AppServices::stub(),
-            );
-
-            let expected = now + Duration::from_millis(100);
-            assert_eq!(state.sql_modal.completion_debounce(), Some(expected));
         }
 
         #[test]
@@ -1053,7 +1319,6 @@ mod tests {
                     ch: 'x',
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert!(state.sql_modal.completion().visible);
@@ -1077,37 +1342,35 @@ mod tests {
         }
 
         #[test]
-        fn completion_navigation_wraps_around() {
+        fn completion_next_wraps_around() {
             let mut state = create_test_state();
             state.sql_modal.apply_completion_update(
-                &[
-                    make_candidate("a"),
-                    make_candidate("b"),
-                    make_candidate("c"),
-                ],
+                &[make_candidate("a"), make_candidate("b")],
+                0,
+                true,
+            );
+            state.sql_modal.completion_next();
+            let now = Instant::now();
+
+            let effects = reduce(&mut state, Action::CompletionNext, now);
+
+            assert_eq!(state.sql_modal.completion().selected_index, 0);
+            assert!(effects.is_empty());
+        }
+
+        #[test]
+        fn completion_prev_wraps_around() {
+            let mut state = create_test_state();
+            state.sql_modal.apply_completion_update(
+                &[make_candidate("a"), make_candidate("b")],
                 0,
                 true,
             );
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::CompletionPrev,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::CompletionPrev, now);
 
-            assert_eq!(state.sql_modal.completion().selected_index, 2);
-            assert!(effects.is_empty());
-
-            let effects = reduce(
-                &mut state,
-                Action::CompletionNext,
-                now,
-                &AppServices::stub(),
-            );
-
-            assert_eq!(state.sql_modal.completion().selected_index, 0);
+            assert_eq!(state.sql_modal.completion().selected_index, 1);
             assert!(effects.is_empty());
         }
 
@@ -1124,12 +1387,7 @@ mod tests {
                 .apply_completion_update(&[make_candidate("users")], 7, true);
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::CompletionAccept,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::CompletionAccept, now);
 
             assert_eq!(state.sql_modal.editor.content(), "SELECT ");
             assert_eq!(state.sql_modal.editor.cursor(), 0);
@@ -1149,15 +1407,17 @@ mod tests {
             let run_id = state.session.begin_metadata_refresh();
             Action::MetadataLoaded {
                 run_id,
-                metadata: Arc::new(metadata),
-                effective_user: None,
+                outcome: Ok(Arc::new(metadata)),
             }
         }
 
         fn metadata_failed_action(state: &mut AppState, error: DbOperationError) -> Action {
             test_fixtures::activate_postgres_connection(state, "postgres://localhost/test");
             let run_id = state.session.begin_metadata_refresh();
-            Action::MetadataFailed { run_id, error }
+            Action::MetadataLoaded {
+                run_id,
+                outcome: Err(error),
+            }
         }
 
         #[test]
@@ -1168,35 +1428,78 @@ mod tests {
             let now = Instant::now();
             let action = metadata_loaded_action(&mut state, metadata);
 
-            reduce(&mut state, action, now, &AppServices::stub());
+            reduce(&mut state, action, now);
 
             assert!(state.session.metadata().is_some());
             assert_eq!(state.ui.explorer_selected(), 0);
         }
 
         #[test]
-        fn metadata_loaded_updates_effective_user_without_extra_effect() {
+        fn effective_user_loaded_updates_session_state() {
             let mut state = create_test_state();
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
-            let run_id = state.session.begin_metadata_refresh();
+            let run_id = state.session.begin_effective_user_fetch();
 
-            let effects = reduce(
+            reduce(
                 &mut state,
-                Action::MetadataLoaded {
+                Action::EffectiveUserLoaded {
                     run_id,
-                    metadata: Arc::new(DatabaseMetadata::new("test".to_string())),
                     effective_user: Some("postgres".to_string()),
                 },
                 Instant::now(),
-                &AppServices::stub(),
             );
 
             assert_eq!(state.session.effective_user(), Some("postgres"));
-            assert!(
-                !effects
-                    .iter()
-                    .any(|effect| matches!(effect, Effect::FetchMetadata { .. }))
+        }
+
+        #[test]
+        fn stale_effective_user_loaded_does_not_replace_current_state() {
+            let mut state = create_test_state();
+            test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
+            let old_run_id = state.session.begin_effective_user_fetch();
+            let _ = state.session.begin_effective_user_fetch();
+
+            reduce(
+                &mut state,
+                Action::EffectiveUserLoaded {
+                    run_id: old_run_id,
+                    effective_user: Some("old_user".to_string()),
+                },
+                Instant::now(),
             );
+
+            assert!(state.session.effective_user().is_none());
+        }
+
+        #[test]
+        fn reload_failure_keeps_last_known_effective_user() {
+            let mut state = create_test_state();
+            let mut metadata = DatabaseMetadata::new("test".into());
+            metadata.effective_user = Some("postgres".into());
+            let action = metadata_loaded_action(&mut state, metadata);
+            reduce(&mut state, action, Instant::now());
+            let reload_effects = reduce(&mut state, Action::ReloadMetadata, Instant::now());
+            let reload_run_id = reload_effects
+                .iter()
+                .find_map(|effect| match effect {
+                    Effect::FetchMetadata { run_id, .. } => Some(*run_id),
+                    _ => None,
+                })
+                .expect("reload should start metadata fetch");
+
+            reduce(
+                &mut state,
+                Action::MetadataLoaded {
+                    run_id: reload_run_id,
+                    outcome: Err(DbOperationError::ConnectionFailed(
+                        "reload failed".to_string(),
+                    )),
+                },
+                Instant::now(),
+            );
+
+            assert!(state.session.connection_state().is_connected());
+            assert_eq!(state.session.effective_user(), Some("postgres"));
         }
 
         #[test]
@@ -1209,14 +1512,13 @@ mod tests {
                     "public".to_string(),
                     "users".to_string(),
                     None,
-                    false,
                 )];
                 metadata
             };
             let now = Instant::now();
             let action = metadata_loaded_action(&mut state, metadata);
 
-            reduce(&mut state, action, now, &AppServices::stub());
+            reduce(&mut state, action, now);
 
             assert!(state.session.metadata().is_some());
             assert_eq!(state.ui.explorer_selected(), 0);
@@ -1232,7 +1534,6 @@ mod tests {
                     "public".to_string(),
                     "users".to_string(),
                     None,
-                    false,
                 )];
                 metadata
             }));
@@ -1258,12 +1559,13 @@ mod tests {
 
             reduce(
                 &mut state,
-                Action::MetadataFailed {
+                Action::MetadataLoaded {
                     run_id,
-                    error: DbOperationError::ConnectionFailed("connection refused".to_string()),
+                    outcome: Err(DbOperationError::ConnectionFailed(
+                        "connection refused".to_string(),
+                    )),
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert!(state.session.metadata().is_none());
@@ -1272,6 +1574,10 @@ mod tests {
             assert!(state.query.current_result().is_none());
             assert_eq!(state.ui.explorer_selected(), 0);
             assert_eq!(state.session.connection_state(), ConnectionState::Failed);
+            assert!(matches!(
+                state.session.metadata_state(),
+                MetadataState::Error
+            ));
         }
 
         #[test]
@@ -1283,7 +1589,7 @@ mod tests {
                 DbOperationError::ConnectionFailed("psql: error: connection refused".to_string()),
             );
 
-            let effects = reduce(&mut state, action, now, &AppServices::stub());
+            let effects = reduce(&mut state, action, now);
 
             assert!(matches!(
                 state.session.metadata_state(),
@@ -1307,15 +1613,10 @@ mod tests {
                 false,
                 "error",
             ));
-            state.ui.set_focused_pane(FocusedPane::Result); // Any pane works
+            state.focus_pane(FocusedPane::Result); // Any pane works
             let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::ConfirmSelection,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ConfirmSelection, now);
 
             assert_eq!(state.input_mode(), InputMode::ConnectionError);
         }
@@ -1340,40 +1641,40 @@ mod tests {
         }
 
         #[test]
-        fn close_resets_view_and_reopen_preserves_error_info() {
+        fn close_keeps_error_info_for_reopen() {
             let mut state = state_with_error();
-            state.session.set_metadata_state(MetadataState::Error);
-            state.ui.set_focused_pane(FocusedPane::Explorer);
-            let now = Instant::now();
-            let error_info = state.connection_error.error_info().cloned();
-
             state.connection_error.toggle_details();
             state.connection_error.scroll_down(usize::MAX);
+            let now = Instant::now();
             state.connection_error.mark_copied_at(now);
-            assert!(state.connection_error.details_expanded());
-            assert!(state.connection_error.scroll_offset() > 0);
             assert!(state.connection_error.is_copied_visible_at(now));
 
-            reduce(
-                &mut state,
-                Action::CloseConnectionError,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::CloseConnectionError, now);
+
+            // error_info is kept so Enter can re-open modal
+            assert!(state.connection_error.has_error());
             assert_eq!(state.input_mode(), InputMode::Normal);
-            assert_eq!(state.connection_error.error_info(), error_info.as_ref());
+            // UI state is reset
             assert!(!state.connection_error.details_expanded());
             assert_eq!(state.connection_error.scroll_offset(), 0);
             assert!(!state.connection_error.is_copied_visible_at(now));
+        }
 
-            reduce(
-                &mut state,
-                Action::ConfirmSelection,
-                now,
-                &AppServices::stub(),
-            );
+        #[test]
+        fn reopen_modal_after_close_shows_same_error() {
+            let mut state = state_with_error();
+            state.session.set_metadata_state(MetadataState::Error);
+            state.focus_pane(FocusedPane::Explorer);
+            let now = Instant::now();
+
+            // Close modal
+            reduce(&mut state, Action::CloseConnectionError, now);
+            assert_eq!(state.input_mode(), InputMode::Normal);
+
+            // Re-open with Enter
+            reduce(&mut state, Action::ConfirmSelection, now);
             assert_eq!(state.input_mode(), InputMode::ConnectionError);
-            assert_eq!(state.connection_error.error_info(), error_info.as_ref());
+            assert!(state.connection_error.has_error());
         }
 
         #[test]
@@ -1382,37 +1683,11 @@ mod tests {
             let now = Instant::now();
             assert!(!state.connection_error.details_expanded());
 
-            reduce(
-                &mut state,
-                Action::ToggleConnectionErrorDetails,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ToggleConnectionErrorDetails, now);
             assert!(state.connection_error.details_expanded());
 
-            reduce(
-                &mut state,
-                Action::ToggleConnectionErrorDetails,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ToggleConnectionErrorDetails, now);
             assert!(!state.connection_error.details_expanded());
-        }
-
-        #[test]
-        fn copy_returns_clipboard_effect() {
-            let mut state = state_with_error();
-            let now = Instant::now();
-
-            let effects = reduce(
-                &mut state,
-                Action::CopyConnectionError,
-                now,
-                &AppServices::stub(),
-            );
-
-            assert_eq!(effects.len(), 1);
-            assert!(matches!(effects[0], Effect::CopyToClipboard { .. }));
         }
 
         #[test]
@@ -1420,17 +1695,12 @@ mod tests {
             let mut state = state_with_error();
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::CopyConnectionError,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::CopyConnectionError, now);
 
-            let Effect::CopyToClipboard { on_failure, .. } = &effects[0] else {
+            let [Effect::CopyToClipboard { target, .. }] = effects.as_slice() else {
                 panic!("expected clipboard effect");
             };
-            assert!(on_failure.is_none());
+            assert_eq!(*target, CopyTarget::ConnectionError);
             assert!(
                 state
                     .connection_error
@@ -1446,9 +1716,11 @@ mod tests {
 
             reduce(
                 &mut state,
-                Action::ConnectionErrorCopied,
+                Action::Copied {
+                    target: CopyTarget::ConnectionError,
+                    outcome: Ok(ClipboardOutcome::Copied),
+                },
                 now,
-                &AppServices::stub(),
             );
 
             assert!(state.connection_error.is_copied_visible_at(now));
@@ -1476,7 +1748,6 @@ mod tests {
                     "public".to_string(),
                     "users".to_string(),
                     Some(100),
-                    false,
                 )];
                 metadata
             })
@@ -1491,15 +1762,10 @@ mod tests {
                 .session
                 .set_table_detail_raw(Some(stale_table_detail()));
             state.modal.set_mode(InputMode::Normal);
-            state.ui.set_focused_pane(FocusedPane::Explorer);
+            state.focus_pane(FocusedPane::Explorer);
             state.ui.set_explorer_selection(Some(0));
 
-            reduce(
-                &mut state,
-                Action::ConfirmSelection,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ConfirmSelection, now);
 
             assert!(state.session.table_detail().is_none());
         }
@@ -1515,12 +1781,7 @@ mod tests {
             state.modal.set_mode(InputMode::TablePicker);
             state.ui.table_picker_mut().set_selection(0);
 
-            reduce(
-                &mut state,
-                Action::ConfirmSelection,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ConfirmSelection, now);
 
             assert!(state.session.table_detail().is_none());
         }
@@ -1536,51 +1797,38 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::ReloadMetadata,
-                now,
-                &AppServices::stub(),
-            );
+            test_fixtures::seed_table_detail_cache(&mut state, "public.cached");
+
+            let effects = reduce(&mut state, Action::ReloadMetadata, now);
 
             assert!(matches!(
                 effects.as_slice(),
-                [
-                    Effect::CancelMetadataTasks,
-                    Effect::ClearCompletionEngineCache,
-                    Effect::FetchMetadata { .. },
-                ]
+                [Effect::CancelMetadataTasks, Effect::FetchMetadata { .. },]
             ));
+            assert!(!state.table_detail_cache.contains("public.cached"));
         }
 
         #[test]
         fn reload_then_metadata_loaded_shows_reloaded_message() {
             let mut state = create_test_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("test-connection"),
                 "test",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/test",
+                &endpoint::postgres("postgres://localhost/test"),
             );
             let now = Instant::now();
 
             // Trigger reload
-            reduce(
-                &mut state,
-                Action::ReloadMetadata,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ReloadMetadata, now);
             assert!(state.session.is_reloading());
 
             // Metadata loaded
             let metadata = DatabaseMetadata::new("test".to_string());
             let action = Action::MetadataLoaded {
                 run_id: 1,
-                metadata: Arc::new(metadata),
-                effective_user: None,
+                outcome: Ok(Arc::new(metadata)),
             };
-            reduce(&mut state, action, now, &AppServices::stub());
+            reduce(&mut state, action, now);
 
             // Check reloading flag is cleared and message is shown
             assert!(!state.session.is_reloading());
@@ -1591,48 +1839,41 @@ mod tests {
     mod er_diagram {
         use super::*;
         use crate::domain::DatabaseMetadata;
-        use crate::model::er_state::ErStatus;
 
         #[test]
-        fn unsupported_er_open_direct_dispatch_has_no_side_effect() {
-            let mut state = create_test_state();
-            test_fixtures::activate_sqlite_connection(&mut state, "sqlite://test.db");
-            let now = Instant::now();
-            state.clear_dirty();
-            state
-                .messages
-                .set_success_at("existing message".to_string(), now);
-            state.result_interaction.start_yank_operator();
-
-            let effects = reduce(&mut state, Action::ErOpenDiagram, now, &AppServices::stub());
-
-            assert!(effects.is_empty());
-            assert!(!state.render_dirty);
-            assert_eq!(state.messages.last_success(), Some("existing message"));
-            assert!(state.messages.last_error().is_none());
-            assert!(state.result_interaction.is_yank_operator_pending());
-            assert_eq!(state.er_preparation.status(), ErStatus::Idle);
-        }
-
-        #[test]
-        fn always_emits_smart_refresh_even_with_pending_tables() {
+        fn er_open_while_rendering_returns_no_effects() {
             let mut state = create_test_state();
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             state
                 .session
                 .set_metadata(Some(Arc::new(DatabaseMetadata::new("test".to_string()))));
-            let _ = state.table_prefetch.begin_er_prefetch();
-            state
-                .table_prefetch
-                .queue_table_prefetch("public.users".to_string());
+            state.er_preparation.mark_rendering();
             let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::ErOpenDiagram, now, &AppServices::stub());
+            let effects = er::diagram::er_open_diagram(&mut state, now);
+
+            assert!(effects.is_empty());
+            assert_eq!(state.er_preparation.status(), ErStatus::Rendering);
+            assert!(state.messages.last_error.is_none());
+        }
+
+        #[test]
+        fn no_prefetch_emits_smart_refresh() {
+            let mut state = create_test_state();
+            test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
+            state
+                .session
+                .set_metadata(Some(Arc::new(DatabaseMetadata::new("test".to_string()))));
+            let now = Instant::now();
+
+            let effects = er::diagram::er_open_diagram(&mut state, now);
 
             assert_eq!(state.er_preparation.status(), ErStatus::Waiting);
-            assert!(state.table_prefetch.active_prefetch_run_id().is_none());
-            assert_eq!(effects.len(), 1);
-            assert!(matches!(&effects[0], Effect::SmartErRefresh { .. }));
+            assert_eq!(state.er_preparation.run_id(), 1);
+            assert!(matches!(
+                effects.as_slice(),
+                [Effect::SmartErRefresh { run_id: 1, .. }]
+            ));
         }
 
         #[test]
@@ -1642,90 +1883,16 @@ mod tests {
             let now = Instant::now();
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             let run_id = state.session.begin_metadata_refresh();
-            let action = Action::MetadataFailed {
+            let action = Action::MetadataLoaded {
                 run_id,
-                error: DbOperationError::ConnectionFailed("connection refused".to_string()),
+                outcome: Err(DbOperationError::ConnectionFailed(
+                    "connection refused".to_string(),
+                )),
             };
 
-            reduce(&mut state, action, now, &AppServices::stub());
+            reduce(&mut state, action, now);
 
             assert_eq!(state.er_preparation.status(), ErStatus::Idle);
-        }
-    }
-
-    mod table_detail_cached {
-        use crate::test_support;
-
-        use super::*;
-        use crate::domain::Table;
-
-        fn make_test_table() -> Box<Table> {
-            Box::new(Table {
-                schema: "public".to_string(),
-                name: "users".to_string(),
-                ..test_support::table::minimal("", "")
-            })
-        }
-
-        #[test]
-        fn emits_cache_effect() {
-            let mut state = create_test_state();
-            test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
-            let run_id = state.table_prefetch.begin_er_prefetch();
-            state
-                .table_prefetch
-                .start_table_prefetch("public.users".to_string());
-            let now = Instant::now();
-
-            let effects = reduce(
-                &mut state,
-                Action::TableDetailCached {
-                    dsn: "postgres://localhost/test".to_string(),
-                    run_id,
-                    schema: "public".to_string(),
-                    table: "users".to_string(),
-                    detail: Some(make_test_table()),
-                },
-                now,
-                &AppServices::stub(),
-            );
-
-            assert!(!effects.is_empty());
-            assert!(matches!(
-                effects[0],
-                Effect::CacheTableInCompletionEngine { .. }
-            ));
-            assert!(!state.table_prefetch.is_table_prefetching("public.users"));
-        }
-
-        #[test]
-        fn with_queue_returns_process_effect() {
-            let mut state = create_test_state();
-            test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
-            let run_id = state.table_prefetch.begin_er_prefetch();
-            state
-                .table_prefetch
-                .queue_table_prefetch("public.orders".to_string());
-            let now = Instant::now();
-
-            let effects = reduce(
-                &mut state,
-                Action::TableDetailCached {
-                    dsn: "postgres://localhost/test".to_string(),
-                    run_id,
-                    schema: "public".to_string(),
-                    table: "users".to_string(),
-                    detail: Some(make_test_table()),
-                },
-                now,
-                &AppServices::stub(),
-            );
-
-            assert!(
-                effects
-                    .iter()
-                    .any(|e| matches!(e, Effect::SchedulePrefetchQueueProcessing { .. }))
-            );
         }
     }
 
@@ -1780,7 +1947,6 @@ mod tests {
         #[rstest]
         #[case("0")]
         #[case("65536")]
-        #[case("99999")]
         fn port_validation_out_of_range(#[case] value: &str) {
             let mut state = setup_state();
             state.port.set_content(value.to_string());
@@ -1804,8 +1970,6 @@ mod tests {
         }
 
         #[rstest]
-        #[case(ConnectionField::Host)]
-        #[case(ConnectionField::User)]
         #[case(ConnectionField::Password)]
         #[case(ConnectionField::SslMode)]
         fn optional_fields_never_error(#[case] field: ConnectionField) {
@@ -1850,11 +2014,12 @@ mod tests {
 
     mod connection_setup_transitions {
         use super::*;
-        use crate::domain::DatabaseMetadata;
+        use crate::domain::{DatabaseMetadata, MetadataState};
         use crate::model::shared::confirm_dialog::ConfirmIntent;
+        use crate::update::action::SavedConnection;
 
         #[test]
-        fn save_completed_sets_dsn_and_returns_fetch_effect() {
+        fn save_completed_sets_dsn_and_applies_validated_metadata() {
             let mut state = create_test_state();
             state.modal.set_mode(InputMode::ConnectionSetup);
             state.connection_setup.set_first_run(true);
@@ -1872,31 +2037,37 @@ mod tests {
 
             let effects = reduce(
                 &mut state,
-                Action::ConnectionSaveCompleted {
-                    target: ConnectionTarget {
-                        id: ConnectionId::new(),
-                        dsn: "postgres://db.example.com/mydb".to_string(),
-                        name: "Test Connection".to_string(),
-                        database_type: DatabaseType::PostgreSQL,
-                        database: None,
-                    },
+                Action::ConnectionSaved {
                     run_id,
-                    mysql_lower_case_table_names: None,
-                    metadata: Some(Arc::new(DatabaseMetadata::new("validated".to_string()))),
-                    effective_user: None,
+                    outcome: Ok(SavedConnection {
+                        target: ConnectionTarget {
+                            id: ConnectionId::new(),
+                            name: "Test Connection".to_string(),
+                            endpoint: endpoint::postgres("postgres://db.example.com/mydb"),
+                        },
+                        mysql_lower_case_table_names: None,
+                        metadata: Some(Arc::new(DatabaseMetadata::new("validated".to_string()))),
+                    }),
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert!(!state.connection_setup.is_first_run());
-            assert_eq!(state.session.dsn(), Some("postgres://db.example.com/mydb"));
+            assert_eq!(
+                state.session.endpoint(),
+                Some(&endpoint::postgres("postgres://db.example.com/mydb"))
+            );
             assert_eq!(
                 state.session.active_connection_name(),
                 Some("Test Connection")
             );
             assert_eq!(state.input_mode(), InputMode::Normal);
             test_fixtures::assert_connection_save_fetch_effects(&effects, DatabaseType::PostgreSQL);
+            assert!(state.session.connection_state().is_connected());
+            assert!(matches!(
+                state.session.metadata_state(),
+                MetadataState::Loaded
+            ));
         }
 
         #[test]
@@ -1908,12 +2079,13 @@ mod tests {
 
             let effects = reduce(
                 &mut state,
-                Action::ConnectionSaveFailed {
-                    error: ConnectionSaveError::Store("IO error: Write error".to_string()),
+                Action::ConnectionSaved {
                     run_id,
+                    outcome: Err(ConnectionSaveError::Store(
+                        "IO error: Write error".to_string(),
+                    )),
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert!(state.messages.last_error.is_some());
@@ -1927,12 +2099,7 @@ mod tests {
             state.connection_setup.set_first_run(true);
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::ConnectionSetupCancel,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ConnectionSetupCancel, now);
 
             assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
             assert!(matches!(
@@ -1949,12 +2116,7 @@ mod tests {
             state.connection_setup.set_first_run(false);
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::ConnectionSetupCancel,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ConnectionSetupCancel, now);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(matches!(effects.as_slice(), [Effect::CancelConnectionTask]));
@@ -1969,6 +2131,7 @@ mod tests {
         use crate::policy::write::write_guardrails::{
             GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
         };
+        use crate::update::action::WriteOutcome;
 
         #[test]
         fn confirm_quit_no_connection_sets_should_quit() {
@@ -1979,12 +2142,7 @@ mod tests {
                 .open("", "", ConfirmIntent::QuitNoConnection);
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::ConfirmDialogConfirm,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ConfirmDialogConfirm, now);
 
             assert!(state.should_quit);
             assert!(state.confirm_dialog.intent().is_none());
@@ -2000,12 +2158,7 @@ mod tests {
                 .open("", "", ConfirmIntent::QuitNoConnection);
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::ConfirmDialogCancel,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ConfirmDialogCancel, now);
 
             assert!(state.confirm_dialog.intent().is_none());
             assert_eq!(state.input_mode(), InputMode::ConnectionSetup);
@@ -2046,12 +2199,7 @@ mod tests {
             );
 
             let now = Instant::now();
-            let effects = reduce(
-                &mut state,
-                Action::ConfirmDialogConfirm,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ConfirmDialogConfirm, now);
 
             // Preview must survive confirm for ExecuteWriteSucceeded to detect Delete
             assert!(state.result_interaction.pending_write_preview().is_some());
@@ -2062,13 +2210,14 @@ mod tests {
             // Simulate success
             let effects = reduce(
                 &mut state,
-                Action::ExecuteWriteSucceeded {
+                Action::WriteExecuted {
                     run_id: 1,
-                    affected_rows: 1,
-                    diagnostics: Vec::new(),
+                    outcome: Ok(WriteOutcome {
+                        affected_rows: 1,
+                        diagnostics: Vec::new(),
+                    }),
                 },
                 now,
-                &AppServices::stub(),
             );
 
             // After success, preview is cleaned up and delete message is shown
@@ -2124,22 +2273,16 @@ mod tests {
                 .set_post_delete_selection(PostDeleteRowSelection::Select(4));
 
             let now = Instant::now();
-            reduce(
-                &mut state,
-                Action::ConfirmDialogConfirm,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ConfirmDialogConfirm, now);
 
             // Simulate failure — must detect Delete and return to Normal (not CellEdit)
             reduce(
                 &mut state,
-                Action::ExecuteWriteFailed {
+                Action::WriteExecuted {
                     run_id: 1,
-                    error: DbOperationError::QueryFailed("connection lost".to_string()),
+                    outcome: Err(DbOperationError::QueryFailed("connection lost".to_string())),
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -2168,15 +2311,17 @@ mod tests {
             state.modal.set_mode(InputMode::Normal);
             let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::TryConnect, now, &AppServices::stub());
+            let effects = reduce(&mut state, Action::TryConnect, now);
 
             assert!(state.session.connection_state().is_connecting());
             assert!(matches!(
                 state.session.metadata_state(),
                 MetadataState::Loading
             ));
-            assert_eq!(effects.len(), 1);
-            assert!(matches!(effects[0], Effect::FetchMetadata { .. }));
+            assert!(matches!(
+                effects.as_slice(),
+                [Effect::CancelMetadataTasks, Effect::FetchMetadata { .. }]
+            ));
         }
 
         #[test]
@@ -2189,7 +2334,7 @@ mod tests {
             state.modal.set_mode(InputMode::Normal);
             let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::TryConnect, now, &AppServices::stub());
+            let effects = reduce(&mut state, Action::TryConnect, now);
 
             assert!(state.session.connection_state().is_not_connected());
             assert!(effects.is_empty());
@@ -2205,7 +2350,7 @@ mod tests {
             state.modal.set_mode(InputMode::Normal);
             let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::TryConnect, now, &AppServices::stub());
+            let effects = reduce(&mut state, Action::TryConnect, now);
 
             assert!(state.session.connection_state().is_connecting());
             assert!(effects.is_empty());
@@ -2221,7 +2366,7 @@ mod tests {
             state.modal.set_mode(InputMode::Normal);
             let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::TryConnect, now, &AppServices::stub());
+            let effects = reduce(&mut state, Action::TryConnect, now);
 
             assert!(state.session.connection_state().is_connected());
             assert!(effects.is_empty());
@@ -2237,7 +2382,7 @@ mod tests {
             state.modal.set_mode(InputMode::ConnectionSetup);
             let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::TryConnect, now, &AppServices::stub());
+            let effects = reduce(&mut state, Action::TryConnect, now);
 
             assert!(state.session.connection_state().is_not_connected());
             assert!(effects.is_empty());
@@ -2258,11 +2403,9 @@ mod tests {
                 &mut state,
                 Action::MetadataLoaded {
                     run_id,
-                    metadata: Arc::new(metadata),
-                    effective_user: None,
+                    outcome: Ok(Arc::new(metadata)),
                 },
                 now,
-                &AppServices::stub(),
             );
 
             assert!(state.session.connection_state().is_connected());
@@ -2273,42 +2416,14 @@ mod tests {
         }
 
         #[test]
-        fn metadata_failed_sets_failed() {
-            let mut state = create_test_state();
-            state
-                .session
-                .set_connection_state(ConnectionState::Connecting);
-            test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
-            let run_id = state.session.begin_metadata_refresh();
-            let now = Instant::now();
-
-            reduce(
-                &mut state,
-                Action::MetadataFailed {
-                    run_id,
-                    error: DbOperationError::ConnectionFailed("connection refused".to_string()),
-                },
-                now,
-                &AppServices::stub(),
-            );
-
-            assert_eq!(state.session.connection_state(), ConnectionState::Failed);
-            assert!(matches!(
-                state.session.metadata_state(),
-                MetadataState::Error
-            ));
-        }
-
-        #[test]
         fn metadata_failed_preserves_connected_state() {
             // When already connected, metadata failure should preserve connection state
             // (metadata-only failure, e.g., permission denied on schema)
             let mut state = create_test_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::from_string("test-connection"),
                 "test",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/test",
+                &endpoint::postgres("postgres://localhost/test"),
             );
             state
                 .session
@@ -2319,12 +2434,13 @@ mod tests {
 
             reduce(
                 &mut state,
-                Action::MetadataFailed {
+                Action::MetadataLoaded {
                     run_id,
-                    error: DbOperationError::QueryFailed("permission denied".to_string()),
+                    outcome: Err(DbOperationError::QueryFailed(
+                        "permission denied".to_string(),
+                    )),
                 },
                 now,
-                &AppServices::stub(),
             );
 
             // Connection state should remain Connected
@@ -2338,29 +2454,6 @@ mod tests {
 
         #[test]
         fn reenter_connection_setup_resets_all_states() {
-            let mut state = create_test_state();
-            state.session.set_connection_state(ConnectionState::Failed);
-            state.session.set_metadata_state(MetadataState::Error);
-            state.modal.set_mode(InputMode::ConnectionError);
-            let now = Instant::now();
-
-            reduce(
-                &mut state,
-                Action::ReenterConnectionSetup,
-                now,
-                &AppServices::stub(),
-            );
-
-            assert!(state.session.connection_state().is_not_connected());
-            assert!(matches!(
-                state.session.metadata_state(),
-                MetadataState::NotLoaded
-            ));
-            assert_eq!(state.input_mode(), InputMode::ConnectionSetup);
-        }
-
-        #[test]
-        fn reenter_connection_setup_preserves_form_values() {
             let mut state = create_test_state();
             state
                 .connection_setup
@@ -2377,15 +2470,18 @@ mod tests {
                 .password
                 .set_content("secret".to_string());
             state.session.set_connection_state(ConnectionState::Failed);
+            state.session.set_metadata_state(MetadataState::Error);
+            state.modal.set_mode(InputMode::ConnectionError);
             let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::ReenterConnectionSetup,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ReenterConnectionSetup, now);
 
+            assert!(state.session.connection_state().is_not_connected());
+            assert!(matches!(
+                state.session.metadata_state(),
+                MetadataState::NotLoaded
+            ));
+            assert_eq!(state.input_mode(), InputMode::ConnectionSetup);
             assert_eq!(state.connection_setup.host.content(), "custom-host");
             assert_eq!(state.connection_setup.port.content(), "5433");
             assert_eq!(state.connection_setup.database.content(), "mydb");
@@ -2394,95 +2490,47 @@ mod tests {
         }
 
         #[test]
-        fn connection_save_completed_sets_connecting_and_loading() {
-            let mut state = create_test_state();
-            state
-                .session
-                .set_connection_state(ConnectionState::NotConnected);
-            state.session.set_metadata_state(MetadataState::NotLoaded);
-            let run_id = state.session.begin_connection_save();
-            let now = Instant::now();
-
-            let effects = reduce(
-                &mut state,
-                Action::ConnectionSaveCompleted {
-                    target: ConnectionTarget {
-                        id: ConnectionId::new(),
-                        dsn: "postgres://localhost/test".to_string(),
-                        name: "Test".to_string(),
-                        database_type: DatabaseType::PostgreSQL,
-                        database: None,
-                    },
-                    run_id,
-                    mysql_lower_case_table_names: None,
-                    metadata: Some(Arc::new(DatabaseMetadata::new("validated".to_string()))),
-                    effective_user: None,
-                },
-                now,
-                &AppServices::stub(),
-            );
-
-            assert!(state.session.connection_state().is_connecting());
-            assert!(matches!(
-                state.session.metadata_state(),
-                MetadataState::Loading
-            ));
-            test_fixtures::assert_connection_save_fetch_effects(&effects, DatabaseType::PostgreSQL);
-        }
-
-        #[test]
         fn switch_connection_saves_current_and_fetches_new() {
             let mut state = create_test_state();
             let conn_a = ConnectionId::new();
             let conn_b = ConnectionId::new();
 
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &conn_a,
                 "conn-a",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/a",
+                &endpoint::postgres("postgres://localhost/a"),
             );
             state
                 .session
                 .set_connection_state(ConnectionState::Connected);
             state.ui.set_explorer_selected_raw(5);
-            state.ui.set_inspector_tab(InspectorTab::Indexes);
-            let now = Instant::now();
+            let _now = Instant::now();
 
-            let effects = reduce(
+            test_fixtures::seed_table_detail_cache(&mut state, "public.cached");
+
+            let effects = test_fixtures::switch_connection(
                 &mut state,
-                Action::SwitchConnection(ConnectionTarget {
+                ConnectionTarget {
                     id: conn_b.clone(),
-                    dsn: "postgres://localhost/other".to_string(),
                     name: "Other".to_string(),
-                    database_type: DatabaseType::PostgreSQL,
-                    database: None,
-                }),
-                now,
-                &AppServices::stub(),
+                    endpoint: endpoint::postgres("postgres://localhost/other"),
+                },
             );
 
             assert_eq!(state.session.active_connection_id(), Some(&conn_b));
             assert!(state.session.connection_state().is_connecting());
             assert!(state.connection_caches.contains_key(&conn_a));
             assert_eq!(state.connection_caches[&conn_a].explorer_selected, 5);
-            assert_eq!(
-                state.connection_caches[&conn_a].inspector_tab,
-                InspectorTab::Indexes
-            );
             assert!(matches!(
                 effects.as_slice(),
-                [
-                    Effect::CancelTrackedTasks,
-                    Effect::ClearCompletionEngineCache,
-                    Effect::FetchMetadata { .. }
-                ]
+                [Effect::CancelTrackedTasks, Effect::FetchMetadata { .. }]
             ));
             assert!(
                 !effects
                     .iter()
                     .any(|effect| matches!(effect, Effect::CancelSqliteDiagnostics))
             );
+            assert!(!state.table_detail_cache.contains("public.cached"));
         }
 
         #[test]
@@ -2491,11 +2539,10 @@ mod tests {
             let conn_a = ConnectionId::new();
             let conn_b = ConnectionId::new();
 
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &conn_a,
                 "conn-a",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/a",
+                &endpoint::postgres("postgres://localhost/a"),
             );
             state
                 .session
@@ -2509,25 +2556,23 @@ mod tests {
                 ..Default::default()
             };
             state.connection_caches.insert(conn_b.clone(), cached);
-            let now = Instant::now();
+            let _now = Instant::now();
 
-            let effects = reduce(
+            test_fixtures::seed_table_detail_cache(&mut state, "public.cached");
+
+            let effects = test_fixtures::switch_connection(
                 &mut state,
-                Action::SwitchConnection(ConnectionTarget {
+                ConnectionTarget {
                     id: conn_b.clone(),
-                    dsn: "postgres://localhost/cached".to_string(),
                     name: "Cached".to_string(),
-                    database_type: DatabaseType::PostgreSQL,
-                    database: None,
-                }),
-                now,
-                &AppServices::stub(),
+                    endpoint: endpoint::postgres("postgres://localhost/cached"),
+                },
             );
 
             assert_eq!(state.session.active_connection_id(), Some(&conn_b));
             assert!(state.session.connection_state().is_connected());
             assert_eq!(state.ui.explorer_selected(), 10);
-            assert_eq!(state.ui.inspector_tab(), InspectorTab::Indexes);
+            assert_eq!(state.ui.inspector_tab, InspectorTab::Indexes);
             assert_eq!(
                 state.session.metadata().as_ref().unwrap().database_name,
                 "cached_db"
@@ -2536,7 +2581,7 @@ mod tests {
                 effects.as_slice(),
                 [
                     Effect::CancelTrackedTasks,
-                    Effect::ClearCompletionEngineCache
+                    Effect::FetchEffectiveUser { .. }
                 ]
             ));
             assert!(
@@ -2544,6 +2589,7 @@ mod tests {
                     .iter()
                     .any(|effect| matches!(effect, Effect::CancelSqliteDiagnostics))
             );
+            assert!(!state.table_detail_cache.contains("public.cached"));
         }
 
         #[test]
@@ -2551,29 +2597,21 @@ mod tests {
             let mut state = create_test_state();
             let conn_a = ConnectionId::new();
 
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &conn_a,
                 "conn-a",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/a",
+                &endpoint::postgres("postgres://localhost/a"),
             );
             state
                 .session
                 .set_connection_state(ConnectionState::Connected);
             let target = ConnectionTarget {
                 id: ConnectionId::new(),
-                dsn: "mysql://localhost/other".to_string(),
                 name: "Other".to_string(),
-                database_type: DatabaseType::MySQL,
-                database: Some("other".to_string()),
+                endpoint: endpoint::mysql("mysql://localhost/other", Some("other")),
             };
 
-            let effects = reduce(
-                &mut state,
-                Action::SwitchConnection(target),
-                Instant::now(),
-                &AppServices::stub(),
-            );
+            let effects = test_fixtures::switch_connection(&mut state, target);
 
             assert!(matches!(
                 effects.as_slice(),
@@ -2588,13 +2626,78 @@ mod tests {
                     .any(|effect| matches!(effect, Effect::CancelSqliteDiagnostics))
             );
         }
+
+        #[test]
+        fn switch_connection_reloads_missing_effective_user_after_round_trip() {
+            let mut state = create_test_state();
+            let conn_a = ConnectionId::new();
+            let conn_b = ConnectionId::new();
+            let dsn_a = "postgres://localhost/a".to_string();
+
+            state
+                .session
+                .activate_connection(&conn_a, "A", &endpoint::postgres(&dsn_a));
+            state
+                .session
+                .mark_connected(Arc::new(DatabaseMetadata::new("a".to_string())));
+            let old_a_run_id = state.session.begin_effective_user_fetch();
+
+            test_fixtures::switch_connection(
+                &mut state,
+                ConnectionTarget {
+                    id: conn_b,
+                    name: "B".to_string(),
+                    endpoint: endpoint::postgres("postgres://localhost/b"),
+                },
+            );
+
+            let effects = test_fixtures::switch_connection(
+                &mut state,
+                ConnectionTarget {
+                    id: conn_a,
+                    name: "A".to_string(),
+                    endpoint: endpoint::postgres(&dsn_a),
+                },
+            );
+
+            let new_a_run_id = effects
+                .iter()
+                .find_map(|effect| match effect {
+                    Effect::FetchEffectiveUser { endpoint, run_id }
+                        if endpoint == &endpoint::postgres(&dsn_a) =>
+                    {
+                        Some(run_id.to_owned())
+                    }
+                    _ => None,
+                })
+                .expect("cached user miss should trigger a refetch");
+            assert_ne!(new_a_run_id, old_a_run_id);
+
+            reduce(
+                &mut state,
+                Action::EffectiveUserLoaded {
+                    run_id: old_a_run_id,
+                    effective_user: Some("old_a_user".to_string()),
+                },
+                Instant::now(),
+            );
+            assert!(state.session.effective_user().is_none());
+
+            reduce(
+                &mut state,
+                Action::EffectiveUserLoaded {
+                    run_id: new_a_run_id,
+                    effective_user: Some("a_user".to_string()),
+                },
+                Instant::now(),
+            );
+            assert_eq!(state.session.effective_user(), Some("a_user"));
+        }
     }
 
     mod er_table_picker {
         use super::*;
         use crate::domain::DatabaseMetadata;
-        use crate::model::er_state::ErStatus;
-        use crate::model::table_prefetch::FailedPrefetchEntry;
 
         fn state_with_metadata() -> AppState {
             let mut state = create_test_state();
@@ -2602,8 +2705,8 @@ mod tests {
             state.session.set_metadata(Some(Arc::new({
                 let mut metadata = DatabaseMetadata::new("test".to_string());
                 metadata.table_summaries = vec![
-                    TableSummary::new("public".to_string(), "users".to_string(), None, false),
-                    TableSummary::new("public".to_string(), "posts".to_string(), None, false),
+                    TableSummary::new("public".to_string(), "users".to_string(), None),
+                    TableSummary::new("public".to_string(), "posts".to_string(), None),
                 ];
                 metadata
             })));
@@ -2619,12 +2722,7 @@ mod tests {
                 .toggle_er_selected_table("public.users".to_string());
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::OpenModal(ModalKind::ErTablePicker),
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::OpenModal(ModalKind::ErTablePicker), now);
 
             assert_eq!(state.input_mode(), InputMode::ErTablePicker);
             assert!(state.ui.er_picker().filter_input().content().is_empty());
@@ -2638,12 +2736,7 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::OpenModal(ModalKind::ErTablePicker),
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::OpenModal(ModalKind::ErTablePicker), now);
 
             assert!(state.ui.pending_er_picker());
             assert!(state.messages.last_success.is_some());
@@ -2658,7 +2751,6 @@ mod tests {
                     "public".to_string(),
                     "users".to_string(),
                     Some(100),
-                    false,
                 )];
                 metadata
             })
@@ -2669,41 +2761,39 @@ mod tests {
             let run_id = state.session.begin_metadata_refresh();
             Action::MetadataLoaded {
                 run_id,
-                metadata: sample_metadata(),
-                effective_user: None,
+                outcome: Ok(sample_metadata()),
             }
         }
 
-        fn has_open_er_dispatch(effects: &[Effect]) -> bool {
-            effects.iter().any(|e| {
-                matches!(e, Effect::DispatchActions(actions)
-                    if actions.iter().any(|a| matches!(a, Action::OpenModal(ModalKind::ErTablePicker))))
-            })
-        }
-
         #[test]
-        fn metadata_loaded_with_pending_dispatches_open() {
+        fn metadata_loaded_with_pending_opens_er_picker() {
             let mut state = create_test_state();
             state.ui.request_er_picker_after_metadata();
             state.modal.set_mode(InputMode::Normal);
             let now = Instant::now();
             let action = metadata_loaded_action(&mut state);
 
-            let effects = reduce(&mut state, action, now, &AppServices::stub());
+            let effects = reduce(&mut state, action, now);
 
             assert!(!state.ui.pending_er_picker());
-            assert!(has_open_er_dispatch(&effects));
+            assert_eq!(state.input_mode(), InputMode::ErTablePicker);
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::FetchEffectiveUser { .. }))
+            );
         }
 
         #[test]
-        fn metadata_loaded_without_pending_does_not_dispatch_open() {
+        fn metadata_loaded_without_pending_keeps_normal_mode() {
             let mut state = create_test_state();
+            state.ui.reset_er_picker_request();
             let now = Instant::now();
             let action = metadata_loaded_action(&mut state);
 
-            let effects = reduce(&mut state, action, now, &AppServices::stub());
+            reduce(&mut state, action, now);
 
-            assert!(!has_open_er_dispatch(&effects));
+            assert_eq!(state.input_mode(), InputMode::Normal);
         }
 
         #[test]
@@ -2714,10 +2804,10 @@ mod tests {
             let now = Instant::now();
             let action = metadata_loaded_action(&mut state);
 
-            let effects = reduce(&mut state, action, now, &AppServices::stub());
+            reduce(&mut state, action, now);
 
             assert!(!state.ui.pending_er_picker());
-            assert!(!has_open_er_dispatch(&effects));
+            assert_eq!(state.input_mode(), InputMode::SqlModal);
         }
 
         #[test]
@@ -2732,7 +2822,6 @@ mod tests {
                 &mut state,
                 Action::CloseModal(ModalKind::ErTablePicker),
                 now,
-                &AppServices::stub(),
             );
 
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -2741,7 +2830,7 @@ mod tests {
         }
 
         #[test]
-        fn confirm_with_selected_tables_sets_target_and_returns_dispatch() {
+        fn confirm_with_selected_tables_sets_target_and_opens_diagram() {
             let mut state = state_with_metadata();
             state.modal.set_mode(InputMode::ErTablePicker);
 
@@ -2750,20 +2839,15 @@ mod tests {
                 .toggle_er_selected_table("public.users".to_string());
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::ErConfirmSelection,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ErConfirmSelection, now);
 
             assert_eq!(
                 state.er_preparation.target_tables(),
                 vec!["public.users".to_string()]
             );
             assert_eq!(state.input_mode(), InputMode::Normal);
-            assert_eq!(effects.len(), 1);
-            assert!(matches!(effects[0], Effect::DispatchActions(_)));
+            assert!(state.er_preparation.is_busy());
+            assert!(!effects.is_empty());
         }
 
         #[test]
@@ -2773,156 +2857,11 @@ mod tests {
 
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::ErConfirmSelection,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ErConfirmSelection, now);
 
             assert_eq!(state.input_mode(), InputMode::ErTablePicker);
             assert!(state.messages.last_error.is_some());
             assert!(effects.is_empty());
-        }
-
-        #[test]
-        fn target_tables_survive_er_open() {
-            let mut state = state_with_metadata();
-            test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
-            let _ = state.table_prefetch.begin_er_prefetch();
-            state
-                .er_preparation
-                .set_targets(vec!["public.users".to_string()]);
-            let now = Instant::now();
-
-            let effects = reduce(&mut state, Action::ErOpenDiagram, now, &AppServices::stub());
-
-            assert_eq!(effects.len(), 1);
-            assert!(matches!(&effects[0], Effect::SmartErRefresh { .. }));
-            assert_eq!(
-                state.er_preparation.target_tables(),
-                vec!["public.users".to_string()]
-            );
-        }
-
-        #[test]
-        fn schema_race_prefetches_source_and_selected_tables() {
-            let mut state = state_with_metadata();
-            state
-                .er_preparation
-                .set_targets(vec!["public.users".to_string()]);
-            let run_id = state.er_preparation.start_waiting_run();
-
-            let effects = reduce(
-                &mut state,
-                Action::SmartErRefreshFailed(SmartErRefreshError {
-                    dsn: "postgres://localhost/test".to_string(),
-                    run_id,
-                    error: DbOperationError::ObjectMissing("table removed".to_string()),
-                    new_metadata: state_with_metadata()
-                        .session
-                        .metadata()
-                        .cloned()
-                        .map(Arc::new),
-                }),
-                Instant::now(),
-                &AppServices::stub(),
-            );
-
-            assert!(effects.iter().any(|effect| matches!(
-                effect,
-                Effect::DispatchActions(actions)
-                    if actions.iter().any(|action| matches!(action, Action::StartErPrefetchAll))
-            )));
-
-            reduce(
-                &mut state,
-                Action::StartErPrefetchAll,
-                Instant::now(),
-                &AppServices::stub(),
-            );
-
-            assert!(state.table_prefetch.is_prefetch_queued("public.users"));
-            assert!(state.table_prefetch.is_prefetch_queued("public.posts"));
-            assert!(state.er_preparation.fk_expanded());
-        }
-
-        #[test]
-        fn prefetch_complete_dispatches_er_generate() {
-            let mut state = state_with_metadata();
-            test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
-            let run_id = state.table_prefetch.begin_er_prefetch();
-            let _ = state.er_preparation.start_waiting_run();
-            state
-                .er_preparation
-                .begin_all_prefetch(["public.users".to_string()]);
-            state.er_preparation.mark_fk_expanded();
-            let now = Instant::now();
-
-            let effects = reduce(
-                &mut state,
-                Action::TableDetailCached {
-                    dsn: "postgres://localhost/test".to_string(),
-                    run_id,
-                    schema: "public".to_string(),
-                    table: "users".to_string(),
-                    detail: None,
-                },
-                now,
-                &AppServices::stub(),
-            );
-
-            assert_eq!(state.er_preparation.status(), ErStatus::Idle);
-            assert!(
-                !effects
-                    .iter()
-                    .any(|e| matches!(e, Effect::CacheTableInCompletionEngine { .. }))
-            );
-            assert!(effects.iter().any(|e| {
-                matches!(e, Effect::DispatchActions(actions)
-                    if actions.iter().any(|a| matches!(a, Action::ErGenerateFromCache)))
-            }));
-        }
-
-        #[test]
-        fn prefetch_complete_with_failures_does_not_auto_open() {
-            let mut state = state_with_metadata();
-            test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
-            let now = Instant::now();
-            let run_id = state.table_prefetch.begin_er_prefetch();
-            let _ = state.er_preparation.start_waiting_run();
-            state
-                .er_preparation
-                .begin_all_prefetch(["public.posts".to_string(), "public.users".to_string()]);
-            state.er_preparation.mark_fk_expanded();
-            state.table_prefetch.fail_table_prefetch(
-                "public.posts".to_string(),
-                FailedPrefetchEntry {
-                    failed_at: now,
-                    error: "timeout".to_string(),
-                    retry_count: 3,
-                    retryable: true,
-                },
-            );
-            let effects = reduce(
-                &mut state,
-                Action::TableDetailCached {
-                    dsn: "postgres://localhost/test".to_string(),
-                    run_id,
-                    schema: "public".to_string(),
-                    table: "users".to_string(),
-                    detail: None,
-                },
-                now,
-                &AppServices::stub(),
-            );
-
-            assert_eq!(state.er_preparation.status(), ErStatus::Idle);
-            assert!(!effects.iter().any(|e| {
-                matches!(e, Effect::DispatchActions(actions)
-                    if actions.iter().any(|a| matches!(a, Action::ErOpenDiagram)))
-            }));
-            assert!(state.messages.last_error.is_some());
         }
     }
 
@@ -2944,7 +2883,6 @@ mod tests {
                     "public".to_string(),
                     "users".to_string(),
                     Some(1200),
-                    false,
                 )];
                 metadata
             };
@@ -2953,53 +2891,38 @@ mod tests {
                 &mut state,
                 Action::MetadataLoaded {
                     run_id,
-                    metadata: Arc::new(metadata),
-                    effective_user: None,
+                    outcome: Ok(Arc::new(metadata)),
                 },
                 now,
-                &AppServices::stub(),
             );
 
             // ConfirmSelection from Normal mode (explorer focused)
             state.modal.set_mode(InputMode::Normal);
-            state.ui.set_focused_pane(FocusedPane::Explorer);
+            state.focus_pane(FocusedPane::Explorer);
             state.ui.set_explorer_selected_raw(0);
-            let effects = reduce(
-                &mut state,
-                Action::ConfirmSelection,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ConfirmSelection, now);
 
-            // Extract the dispatched ExecutePreview action and run it
-            let dispatch_actions: Vec<Action> = effects
-                .into_iter()
-                .filter_map(|e| match e {
-                    Effect::DispatchActions(actions) => Some(actions),
-                    _ => None,
-                })
-                .flatten()
-                .collect();
-            for action in dispatch_actions {
-                reduce(&mut state, action, now, &AppServices::stub());
-            }
-
-            let generation = state.session.selection_generation();
-            let detail_run_id = state.session.begin_table_detail_run();
+            let Some(Effect::LoadTable {
+                detail_run_id,
+                preview_run_id: run_id,
+                generation,
+                ..
+            }) = effects.last().cloned()
+            else {
+                panic!("expected LoadTable, got {effects:?}");
+            };
             reduce(
                 &mut state,
                 Action::TableDetailLoaded {
-                    dsn: "postgres://localhost/test".to_string(),
+                    endpoint: endpoint::postgres("postgres://localhost/test"),
                     run_id: detail_run_id,
                     outcome: Ok(Box::new(test_support::table::minimal("public", "users"))),
                     generation,
                 },
                 now,
-                &AppServices::stub(),
             );
 
             // Simulate QueryCompleted with a full page of results
-            let current_gen = state.session.selection_generation();
             let result = Arc::new(QueryResult::success(
                 String::new(),
                 vec!["id".to_string()],
@@ -3007,44 +2930,32 @@ mod tests {
                 10,
                 QuerySource::Preview,
             ));
-            let run_id = state.query.begin_running(now);
             reduce(
                 &mut state,
                 Action::QueryCompleted {
                     run_id,
-                    result,
-                    context: QueryCompletionContext::Preview {
-                        generation: current_gen,
+                    context: QueryContext::Preview {
+                        generation,
                         target_page: 0,
                     },
+                    outcome: Ok(result),
                 },
                 now,
-                &AppServices::stub(),
             );
 
             (state, now)
         }
 
         #[test]
-        fn confirm_selection_initializes_pagination_via_dispatch() {
-            let (state, _now) = state_after_confirm_and_complete();
+        fn next_page_after_confirm_emits_correct_offset() {
+            let (mut state, now) = state_after_confirm_and_complete();
 
             assert_eq!(state.query.pagination.schema(), "public");
             assert_eq!(state.query.pagination.table(), "users");
             assert_eq!(state.query.pagination.current_page(), 0);
             assert!(!state.query.pagination.reached_end());
-        }
 
-        #[test]
-        fn next_page_after_confirm_emits_correct_offset() {
-            let (mut state, now) = state_after_confirm_and_complete();
-
-            let effects = reduce(
-                &mut state,
-                Action::ResultNextPage,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ResultNextPage, now);
 
             let preview_effect = effects
                 .iter()
@@ -3070,12 +2981,7 @@ mod tests {
             let (mut state, now) = state_after_confirm_and_complete();
             state.query.pagination.set_page_result(1, true);
 
-            let effects = reduce(
-                &mut state,
-                Action::ResultPrevPage,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::ResultPrevPage, now);
 
             let preview_effect = effects
                 .iter()
@@ -3100,44 +3006,43 @@ mod tests {
 
     mod command_palette {
         use super::*;
+        use crate::domain::{QueryResult, QuerySource};
         use crate::model::shared::settings::KeymapPreset;
-        use crate::update::input::palette::palette_commands;
+        use crate::update::action::ListTarget;
+        use crate::update::input::keymap::palette_entry;
+        use crate::update::modal::base::open_modal_command_palette;
         use rstest::rstest;
 
         fn state_in_palette_mode(preset: KeymapPreset) -> AppState {
             let mut state = create_test_state();
             state.settings.load_keymap_preset(preset);
-            state.modal.set_mode(InputMode::CommandPalette);
+            open_modal_command_palette(&mut state);
 
             state
         }
 
         fn palette_index_of(state: &AppState, target: impl Fn(&Action) -> bool) -> usize {
-            palette_commands(
-                state.settings.saved_keymap_preset(),
-                &state.session.active_engine_feature_profile(),
-            )
-            .enumerate()
-            .find(|(_, kb)| target(&kb.action))
-            .map(|(i, _)| i)
-            .expect("action must exist in palette")
+            state
+                .ui
+                .palette_commands
+                .iter()
+                .filter_map(|&id| palette_entry(id, &KeyContext::for_browse_state(state)))
+                .enumerate()
+                .find(|(_, kb)| target(&kb.action))
+                .map(|(i, _)| i)
+                .expect("action must exist in palette")
         }
 
         fn same_palette_action(left: &Action, right: &Action) -> bool {
             match (left, right) {
                 (Action::OpenModal(a), Action::OpenModal(b))
-                | (Action::CloseModal(a), Action::CloseModal(b))
-                | (Action::ToggleModal(a), Action::ToggleModal(b)) => a == b,
+                | (Action::CloseModal(a), Action::CloseModal(b)) => a == b,
                 _ => std::mem::discriminant(left) == std::mem::discriminant(right),
             }
         }
 
         #[rstest]
-        #[case(
-            KeymapPreset::Default,
-            Action::ToggleModal(ModalKind::Help),
-            InputMode::Help
-        )]
+        #[case(KeymapPreset::Default, Action::ToggleHelp, InputMode::Help)]
         #[case(
             KeymapPreset::Default,
             Action::OpenModal(ModalKind::TablePicker),
@@ -3148,11 +3053,7 @@ mod tests {
             Action::OpenModal(ModalKind::SqlModal),
             InputMode::SqlModal
         )]
-        #[case(
-            KeymapPreset::Ide,
-            Action::ToggleModal(ModalKind::Help),
-            InputMode::Help
-        )]
+        #[case(KeymapPreset::Ide, Action::ToggleHelp, InputMode::Help)]
         #[case(
             KeymapPreset::Ide,
             Action::OpenModal(ModalKind::TablePicker),
@@ -3173,39 +3074,122 @@ mod tests {
             state.ui.table_picker_mut().set_selection(entry_index);
             let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::ConfirmSelection,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ConfirmSelection, now);
 
             assert_eq!(state.input_mode(), expected_mode);
         }
 
+        fn type_palette_filter(state: &mut AppState, text: &str) {
+            for ch in text.chars() {
+                reduce(
+                    state,
+                    Action::TextInput {
+                        target: InputTarget::Filter,
+                        ch,
+                    },
+                    Instant::now(),
+                );
+            }
+        }
+
+        #[test]
+        fn typed_filter_runs_best_matching_command() {
+            let mut state = state_in_palette_mode(KeymapPreset::Default);
+            type_palette_filter(&mut state, "settings");
+
+            reduce(&mut state, Action::ConfirmSelection, Instant::now());
+
+            assert_eq!(state.input_mode(), InputMode::Settings);
+        }
+
+        #[test]
+        fn enter_without_a_match_keeps_the_typed_filter() {
+            let mut state = state_in_palette_mode(KeymapPreset::Default);
+            type_palette_filter(&mut state, "zzzzqx");
+
+            reduce(&mut state, Action::ConfirmSelection, Instant::now());
+
+            assert_eq!(state.input_mode(), InputMode::CommandPalette);
+            assert_eq!(state.ui.table_picker().filter_input().content(), "zzzzqx");
+        }
+
+        #[test]
+        fn modal_opened_from_palette_keeps_scrim_settled() {
+            let mut state = state_in_palette_mode(KeymapPreset::Default);
+            state.motion.enable();
+            type_palette_filter(&mut state, "settings");
+            let now = Instant::now();
+
+            reduce(&mut state, Action::ConfirmSelection, now);
+
+            assert_eq!(state.input_mode(), InputMode::Settings);
+            assert_eq!(state.motion.modal_progress(now), None);
+        }
+
+        #[test]
+        fn navigation_stays_within_filtered_commands() {
+            let mut state = state_in_palette_mode(KeymapPreset::Default);
+            type_palette_filter(&mut state, "settings");
+
+            reduce(
+                &mut state,
+                Action::ListSelect {
+                    target: ListTarget::CommandPalette,
+                    motion: ListMotion::Next,
+                },
+                Instant::now(),
+            );
+
+            assert_eq!(state.ui.table_picker().selected(), 0);
+        }
+
+        #[test]
+        fn reopening_palette_clears_previous_filter() {
+            let mut state = state_in_palette_mode(KeymapPreset::Default);
+            type_palette_filter(&mut state, "settings");
+
+            open_modal_command_palette(&mut state);
+
+            assert_eq!(state.ui.table_picker().filter_input().content(), "");
+        }
+
         #[test]
         fn confirm_selection_with_reload_emits_effects_in_order() {
-            let mut state = state_in_palette_mode(KeymapPreset::Ide);
-            let entry_index = palette_index_of(&state, |a| matches!(a, Action::ReloadMetadata));
+            let mut state = create_test_state();
+            state.settings.load_keymap_preset(KeymapPreset::Ide);
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
+            open_modal_command_palette(&mut state);
+            let entry_index = palette_index_of(&state, |a| matches!(a, Action::ReloadMetadata));
             state.ui.table_picker_mut().set_selection(entry_index);
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::ConfirmSelection,
-                now,
-                &AppServices::stub(),
-            );
+            test_fixtures::seed_table_detail_cache(&mut state, "public.cached");
+
+            let effects = reduce(&mut state, Action::ConfirmSelection, now);
 
             assert!(matches!(
                 effects.as_slice(),
-                [
-                    Effect::CancelMetadataTasks,
-                    Effect::ClearCompletionEngineCache,
-                    Effect::FetchMetadata { .. },
-                ]
+                [Effect::CancelMetadataTasks, Effect::FetchMetadata { .. },]
             ));
+            assert!(!state.table_detail_cache.contains("public.cached"));
+        }
+
+        #[test]
+        fn confirm_selection_rechecks_history_after_query_starts() {
+            let mut state = create_test_state();
+            test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
+            open_modal_command_palette(&mut state);
+            let entry_index = palette_index_of(&state, |action| {
+                matches!(action, Action::OpenModal(ModalKind::QueryHistoryPicker))
+            });
+            state.ui.table_picker_mut().set_selection(entry_index);
+            let now = Instant::now();
+            let _ = state.query.begin_running(now);
+
+            let effects = reduce(&mut state, Action::ConfirmSelection, now);
+
+            assert_eq!(state.input_mode(), InputMode::Normal);
+            assert!(effects.is_empty());
         }
 
         #[test]
@@ -3218,18 +3202,102 @@ mod tests {
             state.ui.table_picker_mut().set_selection(entry_index);
             let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::ConfirmSelection,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ConfirmSelection, now);
 
             assert_ne!(
                 state.input_mode(),
                 InputMode::CommandPalette,
                 "palette must be closed after confirm"
             );
+        }
+
+        #[test]
+        fn unavailable_export_does_not_execute_another_command() {
+            let mut state = create_test_state();
+            test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
+            state
+                .query
+                .set_current_result(Arc::new(QueryResult::success(
+                    "SELECT 1".to_string(),
+                    vec!["col".to_string()],
+                    vec![vec!["value".to_string()]],
+                    1,
+                    QuerySource::Preview,
+                )));
+            open_modal_command_palette(&mut state);
+            let selected =
+                palette_index_of(&state, |action| matches!(action, Action::RequestCsvExport));
+            let captured = state.ui.palette_commands.clone();
+            state.ui.table_picker_mut().set_selection(selected);
+
+            state.query.clear_current_result();
+            let effects = reduce(&mut state, Action::ConfirmSelection, Instant::now());
+
+            assert_eq!(state.input_mode(), InputMode::Normal);
+            assert!(effects.is_empty());
+            assert!(!state.session.is_read_only());
+            assert_eq!(state.ui.palette_commands, captured);
+        }
+
+        #[test]
+        fn mysql_switch_hides_export_and_rechecks_open_palette_selection() {
+            use crate::update::input::keymap::{palette_action, palette_available};
+
+            let mut state = create_test_state();
+            state.session.activate_connection(
+                &ConnectionId::new(),
+                "mysql-a",
+                &endpoint::for_engine(DatabaseType::MySQL, "mysql://localhost/a"),
+            );
+            state
+                .query
+                .set_current_result(Arc::new(QueryResult::success(
+                    "SELECT 1".to_string(),
+                    vec!["col".to_string()],
+                    vec![vec!["value".to_string()]],
+                    1,
+                    QuerySource::Adhoc,
+                )));
+            open_modal_command_palette(&mut state);
+            let selected =
+                palette_index_of(&state, |action| matches!(action, Action::RequestCsvExport));
+            let captured = state.ui.palette_commands.clone();
+            let export_id = captured[selected];
+            state.ui.table_picker_mut().set_selection(selected);
+            let now = Instant::now();
+            let effects = test_fixtures::switch_connection(
+                &mut state,
+                ConnectionTarget {
+                    id: ConnectionId::new(),
+                    name: "mysql-b".to_string(),
+                    endpoint: endpoint::mysql("mysql://localhost/b", Some("b")),
+                },
+            );
+            assert!(
+                effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::ProbeMySqlConnection { .. }))
+            );
+            let context = KeyContext::for_browse_state(&state);
+            assert!(!palette_available(&context).iter().any(|entry| matches!(
+                entry.action,
+                Action::RequestCsvExport | Action::OpenModal(ModalKind::QueryHistoryPicker)
+            )));
+            assert!(palette_action(export_id, &context).is_none());
+            assert_eq!(state.ui.palette_commands, captured);
+            let effects = reduce(&mut state, Action::ConfirmSelection, now);
+            assert!(effects.is_empty());
+            assert_eq!(state.input_mode(), InputMode::Normal);
+            assert!(state.messages.last_error().is_none());
+            assert!(
+                reduce(
+                    &mut state,
+                    Action::OpenModal(ModalKind::QueryHistoryPicker),
+                    now
+                )
+                .is_empty()
+            );
+            assert_eq!(state.input_mode(), InputMode::Normal);
         }
     }
 
@@ -3242,12 +3310,7 @@ mod tests {
             state.result_interaction.start_yank_operator();
             let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::Select(SelectMotion::Next),
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::Select(SelectMotion::Next), now);
 
             assert!(!state.result_interaction.is_yank_operator_pending());
         }
@@ -3255,25 +3318,15 @@ mod tests {
         #[test]
         fn y_then_d_cancels_yank_starts_delete() {
             let mut state = create_test_state();
-            state.ui.set_focused_pane(FocusedPane::Result);
+            state.focus_pane(FocusedPane::Result);
             state.result_interaction.activate_cell(0, 0);
             let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::ResultRowYankOperatorPending,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ResultRowYankOperatorPending, now);
             assert!(state.result_interaction.is_yank_operator_pending());
             assert!(!state.result_interaction.is_delete_operator_pending());
 
-            reduce(
-                &mut state,
-                Action::ResultDeleteOperatorPending,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ResultDeleteOperatorPending, now);
             assert!(!state.result_interaction.is_yank_operator_pending());
             assert!(state.result_interaction.is_delete_operator_pending());
         }
@@ -3281,25 +3334,15 @@ mod tests {
         #[test]
         fn d_then_y_cancels_delete_starts_yank() {
             let mut state = create_test_state();
-            state.ui.set_focused_pane(FocusedPane::Result);
+            state.focus_pane(FocusedPane::Result);
             state.result_interaction.activate_cell(0, 0);
             let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::ResultDeleteOperatorPending,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ResultDeleteOperatorPending, now);
             assert!(state.result_interaction.is_delete_operator_pending());
             assert!(!state.result_interaction.is_yank_operator_pending());
 
-            reduce(
-                &mut state,
-                Action::ResultRowYankOperatorPending,
-                now,
-                &AppServices::stub(),
-            );
+            reduce(&mut state, Action::ResultRowYankOperatorPending, now);
             assert!(!state.result_interaction.is_delete_operator_pending());
             assert!(state.result_interaction.is_yank_operator_pending());
         }

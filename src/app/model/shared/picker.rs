@@ -1,8 +1,7 @@
 use std::borrow::Cow;
 
-use crate::model::shared::cursor::CursorMove;
-
 use super::text_input::TextInputState;
+use crate::model::shared::text_input::{TextEdit, apply_filter_edit};
 
 #[derive(Debug, Clone, Default)]
 pub struct PickerState {
@@ -10,6 +9,7 @@ pub struct PickerState {
     scroll_offset: usize,
     pane_height: u16,
     filter_visible_width: usize,
+    filtered_item_count: Option<usize>,
     filter_input: TextInputState,
 }
 
@@ -24,6 +24,14 @@ impl PickerState {
 
     pub fn scroll_offset(&self) -> usize {
         self.scroll_offset
+    }
+
+    pub fn filtered_item_count(&self) -> Option<usize> {
+        self.filtered_item_count
+    }
+
+    pub fn set_filtered_item_count(&mut self, count: usize) {
+        self.filtered_item_count = Some(count);
     }
 
     pub fn set_pane_height(&mut self, height: u16) {
@@ -51,41 +59,42 @@ impl PickerState {
 
     pub fn clear_filter_and_reset(&mut self) {
         self.filter_input.clear();
+        self.invalidate_filtered_item_count();
         self.reset();
     }
 
     pub fn clear_filter(&mut self) {
         self.filter_input.clear();
-    }
-
-    pub fn insert_filter_char(&mut self, ch: char) {
-        self.filter_input.insert_char(ch);
-        self.filter_input.update_viewport(self.filter_visible_width);
-        self.reset();
+        self.invalidate_filtered_item_count();
     }
 
     pub fn insert_filter_str(&mut self, text: &str) {
-        self.filter_input.insert_str(&sanitize_filter_text(text));
-        self.filter_input.update_viewport(self.filter_visible_width);
-        self.reset();
-    }
-
-    pub fn backspace_filter(&mut self) {
-        self.filter_input.backspace();
-        self.filter_input.update_viewport(self.filter_visible_width);
-        self.reset();
+        self.edit_filter(|input| input.insert_str(&sanitize_filter_text(text)));
     }
 
     pub fn edit_filter<R>(&mut self, edit: impl FnOnce(&mut TextInputState) -> R) -> R {
-        let result = edit(&mut self.filter_input);
-        self.filter_input.update_viewport(self.filter_visible_width);
+        let result = self.update_filter(edit);
+        self.invalidate_filtered_item_count();
         self.reset();
         result
     }
 
-    pub fn move_filter_cursor(&mut self, direction: CursorMove) {
-        self.filter_input.move_cursor(direction);
-        self.filter_input.update_viewport(self.filter_visible_width);
+    fn update_filter<R>(&mut self, edit: impl FnOnce(&mut TextInputState) -> R) -> R {
+        self.filter_input
+            .edit_with_viewport(self.filter_visible_width, edit)
+    }
+
+    pub fn apply_filter_edit(&mut self, edit: TextEdit, yank_text: Option<&str>) -> String {
+        let (result, reset) = self.update_filter(|input| apply_filter_edit(input, edit, yank_text));
+        if reset {
+            self.invalidate_filtered_item_count();
+            self.reset();
+        }
+        result
+    }
+
+    fn invalidate_filtered_item_count(&mut self) {
+        self.filtered_item_count = None;
     }
 }
 
@@ -134,6 +143,20 @@ mod tests {
         }
     }
 
+    mod filtered_item_count {
+        use super::*;
+
+        #[test]
+        fn filter_edit_invalidates_count() {
+            let mut state = PickerState::default();
+            state.set_filtered_item_count(4);
+
+            state.insert_filter_str("user");
+
+            assert_eq!(state.filtered_item_count(), None);
+        }
+    }
+
     mod reset {
         use super::*;
 
@@ -144,6 +167,7 @@ mod tests {
                 scroll_offset: 3,
                 pane_height: 10,
                 filter_visible_width: 40,
+                filtered_item_count: None,
                 filter_input: TextInputState::new("hello", 5),
             };
 
@@ -169,6 +193,7 @@ mod tests {
             state.set_selection(5);
 
             assert_eq!(state.scroll_offset, 0);
+            assert_eq!(state.selected, 5);
         }
 
         #[test]

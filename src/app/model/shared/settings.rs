@@ -1,6 +1,4 @@
-use super::text_input::TextInputState;
 use super::theme_id::ThemeId;
-use crate::model::shared::cursor::CursorMove;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ClipboardBackend {
@@ -48,23 +46,18 @@ impl ClipboardBackend {
 pub enum SettingsSection {
     Appearance,
     Keymap,
-    ErDiagram,
+    Icons,
     Clipboard,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 4] = [
-        Self::Appearance,
-        Self::Keymap,
-        Self::ErDiagram,
-        Self::Clipboard,
-    ];
+    pub const ALL: [Self; 4] = [Self::Appearance, Self::Keymap, Self::Icons, Self::Clipboard];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Keymap => "Keymap",
-            Self::ErDiagram => "ER Diagram",
+            Self::Icons => "Icons",
             Self::Clipboard => "Clipboard",
         }
     }
@@ -83,6 +76,51 @@ impl SettingsSection {
             .position(|section| *section == self)
             .unwrap_or(0);
         Self::ALL[(index + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum IconMode {
+    Off,
+    NerdFont,
+    #[default]
+    Unicode,
+    Ascii,
+}
+
+impl IconMode {
+    pub const ALL: [Self; 4] = [Self::Off, Self::NerdFont, Self::Unicode, Self::Ascii];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::NerdFont => "Nerd Font",
+            Self::Unicode => "Unicode",
+            Self::Ascii => "ASCII",
+        }
+    }
+
+    pub fn config_value(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::NerdFont => "nerd-font",
+            Self::Unicode => "unicode",
+            Self::Ascii => "ascii",
+        }
+    }
+
+    pub fn from_config_value(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.config_value() == value)
+    }
+
+    fn step(self, delta: isize) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|mode| *mode == self)
+            .unwrap_or_default();
+        Self::ALL[index.saturating_add_signed(delta).min(Self::ALL.len() - 1)]
     }
 }
 
@@ -135,145 +173,36 @@ impl KeymapPreset {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ErBrowserChoice {
-    SystemDefault,
-    GoogleChrome,
-    Firefox,
-    Safari,
-    MicrosoftEdge,
-    Brave,
-    Custom,
-}
-
-impl ErBrowserChoice {
-    pub const ALL: [Self; 7] = [
-        Self::SystemDefault,
-        Self::GoogleChrome,
-        Self::Firefox,
-        Self::Safari,
-        Self::MicrosoftEdge,
-        Self::Brave,
-        Self::Custom,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::SystemDefault => "System default",
-            Self::GoogleChrome => "Google Chrome",
-            Self::Firefox => "Firefox",
-            Self::Safari => "Safari",
-            Self::MicrosoftEdge => "Microsoft Edge",
-            Self::Brave => "Brave",
-            Self::Custom => "Other",
-        }
-    }
-
-    pub fn browser_name(self) -> Option<&'static str> {
-        match self {
-            Self::SystemDefault | Self::Custom => None,
-            Self::GoogleChrome => Some("Google Chrome"),
-            Self::Firefox => Some("Firefox"),
-            Self::Safari => Some("Safari"),
-            Self::MicrosoftEdge => Some("Microsoft Edge"),
-            Self::Brave => Some("Brave"),
-        }
-    }
-
-    pub fn from_browser_name(browser: Option<&str>) -> Self {
-        match browser
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            None => Self::SystemDefault,
-            Some(
-                "google chrome"
-                | "google-chrome"
-                | "google-chrome-stable"
-                | "chromium"
-                | "chromium-browser",
-            ) => Self::GoogleChrome,
-            Some("firefox") => Self::Firefox,
-            Some("safari") => Self::Safari,
-            Some("microsoft edge" | "microsoft-edge" | "microsoft-edge-stable") => {
-                Self::MicrosoftEdge
-            }
-            Some("brave" | "brave-browser") => Self::Brave,
-            Some(_) => Self::Custom,
-        }
-    }
-
-    fn next(self) -> Self {
-        let index = Self::ALL
-            .iter()
-            .position(|choice| *choice == self)
-            .unwrap_or(0);
-        Self::ALL[(index + 1).min(Self::ALL.len() - 1)]
-    }
-
-    fn previous(self) -> Self {
-        let index = Self::ALL
-            .iter()
-            .position(|choice| *choice == self)
-            .unwrap_or(0);
-        Self::ALL[index.saturating_sub(1)]
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsState {
-    save_pending: bool,
     saved_clipboard_backend: ClipboardBackend,
     selected_clipboard_backend: ClipboardBackend,
     previous_theme: ThemeId,
     selected_theme: ThemeId,
+    saved_icon_mode: IconMode,
+    selected_icon_mode: IconMode,
     saved_keymap_preset: KeymapPreset,
     selected_keymap_preset: KeymapPreset,
-    saved_er_browser: Option<String>,
-    selected_er_browser_choice: ErBrowserChoice,
-    custom_er_browser: TextInputState,
-    editing_custom_er_browser: bool,
     section: SettingsSection,
 }
 
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
-            save_pending: false,
             saved_clipboard_backend: ClipboardBackend::Auto,
             selected_clipboard_backend: ClipboardBackend::Auto,
             previous_theme: ThemeId::Default,
             selected_theme: ThemeId::Default,
+            saved_icon_mode: IconMode::default(),
+            selected_icon_mode: IconMode::default(),
             saved_keymap_preset: KeymapPreset::Default,
             selected_keymap_preset: KeymapPreset::Default,
-            saved_er_browser: None,
-            selected_er_browser_choice: ErBrowserChoice::SystemDefault,
-            custom_er_browser: TextInputState::default(),
-            editing_custom_er_browser: false,
             section: SettingsSection::Appearance,
         }
     }
 }
 
 impl SettingsState {
-    pub fn is_save_pending(&self) -> bool {
-        self.save_pending
-    }
-
-    pub fn begin_save(&mut self) -> bool {
-        if self.save_pending {
-            return false;
-        }
-        self.save_pending = true;
-        true
-    }
-
-    pub fn finish_save(&mut self) {
-        self.save_pending = false;
-    }
-
     pub fn load_clipboard_backend(&mut self, backend: ClipboardBackend) {
         self.saved_clipboard_backend = backend;
         self.selected_clipboard_backend = backend;
@@ -287,11 +216,17 @@ impl SettingsState {
         self.selected_clipboard_backend
     }
 
-    pub fn load_er_browser(&mut self, er_browser: Option<String>) {
-        self.saved_er_browser = normalize_browser(er_browser);
-        self.selected_er_browser_choice =
-            ErBrowserChoice::from_browser_name(self.saved_er_browser.as_deref());
-        self.custom_er_browser = custom_input_for(self.saved_er_browser.as_deref());
+    pub fn load_icon_mode(&mut self, mode: IconMode) {
+        self.saved_icon_mode = mode;
+        self.selected_icon_mode = mode;
+    }
+
+    pub fn saved_icon_mode(&self) -> IconMode {
+        self.saved_icon_mode
+    }
+
+    pub fn selected_icon_mode(&self) -> IconMode {
+        self.selected_icon_mode
     }
 
     pub fn load_keymap_preset(&mut self, keymap_preset: KeymapPreset) {
@@ -302,12 +237,9 @@ impl SettingsState {
     pub fn open(&mut self, current_theme: ThemeId) {
         self.previous_theme = current_theme;
         self.selected_theme = current_theme;
-        self.selected_keymap_preset = self.saved_keymap_preset;
         self.selected_clipboard_backend = self.saved_clipboard_backend;
-        self.selected_er_browser_choice =
-            ErBrowserChoice::from_browser_name(self.saved_er_browser.as_deref());
-        self.custom_er_browser = custom_input_for(self.saved_er_browser.as_deref());
-        self.editing_custom_er_browser = false;
+        self.selected_icon_mode = self.saved_icon_mode;
+        self.selected_keymap_preset = self.saved_keymap_preset;
         self.section = SettingsSection::Appearance;
     }
 
@@ -331,41 +263,15 @@ impl SettingsState {
         self.section
     }
 
-    pub fn saved_er_browser(&self) -> Option<&str> {
-        self.saved_er_browser.as_deref()
-    }
-
-    pub fn selected_er_browser_choice(&self) -> ErBrowserChoice {
-        self.selected_er_browser_choice
-    }
-
-    pub fn custom_er_browser(&self) -> &TextInputState {
-        &self.custom_er_browser
-    }
-
-    pub fn is_editing_custom_er_browser(&self) -> bool {
-        self.editing_custom_er_browser
-            && self.section == SettingsSection::ErDiagram
-            && self.selected_er_browser_choice == ErBrowserChoice::Custom
-    }
-
-    pub fn selected_er_browser(&self) -> Option<String> {
-        match self.selected_er_browser_choice {
-            ErBrowserChoice::SystemDefault => None,
-            ErBrowserChoice::Custom => {
-                normalize_browser(Some(self.custom_er_browser.content().trim().to_string()))
-            }
-            choice => choice.browser_name().map(str::to_string),
-        }
+    pub(crate) fn select_section(&mut self, section: SettingsSection) {
+        self.section = section;
     }
 
     pub fn switch_next_section(&mut self) {
-        self.editing_custom_er_browser = false;
         self.section = self.section.next();
     }
 
     pub fn switch_previous_section(&mut self) {
-        self.editing_custom_er_browser = false;
         self.section = self.section.previous();
     }
 
@@ -377,12 +283,9 @@ impl SettingsState {
             SettingsSection::Appearance => {
                 self.selected_theme = self.selected_theme.next();
             }
+            SettingsSection::Icons => self.selected_icon_mode = self.selected_icon_mode.step(1),
             SettingsSection::Keymap => {
                 self.selected_keymap_preset = self.selected_keymap_preset.next();
-            }
-            SettingsSection::ErDiagram => {
-                self.editing_custom_er_browser = false;
-                self.selected_er_browser_choice = self.selected_er_browser_choice.next();
             }
         }
     }
@@ -395,103 +298,39 @@ impl SettingsState {
             SettingsSection::Appearance => {
                 self.selected_theme = self.selected_theme.previous();
             }
+            SettingsSection::Icons => self.selected_icon_mode = self.selected_icon_mode.step(-1),
             SettingsSection::Keymap => {
                 self.selected_keymap_preset = self.selected_keymap_preset.previous();
             }
-            SettingsSection::ErDiagram => {
-                self.editing_custom_er_browser = false;
-                self.selected_er_browser_choice = self.selected_er_browser_choice.previous();
-            }
         }
-    }
-
-    pub fn start_custom_browser_edit(&mut self) {
-        if self.section == SettingsSection::ErDiagram {
-            self.selected_er_browser_choice = ErBrowserChoice::Custom;
-            self.editing_custom_er_browser = true;
-        }
-    }
-
-    pub fn stop_custom_browser_edit(&mut self) {
-        self.editing_custom_er_browser = false;
-    }
-
-    pub fn input_custom_browser(&mut self, ch: char) {
-        if self.is_editing_custom_er_browser() {
-            self.custom_er_browser.insert_char(ch);
-        }
-    }
-
-    pub fn backspace_custom_browser(&mut self) {
-        if self.is_editing_custom_er_browser() {
-            self.custom_er_browser.backspace();
-        }
-    }
-
-    pub fn delete_custom_browser(&mut self) {
-        if self.is_editing_custom_er_browser() {
-            self.custom_er_browser.delete();
-        }
-    }
-
-    pub fn move_custom_browser_cursor(&mut self, direction: CursorMove) {
-        if self.is_editing_custom_er_browser() {
-            self.custom_er_browser.move_cursor(direction);
-        }
-    }
-
-    pub fn edit_custom_browser<R>(
-        &mut self,
-        edit: impl FnOnce(&mut TextInputState) -> R,
-    ) -> Option<R> {
-        self.is_editing_custom_er_browser()
-            .then(|| edit(&mut self.custom_er_browser))
     }
 
     pub fn commit_saved(
         &mut self,
         theme: ThemeId,
-        keymap_preset: KeymapPreset,
-        er_browser: Option<String>,
         clipboard_backend: ClipboardBackend,
+        icon_mode: IconMode,
+        keymap_preset: KeymapPreset,
     ) {
-        self.load_clipboard_backend(clipboard_backend);
+        // A save completes after later input can arrive, so a selection edited since the save is kept instead of being reset to the saved values.
+        let edited_since_save = self.selected_clipboard_backend != clipboard_backend
+            || self.selected_theme != theme
+            || self.selected_icon_mode != icon_mode
+            || self.selected_keymap_preset != keymap_preset;
+        self.saved_clipboard_backend = clipboard_backend;
         self.previous_theme = theme;
-        self.selected_theme = theme;
+        self.saved_icon_mode = icon_mode;
         self.saved_keymap_preset = keymap_preset;
-        self.selected_keymap_preset = keymap_preset;
-        self.saved_er_browser = normalize_browser(er_browser);
-        self.selected_er_browser_choice =
-            ErBrowserChoice::from_browser_name(self.saved_er_browser.as_deref());
-        self.custom_er_browser = custom_input_for(self.saved_er_browser.as_deref());
-        self.editing_custom_er_browser = false;
+        if !edited_since_save {
+            self.discard_selection();
+        }
     }
 
     pub fn discard_selection(&mut self) {
         self.selected_theme = self.previous_theme;
-        self.selected_keymap_preset = self.saved_keymap_preset;
         self.selected_clipboard_backend = self.saved_clipboard_backend;
-        self.selected_er_browser_choice =
-            ErBrowserChoice::from_browser_name(self.saved_er_browser.as_deref());
-        self.custom_er_browser = custom_input_for(self.saved_er_browser.as_deref());
-        self.editing_custom_er_browser = false;
-    }
-}
-
-fn normalize_browser(browser: Option<String>) -> Option<String> {
-    browser
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-fn custom_input_for(browser: Option<&str>) -> TextInputState {
-    match browser {
-        Some(value)
-            if ErBrowserChoice::from_browser_name(Some(value)) == ErBrowserChoice::Custom =>
-        {
-            TextInputState::new(value, value.chars().count())
-        }
-        _ => TextInputState::default(),
+        self.selected_icon_mode = self.saved_icon_mode;
+        self.selected_keymap_preset = self.saved_keymap_preset;
     }
 }
 
@@ -564,123 +403,5 @@ mod tests {
         state.discard_selection();
 
         assert_eq!(state.selected_keymap_preset(), KeymapPreset::Ide);
-    }
-
-    #[test]
-    fn custom_browser_normalizes_empty_string_to_none() {
-        let mut state = SettingsState::default();
-        state.switch_next_section();
-        state.switch_next_section();
-        state.start_custom_browser_edit();
-
-        assert_eq!(state.selected_er_browser(), None);
-    }
-
-    #[test]
-    fn known_browser_choice_returns_logical_browser_name() {
-        let mut state = SettingsState::default();
-        state.switch_next_section();
-        state.switch_next_section();
-        state.select_next();
-
-        assert_eq!(
-            state.selected_er_browser().as_deref(),
-            Some("Google Chrome")
-        );
-    }
-
-    #[test]
-    fn browser_choices_include_common_presets() {
-        assert_eq!(
-            ErBrowserChoice::ALL,
-            [
-                ErBrowserChoice::SystemDefault,
-                ErBrowserChoice::GoogleChrome,
-                ErBrowserChoice::Firefox,
-                ErBrowserChoice::Safari,
-                ErBrowserChoice::MicrosoftEdge,
-                ErBrowserChoice::Brave,
-                ErBrowserChoice::Custom,
-            ]
-        );
-    }
-
-    #[test]
-    fn browser_choice_recognizes_command_aliases() {
-        assert_eq!(
-            ErBrowserChoice::from_browser_name(Some("chromium-browser")),
-            ErBrowserChoice::GoogleChrome
-        );
-        assert_eq!(
-            ErBrowserChoice::from_browser_name(Some("microsoft-edge-stable")),
-            ErBrowserChoice::MicrosoftEdge
-        );
-        assert_eq!(
-            ErBrowserChoice::from_browser_name(Some("brave-browser")),
-            ErBrowserChoice::Brave
-        );
-    }
-
-    #[test]
-    fn browser_choice_ignores_case() {
-        assert_eq!(
-            ErBrowserChoice::from_browser_name(Some("GOOGLE CHROME")),
-            ErBrowserChoice::GoogleChrome
-        );
-        assert_eq!(
-            ErBrowserChoice::from_browser_name(Some("FIREFOX")),
-            ErBrowserChoice::Firefox
-        );
-        assert_eq!(
-            ErBrowserChoice::from_browser_name(Some("safari")),
-            ErBrowserChoice::Safari
-        );
-        assert_eq!(
-            ErBrowserChoice::from_browser_name(Some("MICROSOFT EDGE")),
-            ErBrowserChoice::MicrosoftEdge
-        );
-        assert_eq!(
-            ErBrowserChoice::from_browser_name(Some("BRAVE")),
-            ErBrowserChoice::Brave
-        );
-    }
-
-    #[test]
-    fn loaded_custom_browser_populates_custom_input() {
-        let mut state = SettingsState::default();
-
-        state.load_er_browser(Some("Brave Browser".to_string()));
-        state.open(ThemeId::Default);
-
-        assert_eq!(state.selected_er_browser_choice(), ErBrowserChoice::Custom);
-        assert_eq!(state.custom_er_browser().content(), "Brave Browser");
-    }
-
-    #[test]
-    fn cursor_move_does_not_switch_preset_to_custom() {
-        let mut state = SettingsState::default();
-        state.switch_next_section();
-        state.switch_next_section();
-        state.select_next();
-
-        state.move_custom_browser_cursor(CursorMove::Left);
-
-        assert_eq!(
-            state.selected_er_browser_choice(),
-            ErBrowserChoice::GoogleChrome
-        );
-    }
-
-    #[test]
-    fn custom_browser_input_requires_edit_mode() {
-        let mut state = SettingsState::default();
-        state.switch_next_section();
-        state.switch_next_section();
-        state.select_previous();
-
-        state.input_custom_browser('f');
-
-        assert!(!state.is_editing_custom_er_browser());
-        assert_eq!(state.custom_er_browser().content(), "");
     }
 }

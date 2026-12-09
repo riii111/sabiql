@@ -21,7 +21,7 @@ fn pending_draft_cell_uses_orange_fg() {
     let mut terminal = create_test_terminal();
 
     with_current_result(&mut state);
-    state.ui.set_focused_pane(FocusedPane::Result);
+    state.focus_pane(FocusedPane::Result);
     state.result_interaction.activate_cell(1, 2);
     state.modal.set_mode(InputMode::Normal);
     state
@@ -47,7 +47,7 @@ fn active_cell_edit_uses_yellow_fg() {
     let mut terminal = create_test_terminal();
 
     with_current_result(&mut state);
-    state.ui.set_focused_pane(FocusedPane::Result);
+    state.focus_pane(FocusedPane::Result);
     state.result_interaction.activate_cell(1, 2);
     state.modal.set_mode(InputMode::CellEdit);
     state
@@ -65,6 +65,27 @@ fn active_cell_edit_uses_yellow_fg() {
     assert!(
         edit_cell,
         "Expected at least one cell with CELL_EDIT_FG (yellow) in the buffer"
+    );
+}
+
+#[test]
+fn staged_delete_row_uses_dark_red_bg() {
+    let mut state = table_detail_loaded_state();
+    let mut terminal = create_test_terminal();
+
+    with_current_result(&mut state);
+    state.focus_pane(FocusedPane::Result);
+    state.result_interaction.activate_cell(0, 0);
+    state.result_interaction.stage_row(1);
+
+    let buffer = render_and_get_buffer(&mut terminal, &mut state);
+
+    let staged_cell = has_cell(&buffer, |cell| {
+        cell.bg == DEFAULT_THEME.component.table.staged_delete_bg
+    });
+    assert!(
+        staged_cell,
+        "Expected at least one cell with STAGED_DELETE_BG (dark red) in the buffer"
     );
 }
 
@@ -93,7 +114,7 @@ fn result_highlight_respects_injected_now() {
 
     with_current_result(&mut state);
     // Unfocused so highlight border is distinguishable from focus border
-    state.ui.set_focused_pane(FocusedPane::Explorer);
+    state.focus_pane(FocusedPane::Explorer);
 
     let highlight_until = now + Duration::from_millis(500);
     state.query.set_result_highlight(highlight_until);
@@ -155,9 +176,7 @@ fn header_status_uses_success_warning_and_error_colors() {
 
     let now = test_instant();
     let mut connected = create_test_state();
-    let _ = connected
-        .session
-        .begin_connecting("postgres://localhost/test");
+    let _ = connected.session.begin_connecting();
     connected
         .session
         .mark_connected(Arc::new(fixtures::sample_metadata()));
@@ -169,9 +188,7 @@ fn header_status_uses_success_warning_and_error_colors() {
     );
 
     let mut loading = create_test_state();
-    let _ = loading
-        .session
-        .begin_connecting("postgres://localhost/test");
+    let _ = loading.session.begin_connecting();
     let loading_buffer = render_and_get_buffer_at(&mut terminal, &mut loading, now);
     assert_header_status_color(
         &loading_buffer,
@@ -192,11 +209,10 @@ fn header_status_uses_success_warning_and_error_colors() {
 #[test]
 fn read_only_header_uses_warning_badge_style() {
     let mut state = postgres_connected_state();
-    state.session.activate_connection_with_dsn(
+    state.session.activate_connection(
         &ConnectionId::new(),
         "test",
-        DatabaseType::PostgreSQL,
-        "postgresql://localhost/test",
+        &endpoint::postgres("postgresql://localhost/test"),
     );
     state.session.enable_read_only();
     let mut terminal = create_test_terminal();
@@ -259,7 +275,7 @@ fn help_overlay_omits_scrollbars_when_content_fits() {
 
     state.modal.set_mode(InputMode::Help);
     state.ui.set_terminal_width(180);
-    state.ui.set_terminal_height(300);
+    state.ui.terminal_height = 300;
 
     let buffer = render_and_get_buffer(&mut terminal, &mut state);
 

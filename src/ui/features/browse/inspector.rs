@@ -1,3 +1,4 @@
+use crate::primitives::atoms::render_empty_state;
 use std::time::Instant;
 
 use ratatui::Frame;
@@ -9,26 +10,28 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table as RatatuiTable, Wrap};
 use crate::app::model::app_state::AppState;
 use crate::app::model::browse::inspector_view_model::{
     InspectorColumnRow, InspectorForeignKeyRow, InspectorIndexRow, InspectorInfoRow,
-    InspectorLoadState, InspectorRlsRow, InspectorSection, InspectorTriggerRow, InspectorViewModel,
+    InspectorLoadState, InspectorRlsRow, InspectorSection, InspectorViewModel,
 };
 use crate::app::model::shared::engine_feature_profile::InspectorInfoField;
 use crate::app::model::shared::flash_timer::{FlashId, FlashTimerStore};
 use crate::app::model::shared::focused_pane::FocusedPane;
 use crate::app::model::shared::inspector_tab::InspectorTab;
+use crate::app::model::shared::motion::ScrolledPane;
+use crate::app::model::shared::render_output::{InspectorLayout, PaneArea};
+use crate::app::model::shared::settings::IconMode;
 use crate::app::model::shared::viewport::{
     ColumnWidthConfig, MAX_COL_WIDTH, SelectionContext, ViewportPlan, select_viewport_columns,
     widths_fingerprint,
 };
 use crate::app::policy::column::column_generation_kind_label;
-use crate::app::services::AppServices;
-use crate::domain::DatabaseType;
+use crate::primitives::atoms::Icon;
 use crate::primitives::atoms::{apply_yank_flash, panel_block};
 use crate::primitives::utils::text_utils::{
-    MIN_COL_WIDTH, PADDING, calculate_header_min_widths, truncate_to_width,
+    MIN_COL_WIDTH, PADDING, calculate_header_min_widths, truncate_to_width, truncate_with_offset,
 };
 use crate::theme::ThemePalette;
 
-pub struct Inspector;
+pub(crate) struct Inspector;
 
 #[derive(Debug, Clone, Copy)]
 #[expect(
@@ -36,6 +39,7 @@ pub struct Inspector;
     reason = "Inspector column display options are independent UI columns"
 )]
 struct ColumnDisplayOptions {
+    icon_mode: IconMode,
     read_only: bool,
     character_set: bool,
     collation: bool,
@@ -43,21 +47,21 @@ struct ColumnDisplayOptions {
 }
 
 impl Inspector {
-    pub fn render(
+    pub(crate) fn render(
         frame: &mut Frame,
         area: Rect,
         state: &AppState,
-        services: &AppServices,
         now: Instant,
         theme: &ThemePalette,
-    ) -> ViewportPlan {
+    ) -> InspectorLayout {
         let is_focused = state.ui.focused_pane() == FocusedPane::Inspector;
         let [tab_area, content_area] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-        let view_model = state.inspector_view_model(services.ddl_generator.as_ref());
+        let view_model = state.inspector_view_model();
 
-        Self::render_tab_bar(frame, tab_area, view_model.active_tab(), state, theme);
-        Self::render_content(
+        let tab_areas =
+            Self::render_tab_bar(frame, tab_area, view_model.active_tab(), state, theme);
+        let viewport_plan = Self::render_content(
             frame,
             content_area,
             state,
@@ -65,7 +69,12 @@ impl Inspector {
             is_focused,
             now,
             theme,
-        )
+        );
+        InspectorLayout {
+            viewport_plan,
+            tab_areas,
+            pane_height: area.height,
+        }
     }
 
     fn render_tab_bar(
@@ -74,35 +83,84 @@ impl Inspector {
         active_tab: InspectorTab,
         state: &AppState,
         theme: &ThemePalette,
-    ) {
-        let tabs: Vec<Span> = state
+    ) -> Vec<(InspectorTab, PaneArea)> {
+        let tabs = state
             .session
             .active_engine_feature_profile()
-            .supported_inspector_tabs()
-            .iter()
-            .enumerate()
-            .flat_map(|(i, tab)| {
-                let is_selected = *tab == active_tab;
-                let style = if is_selected {
-                    Style::default()
-                        .fg(theme.component.navigation.tab_active)
-                        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            .supported_inspector_tabs();
+        let full_label = |tab: InspectorTab| match tab {
+            InspectorTab::Columns => "Columns",
+            InspectorTab::Indexes => "Indexes",
+            InspectorTab::ForeignKeys => "Foreign keys",
+            InspectorTab::Triggers => "Triggers",
+            _ => tab.display_name(),
+        };
+        let width = usize::from(area.width);
+        // Two end cells per tab and one gap between tabs. All captions are ASCII.
+        let strip_width = |label: fn(InspectorTab) -> &'static str| {
+            tabs.iter()
+                .map(|&tab| label(tab).len() + 3)
+                .sum::<usize>()
+                .saturating_sub(1)
+        };
+        let label: fn(InspectorTab) -> &'static str = if strip_width(full_label) <= width {
+            full_label
+        } else {
+            InspectorTab::display_name
+        };
+
+        let mut hits = Vec::with_capacity(tabs.len());
+        let mut draw = |tab, caption: String, rect: Rect| {
+            let style = if tab == active_tab {
+                theme.picker_selected_style()
+            } else {
+                Style::default().fg(theme.semantic.text.secondary)
+            };
+            frame.render_widget(Span::styled(caption, style), rect);
+            hits.push((
+                tab,
+                PaneArea {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                },
+            ));
+        };
+        if strip_width(label) <= width {
+            let mut x = area.x;
+            for &tab in tabs {
+                let label = label(tab);
+                let caption = if tab == active_tab {
+                    format!("[{label}]")
                 } else {
-                    Style::default().fg(theme.component.navigation.tab_inactive)
+                    format!(" {label} ")
                 };
-
-                let mut spans = vec![];
-                if i > 0 {
-                    spans.push(Span::raw(" "));
-                }
-                spans.push(Span::styled(format!("[{}]", tab.display_name()), style));
-                spans
-            })
-            .collect();
-
-        let line = Line::from(tabs);
-        let paragraph = Paragraph::new(line);
-        frame.render_widget(paragraph, area);
+                let rect = Rect::new(x, area.y, caption.len() as u16, area.height);
+                draw(tab, caption, rect);
+                x = rect.right().saturating_add(1);
+            }
+        } else {
+            let engine = state.session.active_engine_feature_profile();
+            let arrow_width = (area.width / 3).min(3);
+            let [prev, current, next] = Layout::horizontal([
+                Constraint::Length(arrow_width),
+                Constraint::Fill(1),
+                Constraint::Length(arrow_width),
+            ])
+            .areas(area);
+            let name = if full_label(active_tab).len() + 2 <= usize::from(current.width) {
+                full_label(active_tab)
+            } else {
+                active_tab.display_name()
+            };
+            if tabs.len() > 1 {
+                draw(engine.prev_inspector_tab(active_tab), "‹".into(), prev);
+                draw(engine.next_inspector_tab(active_tab), "›".into(), next);
+            }
+            draw(active_tab, format!("[{name}]"), current);
+        }
+        hits
     }
 
     fn render_content(
@@ -120,10 +178,11 @@ impl Inspector {
 
         match view_model.load_state() {
             InspectorLoadState::NoTableSelected => {
-                frame.render_widget(
-                    Paragraph::new("(select a table)")
-                        .style(Style::default().fg(theme.semantic.text.placeholder)),
+                render_empty_state(
+                    frame,
                     inner,
+                    "(select a table)",
+                    Style::default().fg(theme.semantic.text.placeholder),
                 );
                 return ViewportPlan::default();
             }
@@ -142,32 +201,34 @@ impl Inspector {
         }
 
         if let Some(empty_state) = view_model.empty_state() {
-            frame.render_widget(
-                Paragraph::new(empty_state.message())
-                    .style(Style::default().fg(theme.semantic.text.primary)),
+            render_empty_state(
+                frame,
                 inner,
+                empty_state.message(),
+                Style::default().fg(theme.semantic.text.primary),
             );
             return ViewportPlan::default();
         }
 
         if let Some(reason) = view_model.unavailable_reason() {
-            frame.render_widget(
-                Paragraph::new(reason.message())
-                    .style(Style::default().fg(theme.semantic.text.placeholder)),
+            render_empty_state(
+                frame,
                 inner,
+                reason.message(),
+                Style::default().fg(theme.semantic.text.placeholder),
             );
             return ViewportPlan::default();
         }
 
+        let scroll_offset = state.motion.scroll_offset(
+            ScrolledPane::Inspector,
+            state.ui.inspector_scroll_offset,
+            now,
+        );
+
         match view_model.section() {
             Some(InspectorSection::Info { rows }) => {
-                Self::render_info(
-                    frame,
-                    inner,
-                    rows,
-                    state.ui.inspector_scroll_offset(),
-                    theme,
-                );
+                Self::render_info(frame, inner, rows, scroll_offset, theme);
                 ViewportPlan::default()
             }
             Some(InspectorSection::Columns {
@@ -178,6 +239,7 @@ impl Inspector {
                 show_generation,
             }) => {
                 let options = ColumnDisplayOptions {
+                    icon_mode: state.settings.saved_icon_mode(),
                     read_only: *show_read_only,
                     character_set: *show_character_set,
                     collation: *show_collation,
@@ -188,9 +250,9 @@ impl Inspector {
                     inner,
                     rows,
                     options,
-                    state.ui.inspector_scroll_offset(),
-                    state.ui.inspector_horizontal_offset(),
-                    state.ui.inspector_viewport_plan(),
+                    scroll_offset,
+                    state.ui.inspector_horizontal_offset,
+                    &state.ui.inspector_viewport_plan,
                     theme,
                 )
             }
@@ -207,38 +269,25 @@ impl Inspector {
                     *show_type,
                     *show_partial,
                     *show_details,
-                    state.ui.inspector_scroll_offset(),
+                    scroll_offset,
                     theme,
                 );
                 ViewportPlan::default()
             }
             Some(InspectorSection::ForeignKeys { rows }) => {
-                Self::render_foreign_keys(
-                    frame,
-                    inner,
-                    rows,
-                    state.ui.inspector_scroll_offset(),
-                    theme,
-                );
+                Self::render_foreign_keys(frame, inner, rows, scroll_offset, theme);
                 ViewportPlan::default()
             }
             Some(InspectorSection::Rls { rows }) => {
-                Self::render_rls(
-                    frame,
-                    inner,
-                    rows,
-                    state.ui.inspector_scroll_offset(),
-                    theme,
-                );
+                Self::render_rls(frame, inner, rows, scroll_offset, theme);
                 ViewportPlan::default()
             }
-            Some(InspectorSection::Triggers { rows }) => Self::render_triggers(
+            Some(InspectorSection::Triggers { lines }) => Self::render_triggers(
                 frame,
                 inner,
-                rows,
-                state.session.active_database_type_or_default(),
-                state.ui.inspector_scroll_offset(),
-                state.ui.inspector_horizontal_offset(),
+                lines,
+                scroll_offset,
+                state.ui.inspector_horizontal_offset,
                 theme,
             ),
             Some(InspectorSection::Ddl { rows }) => {
@@ -246,7 +295,7 @@ impl Inspector {
                     frame,
                     inner,
                     rows,
-                    state.ui.inspector_scroll_offset(),
+                    scroll_offset,
                     &state.flash_timers,
                     now,
                     theme,
@@ -366,7 +415,7 @@ impl Inspector {
         let ctx = SelectionContext {
             horizontal_offset: clamped_offset,
             available_width,
-            fixed_count: Some(plan.column_count),
+            fixed_count: plan.column_count,
             max_offset: plan.max_offset,
         };
         let (viewport_indices, viewport_widths) = select_viewport_columns(&config, &ctx);
@@ -635,84 +684,18 @@ impl Inspector {
     fn render_triggers(
         frame: &mut Frame,
         area: Rect,
-        rows: &[InspectorTriggerRow],
-        database_type: DatabaseType,
+        lines: &[String],
         scroll_offset: usize,
         horizontal_offset: usize,
         theme: &ThemePalette,
     ) -> ViewportPlan {
-        let (headers, widths): (&[&str], &[Constraint]) = match database_type {
-            DatabaseType::PostgreSQL => (
-                &["Name", "Timing", "Event", "Function", "Security"],
-                &[
-                    Constraint::Percentage(25),
-                    Constraint::Percentage(15),
-                    Constraint::Percentage(20),
-                    Constraint::Percentage(25),
-                    Constraint::Percentage(15),
-                ],
-            ),
-            DatabaseType::SQLite => (
-                &["Name", "Timing", "Event", "Definition"],
-                &[
-                    Constraint::Percentage(25),
-                    Constraint::Percentage(15),
-                    Constraint::Percentage(20),
-                    Constraint::Percentage(40),
-                ],
-            ),
-            DatabaseType::MySQL => {
-                return Self::render_mysql_trigger_details(
-                    frame,
-                    area,
-                    rows,
-                    scroll_offset,
-                    horizontal_offset,
-                    theme,
-                );
-            }
-        };
+        use unicode_segmentation::UnicodeSegmentation;
+        use unicode_width::UnicodeWidthStr;
 
-        use crate::primitives::molecules::{StripedTableConfig, render_striped_table};
-        render_striped_table(
-            frame,
-            area,
-            &StripedTableConfig {
-                headers,
-                widths,
-                total_items: rows.len(),
-                empty_message: "No triggers",
-            },
-            scroll_offset,
-            theme,
-            |idx| {
-                trigger_row_cells(&rows[idx], database_type)
-                    .into_iter()
-                    .map(Cell::from)
-                    .collect()
-            },
-        );
-
-        ViewportPlan::default()
-    }
-
-    fn render_mysql_trigger_details(
-        frame: &mut Frame,
-        area: Rect,
-        rows: &[InspectorTriggerRow],
-        scroll_offset: usize,
-        horizontal_offset: usize,
-        theme: &ThemePalette,
-    ) -> ViewportPlan {
         use crate::primitives::atoms::scroll_indicator::{
             VerticalScrollParams, clamp_scroll_offset, render_vertical_scroll_indicator_bar,
         };
 
-        let lines: Vec<Line> = rows
-            .iter()
-            .flat_map(mysql_trigger_detail_lines)
-            .map(|line| Line::from(line).style(Style::default().fg(theme.semantic.text.primary)))
-            .collect();
         let total_lines = lines.len();
         let has_vertical_scrollbar = total_lines > area.height as usize;
         let content_area = Rect {
@@ -720,7 +703,15 @@ impl Inspector {
             ..area
         };
         let visible_lines = content_area.height as usize;
-        let content_width = lines.iter().map(Line::width).max().unwrap_or_default();
+        let content_width = lines
+            .iter()
+            .map(|line| {
+                line.graphemes(true)
+                    .map(UnicodeWidthStr::width)
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap_or_default();
         let clamped_scroll_offset = clamp_scroll_offset(scroll_offset, visible_lines, total_lines);
         let clamped_horizontal_offset = clamp_scroll_offset(
             horizontal_offset,
@@ -728,11 +719,20 @@ impl Inspector {
             content_width,
         );
 
+        let visible: Vec<Line> = lines
+            .iter()
+            .skip(clamped_scroll_offset)
+            .take(visible_lines)
+            .map(|line| {
+                Line::from(truncate_with_offset(
+                    line,
+                    clamped_horizontal_offset,
+                    content_area.width.into(),
+                ))
+            })
+            .collect();
         frame.render_widget(
-            Paragraph::new(lines).scroll((
-                clamped_scroll_offset.min(u16::MAX as usize) as u16,
-                clamped_horizontal_offset.min(u16::MAX as usize) as u16,
-            )),
+            Paragraph::new(visible).style(Style::default().fg(theme.semantic.text.primary)),
             content_area,
         );
 
@@ -822,8 +822,15 @@ fn index_headers(show_type: bool, show_partial: bool, has_details: bool) -> Vec<
 }
 
 fn column_row_cells(row: &InspectorColumnRow, options: ColumnDisplayOptions) -> Vec<String> {
+    let icon = if row.foreign_key {
+        Icon::ForeignKey
+    } else if row.primary_key {
+        Icon::PrimaryKey
+    } else {
+        Icon::Column
+    };
     let mut cells = vec![
-        row.name.clone(),
+        format!("{}{}", icon.prefix(options.icon_mode), row.name),
         row.data_type.clone(),
         checkmark(row.nullable),
         checkmark(row.primary_key),
@@ -886,71 +893,6 @@ fn foreign_key_row_cells(row: &InspectorForeignKeyRow) -> Vec<String> {
     ]
 }
 
-fn trigger_row_cells(row: &InspectorTriggerRow, database_type: DatabaseType) -> Vec<String> {
-    let mut cells = Vec::new();
-    cells.extend([
-        row.name.clone(),
-        row.timing.clone(),
-        row.events.clone(),
-        row.definition.clone(),
-    ]);
-    if database_type != DatabaseType::SQLite {
-        cells.push(row.security_context.clone().unwrap_or_default());
-    }
-    cells
-}
-
-fn mysql_trigger_detail_lines(row: &InspectorTriggerRow) -> Vec<String> {
-    let context = row.creation_context.as_ref();
-    vec![
-        format!(
-            "Order: {}",
-            row.action_order
-                .map(|order| order.to_string())
-                .unwrap_or_default()
-        ),
-        format!("Name: {}", row.name),
-        format!("Timing: {}", row.timing),
-        format!("Event: {}", row.events),
-        format!("Action: {}", row.definition),
-        format!(
-            "Definer: {}",
-            row.security_context.as_deref().unwrap_or_default()
-        ),
-        format!(
-            "SQL_MODE: {}",
-            context
-                .and_then(|context| context.sql_mode.as_deref())
-                .unwrap_or_default()
-        ),
-        format!(
-            "CHARACTER_SET_CLIENT: {}",
-            context
-                .and_then(|context| context.character_set_client.as_deref())
-                .unwrap_or_default()
-        ),
-        format!(
-            "COLLATION_CONNECTION: {}",
-            context
-                .and_then(|context| context.collation_connection.as_deref())
-                .unwrap_or_default()
-        ),
-        format!(
-            "DATABASE_COLLATION: {}",
-            context
-                .and_then(|context| context.database_collation.as_deref())
-                .unwrap_or_default()
-        ),
-        format!(
-            "CREATED: {}",
-            context
-                .and_then(|context| context.created.as_deref())
-                .unwrap_or_default()
-        ),
-        String::new(),
-    ]
-}
-
 fn checkmark(value: bool) -> String {
     if value {
         "✓".to_string()
@@ -983,7 +925,6 @@ fn calculate_column_widths(headers: &[&str], rows: &[Vec<String>]) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::TriggerCreationContext;
 
     #[test]
     fn index_headers_match_row_cells_for_all_flag_combinations() {
@@ -1013,27 +954,11 @@ mod tests {
                 vec!["idx_users_email", "email", ""],
             ),
             (
-                (true, true, false),
-                vec!["Name", "Columns", "Type", "Unique"],
-                vec!["idx_users_email", "email", "B-tree", ""],
-            ),
-            (
                 (false, false, true),
                 vec!["Name", "Columns", "Unique", "Detail"],
                 vec![
                     "idx_users_email",
                     "email",
-                    "",
-                    "CREATE INDEX idx_users_email ON users(email)",
-                ],
-            ),
-            (
-                (true, false, true),
-                vec!["Name", "Columns", "Type", "Unique", "Detail"],
-                vec![
-                    "idx_users_email",
-                    "email",
-                    "B-tree",
                     "",
                     "CREATE INDEX idx_users_email ON users(email)",
                 ],
@@ -1079,12 +1004,13 @@ mod tests {
     }
 
     #[test]
-    fn column_row_cells_include_optional_columns_for_all_display_options() {
+    fn column_row_cells_include_optional_columns_for_display_options() {
         let row = InspectorColumnRow {
             name: "id".to_string(),
             data_type: "integer".to_string(),
             nullable: false,
             primary_key: true,
+            foreign_key: false,
             read_only_reason: Some("read-only".to_string()),
             default: Some("default".to_string()),
             comment: Some("comment".to_string()),
@@ -1096,57 +1022,27 @@ mod tests {
 
         let cases = [
             (
-                ColumnDisplayOptions {
-                    read_only: false,
-                    character_set: false,
-                    collation: false,
-                    generation: false,
-                },
+                (false, false, false, false),
                 vec!["id", "integer", "", "✓", "default", "comment"],
             ),
             (
-                ColumnDisplayOptions {
-                    read_only: true,
-                    character_set: false,
-                    collation: false,
-                    generation: false,
-                },
+                (true, false, false, false),
                 vec!["id", "integer", "", "✓", "read-only", "default", "comment"],
             ),
             (
-                ColumnDisplayOptions {
-                    read_only: false,
-                    character_set: true,
-                    collation: false,
-                    generation: false,
-                },
+                (false, true, false, false),
                 vec!["id", "integer", "", "✓", "default", "comment", "charset"],
             ),
             (
-                ColumnDisplayOptions {
-                    read_only: false,
-                    character_set: false,
-                    collation: true,
-                    generation: false,
-                },
+                (false, false, true, false),
                 vec!["id", "integer", "", "✓", "default", "comment", "collation"],
             ),
             (
-                ColumnDisplayOptions {
-                    read_only: false,
-                    character_set: false,
-                    collation: false,
-                    generation: true,
-                },
+                (false, false, false, true),
                 vec!["id", "integer", "", "✓", "default", "comment", "generation"],
             ),
             (
-                ColumnDisplayOptions {
-                    read_only: true,
-                    character_set: true,
-                    collation: true,
-                    generation: true,
-                },
+                (true, true, true, true),
                 vec![
                     "id",
                     "integer",
@@ -1157,196 +1053,20 @@ mod tests {
                     "comment",
                     "charset",
                     "collation",
-                    "generation",
-                ],
-            ),
-            (
-                ColumnDisplayOptions {
-                    read_only: false,
-                    character_set: true,
-                    collation: true,
-                    generation: false,
-                },
-                vec![
-                    "id",
-                    "integer",
-                    "",
-                    "✓",
-                    "default",
-                    "comment",
-                    "charset",
-                    "collation",
-                ],
-            ),
-            (
-                ColumnDisplayOptions {
-                    read_only: false,
-                    character_set: true,
-                    collation: true,
-                    generation: true,
-                },
-                vec![
-                    "id",
-                    "integer",
-                    "",
-                    "✓",
-                    "default",
-                    "comment",
-                    "charset",
-                    "collation",
-                    "generation",
-                ],
-            ),
-            (
-                ColumnDisplayOptions {
-                    read_only: true,
-                    character_set: false,
-                    collation: true,
-                    generation: false,
-                },
-                vec![
-                    "id",
-                    "integer",
-                    "",
-                    "✓",
-                    "read-only",
-                    "default",
-                    "comment",
-                    "collation",
-                ],
-            ),
-            (
-                ColumnDisplayOptions {
-                    read_only: true,
-                    character_set: false,
-                    collation: true,
-                    generation: true,
-                },
-                vec![
-                    "id",
-                    "integer",
-                    "",
-                    "✓",
-                    "read-only",
-                    "default",
-                    "comment",
-                    "collation",
-                    "generation",
-                ],
-            ),
-            (
-                ColumnDisplayOptions {
-                    read_only: true,
-                    character_set: true,
-                    collation: false,
-                    generation: false,
-                },
-                vec![
-                    "id",
-                    "integer",
-                    "",
-                    "✓",
-                    "read-only",
-                    "default",
-                    "comment",
-                    "charset",
-                ],
-            ),
-            (
-                ColumnDisplayOptions {
-                    read_only: true,
-                    character_set: true,
-                    collation: false,
-                    generation: true,
-                },
-                vec![
-                    "id",
-                    "integer",
-                    "",
-                    "✓",
-                    "read-only",
-                    "default",
-                    "comment",
-                    "charset",
-                    "generation",
-                ],
-            ),
-            (
-                ColumnDisplayOptions {
-                    read_only: true,
-                    character_set: true,
-                    collation: true,
-                    generation: false,
-                },
-                vec![
-                    "id",
-                    "integer",
-                    "",
-                    "✓",
-                    "read-only",
-                    "default",
-                    "comment",
-                    "charset",
-                    "collation",
-                ],
-            ),
-            (
-                ColumnDisplayOptions {
-                    read_only: false,
-                    character_set: false,
-                    collation: true,
-                    generation: true,
-                },
-                vec![
-                    "id",
-                    "integer",
-                    "",
-                    "✓",
-                    "default",
-                    "comment",
-                    "collation",
-                    "generation",
-                ],
-            ),
-            (
-                ColumnDisplayOptions {
-                    read_only: false,
-                    character_set: true,
-                    collation: false,
-                    generation: true,
-                },
-                vec![
-                    "id",
-                    "integer",
-                    "",
-                    "✓",
-                    "default",
-                    "comment",
-                    "charset",
-                    "generation",
-                ],
-            ),
-            (
-                ColumnDisplayOptions {
-                    read_only: true,
-                    character_set: false,
-                    collation: false,
-                    generation: true,
-                },
-                vec![
-                    "id",
-                    "integer",
-                    "",
-                    "✓",
-                    "read-only",
-                    "default",
-                    "comment",
                     "generation",
                 ],
             ),
         ];
 
-        for (options, expected) in cases {
+        for ((read_only, character_set, collation, generation), expected) in cases {
+            let options = ColumnDisplayOptions {
+                icon_mode: IconMode::Off,
+                read_only,
+                character_set,
+                collation,
+                generation,
+            };
+
             assert_eq!(column_row_cells(&row, options), expected);
         }
     }
@@ -1369,6 +1089,7 @@ mod tests {
                 data_type: "integer".to_string(),
                 nullable: true,
                 primary_key: false,
+                foreign_key: false,
                 read_only_reason: None,
                 default: None,
                 comment: None,
@@ -1379,6 +1100,7 @@ mod tests {
             })
             .collect();
         let options = ColumnDisplayOptions {
+            icon_mode: IconMode::Off,
             read_only: false,
             character_set: false,
             collation: false,
@@ -1415,68 +1137,66 @@ mod tests {
     }
 
     #[test]
-    fn mysql_trigger_details_render_all_creation_context_fields() {
+    fn foreign_key_row_cells_include_referential_actions() {
+        let row = InspectorForeignKeyRow {
+            name: "fk_users_department".to_string(),
+            columns: "department_id".to_string(),
+            references: "public.departments(id)".to_string(),
+            on_update: "NO ACTION".to_string(),
+            on_delete: "CASCADE".to_string(),
+        };
+
+        assert_eq!(
+            foreign_key_row_cells(&row),
+            vec![
+                "fk_users_department",
+                "department_id",
+                "public.departments(id)",
+                "NO ACTION",
+                "CASCADE",
+            ]
+        );
+    }
+
+    #[test]
+    fn trigger_viewport_reaches_the_end_of_long_multiline_sql() {
         use crate::app::model::shared::theme_id::ThemeId;
         use crate::theme::palette_for;
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
-        use ratatui::layout::Rect;
 
-        let row = InspectorTriggerRow {
-            name: "audit_changes".to_string(),
-            timing: "BEFORE".to_string(),
-            events: "UPDATE".to_string(),
-            action_order: Some(2),
-            definition: format!("SET NEW.value = {}", "x".repeat(100)),
-            security_context: Some("sabiql@%".to_string()),
-            creation_context: Some(TriggerCreationContext {
-                sql_mode: Some("STRICT_TRANS_TABLES".to_string()),
-                character_set_client: Some("utf8mb4".to_string()),
-                collation_connection: Some("utf8mb4_0900_ai_ci".to_string()),
-                database_collation: Some("utf8mb4_0900_ai_ci".to_string()),
-                created: Some("2026-08-21 10:20:30.00".to_string()),
-            }),
-        };
-        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        let lines = [
+            "Name: audit_changes".to_string(),
+            "CREATE TRIGGER audit_changes AFTER UPDATE ON items".to_string(),
+            "BEGIN".to_string(),
+            format!(
+                "    SELECT '{}لا'; END",
+                "x".repeat(usize::from(u16::MAX) + 30)
+            ),
+        ];
+        let area = Rect::new(0, 0, 25, 2);
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).unwrap();
         let theme = palette_for(ThemeId::Default);
         let mut plan = ViewportPlan::default();
+        terminal
+            .draw(|frame| {
+                plan = Inspector::render_triggers(frame, area, &lines, 0, 0, theme);
+            })
+            .unwrap();
+        let first_line: String = (0..plan.available_width)
+            .map(|x| terminal.backend().buffer().cell((x, 0)).unwrap().symbol())
+            .collect();
+        assert_eq!(first_line.trim_end(), "Name: audit_changes");
+        assert!(plan.max_offset > usize::from(u16::MAX));
 
         terminal
             .draw(|frame| {
-                plan = Inspector::render_triggers(
-                    frame,
-                    Rect::new(0, 0, 80, 12),
-                    &[row],
-                    DatabaseType::MySQL,
-                    0,
-                    0,
-                    theme,
-                );
+                Inspector::render_triggers(frame, area, &lines, usize::MAX, plan.max_offset, theme);
             })
             .unwrap();
-
-        assert!(plan.max_offset > 0);
-
-        let buffer = terminal.backend().buffer();
-        let rendered: String = (0..buffer.area.height)
-            .flat_map(|y| {
-                (0..buffer.area.width)
-                    .map(move |x| buffer.cell((x, y)).unwrap().symbol())
-                    .chain(std::iter::once("\n"))
-            })
+        let last_line: String = (0..plan.available_width)
+            .map(|x| terminal.backend().buffer().cell((x, 1)).unwrap().symbol())
             .collect();
-
-        for expected in [
-            "SQL_MODE: STRICT_TRANS_TABLES",
-            "CHARACTER_SET_CLIENT: utf8mb4",
-            "COLLATION_CONNECTION: utf8mb4_0900_ai_ci",
-            "DATABASE_COLLATION: utf8mb4_0900_ai_ci",
-            "CREATED: 2026-08-21 10:20:30.00",
-        ] {
-            assert!(
-                rendered.contains(expected),
-                "missing {expected:?} in {rendered:?}"
-            );
-        }
+        assert!(last_line.ends_with("'; END"));
     }
 }

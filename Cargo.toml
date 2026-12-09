@@ -8,19 +8,19 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "3.0.1"
+version = "3.3.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/riii111/sabiql"
 
 [workspace.dependencies]
 # When adding third-party dependencies, update `absolute-paths-allowed-crates` in clippy.toml.
-sabiql-domain = { path = "src/domain", version = "3.0.1" }
-sabiql-app = { path = "src/app", version = "3.0.1" }
-sabiql-infra = { path = "src/infra", version = "3.0.1" }
-sabiql-ui = { path = "src/ui", version = "3.0.1" }
-arboard = "3"
+sabiql-domain = { path = "src/domain", version = "3.3.0" }
+sabiql-app = { path = "src/app", version = "3.3.0" }
+sabiql-infra = { path = "src/infra", version = "3.3.0" }
+sabiql-ui = { path = "src/ui", version = "3.3.0" }
+arboard = { version = "3", features = ["wayland-data-control"] }
 base64 = "0.22"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
@@ -28,14 +28,13 @@ color-eyre = "0.6"
 crossterm = { version = "0.29", features = ["event-stream"] }
 csv = "1"
 dirs = "5"
-dotenvy = "0.15"
 futures = "0.3"
 insta = "1"
 lru = "0.18"
 libc = "0.2"
 mockall = "0.13"
 nucleo-matcher = "0.3"
-quick-xml = { version = "0.38", features = ["async-tokio"] }
+quick-xml = { version = "0.41", features = ["async-tokio"] }
 ratatui = "0.30"
 rstest = "0.19"
 serde = { version = "1", features = ["derive"] }
@@ -59,6 +58,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
 ] }
 
 [package]
@@ -69,8 +69,8 @@ rust-version.workspace = true
 description = "Fast, safe-by-design, Vim-first DB TUI with ER diagrams"
 license.workspace = true
 repository.workspace = true
-homepage = "https://github.com/riii111/sabiql"
 readme = "README.md"
+exclude = ["/assets/demo/"]
 keywords = ["postgresql", "mysql", "sqlite", "tui", "database"]
 categories = ["command-line-utilities", "database"]
 
@@ -79,9 +79,9 @@ crossterm.workspace = true
 tokio.workspace = true
 color-eyre.workspace = true
 clap.workspace = true
-dotenvy.workspace = true
 self_update = { workspace = true, optional = true }
 sabiql-app.workspace = true
+sabiql-domain.workspace = true
 sabiql-infra.workspace = true
 sabiql-ui.workspace = true
 
@@ -91,13 +91,16 @@ self-update = ["dep:self_update"]
 
 [dev-dependencies]
 libc.workspace = true
-sabiql-domain.workspace = true
+sabiql-domain = { workspace = true, features = ["test-support"] }
 sabiql-app = { workspace = true, features = ["test-support"] }
-sabiql-infra = { workspace = true, features = ["test-support"] }
+sabiql-infra.workspace = true
 sabiql-ui = { workspace = true, features = ["test-support"] }
 ratatui.workspace = true
 insta.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+url.workspace = true
+urlencoding.workspace = true
 
 [lints]
 workspace = true
@@ -117,6 +120,7 @@ pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 
 # Pedantic suppressions
+assert_is_empty = "allow"  # Keep emptiness assertions independent of the collection's element type.
 must_use_candidate = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"

@@ -1,3 +1,4 @@
+use crate::model::shared::flash_timer::clear_expired;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -112,14 +113,6 @@ pub struct DeleteRefreshTarget {
     pub expected_delete_count: usize,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PendingPreview {
-    pub(crate) result: Arc<QueryResult>,
-    pub(crate) generation: u64,
-    pub(crate) target_page: Option<usize>,
-    pub(crate) highlight: bool,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct QueryExecution {
     start_time: Option<Instant>,
@@ -127,7 +120,6 @@ pub struct QueryExecution {
     result_generation: u64,
     result_highlight_until: Option<Instant>,
     pub pagination: PaginationState,
-    pending_preview: Option<PendingPreview>,
     pending_delete_refresh_target: Option<DeleteRefreshTarget>,
     post_delete_row_selection: PostDeleteRowSelection,
     run: AsyncRun,
@@ -139,7 +131,6 @@ impl QueryExecution {
     #[must_use]
     pub fn begin_running(&mut self, now: Instant) -> u64 {
         self.start_time = Some(now);
-        self.pending_preview = None;
         self.run.begin()
     }
 
@@ -157,7 +148,6 @@ impl QueryExecution {
 
     pub fn reset_for_context_change(&mut self) {
         self.mark_idle();
-        self.pending_preview = None;
         self.clear_delete_refresh_target();
         self.post_delete_row_selection = PostDeleteRowSelection::Keep;
     }
@@ -190,35 +180,6 @@ impl QueryExecution {
         self.result_generation += 1;
     }
 
-    pub(crate) fn defer_preview(
-        &mut self,
-        result: Arc<QueryResult>,
-        generation: u64,
-        target_page: Option<usize>,
-        highlight: bool,
-    ) {
-        self.pending_preview = Some(PendingPreview {
-            result,
-            generation,
-            target_page,
-            highlight,
-        });
-    }
-
-    pub(crate) fn has_pending_preview(&self, generation: u64) -> bool {
-        self.pending_preview
-            .as_ref()
-            .is_some_and(|pending| pending.generation == generation)
-    }
-
-    pub(crate) fn take_pending_preview(&mut self, generation: u64) -> Option<PendingPreview> {
-        if self.has_pending_preview(generation) {
-            self.pending_preview.take()
-        } else {
-            None
-        }
-    }
-
     pub fn result_generation(&self) -> u64 {
         self.result_generation
     }
@@ -234,11 +195,7 @@ impl QueryExecution {
     }
 
     pub fn clear_expired_highlight(&mut self, now: Instant) {
-        if let Some(until) = self.result_highlight_until
-            && now >= until
-        {
-            self.result_highlight_until = None;
-        }
+        clear_expired(&mut self.result_highlight_until, now, |deadline| *deadline);
     }
 
     pub fn result_highlight_until(&self) -> Option<Instant> {
@@ -440,14 +397,12 @@ mod tests {
         let run_id = execution.begin_running(Instant::now());
         execution.set_delete_refresh_target(2, Some(3), 1);
         execution.set_post_delete_selection(PostDeleteRowSelection::Select(4));
-        execution.defer_preview(make_result(QuerySource::Preview), 1, Some(0), true);
 
         execution.reset_for_context_change();
 
         assert!(!execution.is_running());
         assert!(!execution.is_current_run(run_id));
         assert!(execution.pending_delete_refresh_target().is_none());
-        assert!(!execution.has_pending_preview(1));
         assert_eq!(
             execution.post_delete_row_selection(),
             PostDeleteRowSelection::Keep

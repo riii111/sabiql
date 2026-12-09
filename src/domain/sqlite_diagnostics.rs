@@ -27,6 +27,10 @@ impl DiagnosticField {
         matches!(self, Self::Ok(_))
     }
 
+    pub fn is_err(&self) -> bool {
+        matches!(self, Self::Err(_))
+    }
+
     pub fn is_pending(&self) -> bool {
         matches!(self, Self::Pending)
     }
@@ -73,6 +77,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn diagnostic_field_pending_contract() {
+        let field = DiagnosticField::Pending;
+
+        assert!(field.is_pending());
+        assert!(!field.is_ok());
+        assert!(!field.is_err());
+        assert!(field.ok_value().is_none());
+    }
+
+    #[test]
     fn quick_check_is_ok_detects_ok_summary() {
         let snapshot = SqliteDiagnosticsSnapshot {
             quick_check: DiagnosticField::ok("ok"),
@@ -80,6 +94,7 @@ mod tests {
         };
 
         assert_eq!(snapshot.quick_check_is_ok(), Some(true));
+        assert_eq!(snapshot.quick_check.ok_value(), Some("ok"));
     }
 
     #[test]

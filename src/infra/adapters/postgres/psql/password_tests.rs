@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::ports::outbound::DsnBuilder;
+use crate::domain::connection::{ConnectionEndpoint, build_dsn};
 use crate::domain::connection::{ConnectionProfile, SslMode};
 
 fn profile_dsn(host: &str, password: &str) -> String {
@@ -13,7 +13,7 @@ fn profile_dsn(host: &str, password: &str) -> String {
         SslMode::Disable,
     )
     .unwrap();
-    PostgresAdapter::new().build_dsn(&profile)
+    build_dsn(&ConnectionEndpoint::from(&profile.config))
 }
 
 #[test]
@@ -273,69 +273,6 @@ async fn cancellation_reaps_child_before_removing_passfile() {
     );
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn csv_cancellation_removes_passfile_and_reaps_child() {
-    let dir = tempfile::tempdir().unwrap();
-    let output = dir.path().join("export.csv");
-    let (mut cmd, file, path) = fake_command("printf ready; exec sleep 30");
-    let mut process = PsqlProcess::spawn(&mut cmd, file).unwrap();
-    let child = process.child.as_mut().unwrap();
-    let pid = child.id().unwrap();
-    let mut ready = [0; 5];
-    child
-        .stdout
-        .as_mut()
-        .unwrap()
-        .read_exact(&mut ready)
-        .await
-        .unwrap();
-    let task =
-        tokio::spawn(
-            async move { collect_csv_output(process, &output, Duration::from_secs(30)).await },
-        );
-    tokio::task::yield_now().await;
-
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while path.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-
-    assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
-    assert_eq!(
-        std::io::Error::last_os_error().raw_os_error(),
-        Some(libc::ESRCH)
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn csv_success_failure_and_timeout_remove_passfile() {
-    let dir = tempfile::tempdir().unwrap();
-    for (script, duration, succeeds) in [
-        ("printf 'id\\n1\\n'", Duration::from_secs(2), true),
-        ("exit 7", Duration::from_secs(2), false),
-        ("exec sleep 30", Duration::ZERO, false),
-    ] {
-        let (mut cmd, file, path) = fake_command(script);
-        let process = PsqlProcess::spawn(&mut cmd, file).unwrap();
-        let output = dir.path().join("export.csv");
-
-        let result = collect_csv_output(process, &output, duration).await;
-
-        assert_eq!(result.is_ok(), succeeds);
-        assert!(!path.exists());
-        if succeeds {
-            assert_eq!(std::fs::read_to_string(output).unwrap(), "id\n1\n");
-        }
-    }
-}
-
 #[tokio::test]
 #[ignore = "requires psql and a loopback listener; no database required"]
 async fn real_libpq_preserves_special_passwords_and_explicit_precedence() {
@@ -392,7 +329,7 @@ async fn real_libpq_preserves_special_passwords_and_explicit_precedence() {
             SslMode::Disable,
         )
         .unwrap();
-        let dsn = PostgresAdapter::new().build_dsn(&profile);
+        let dsn = build_dsn(&ConnectionEndpoint::from(&profile.config));
         let (mut cmd, file) =
             PostgresAdapter::build_psql_command(&dsn, &["-w"], &["-c", "SELECT 1"], false).unwrap();
         let dir = tempfile::tempdir().unwrap();

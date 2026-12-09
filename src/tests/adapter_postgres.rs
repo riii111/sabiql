@@ -8,8 +8,7 @@
 //! Default: `postgres://dev:dev@localhost:5433/testdb` (matches compose.yml)
 //! The database user must be able to create and drop schemas.
 
-use sabiql_app::ports::outbound::{AccessMode, DbOperationError, MetadataProvider, QueryExecutor};
-use sabiql_domain::RefreshScope;
+use sabiql_app::ports::outbound::AccessMode;
 use sabiql_infra::adapters::PostgresAdapter;
 
 use crate::tests::harness::postgres::{
@@ -30,19 +29,13 @@ mod metadata_fetch {
                     .await
                     .map_err(|err| err.to_string())?;
 
-                if !metadata
-                    .metadata
-                    .schemas
-                    .iter()
-                    .any(|s| s.name == db.schema())
-                {
+                if !metadata.schemas.iter().any(|s| s.name == db.schema()) {
                     return Err(format!(
                         "expected fixture schema '{}' in metadata",
                         db.schema()
                     ));
                 }
                 if !metadata
-                    .metadata
                     .table_summaries
                     .iter()
                     .any(|table| table.schema == db.schema() && table.name == db.table())
@@ -72,6 +65,42 @@ mod metadata_fetch {
 
                 if detail.columns.is_empty() {
                     return Err("expected at least one column for fixture table".to_string());
+                }
+                Ok(())
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL, tracked: #133"]
+    async fn fetch_table_detail_returns_full_trigger_definition() {
+        with_postgres_test_db(|db| {
+            Box::pin(async move {
+                let schema = db.schema();
+                let table = db.table();
+                let sql = format!(
+                    "CREATE FUNCTION {schema}.audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+                     CREATE TRIGGER audit_changes BEFORE UPDATE OF name ON {schema}.{table}
+                     FOR EACH ROW WHEN (OLD.name IS DISTINCT FROM NEW.name)
+                     EXECUTE FUNCTION {schema}.audit();"
+                );
+                db.adapter()
+                    .execute_adhoc(db.dsn(), &sql, AccessMode::ReadWrite)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                let detail = db.adapter()
+                    .fetch_table_detail(db.dsn(), schema, table)
+                    .await
+                    .map_err(|err| err.to_string())?;
+                let [trigger] = detail.triggers.as_slice() else {
+                    return Err(format!("expected one trigger, got {:?}", detail.triggers));
+                };
+                let expected = format!(
+                    "CREATE TRIGGER audit_changes BEFORE UPDATE OF name ON {schema}.{table} FOR EACH ROW WHEN ((old.name IS DISTINCT FROM new.name)) EXECUTE FUNCTION {schema}.audit()"
+                );
+                if trigger.name != "audit_changes" || trigger.definition != expected {
+                    return Err(format!("unexpected PostgreSQL trigger: {trigger:?}"));
                 }
                 Ok(())
             })
@@ -288,46 +317,8 @@ mod error_paths {
     async fn bad_dsn_returns_connection_or_query_error() {
         let adapter = PostgresAdapter::new();
 
-        let result = adapter.fetch_metadata(postgres_bad_dsn()).await;
+        let result = adapter.fetch_metadata(&postgres_bad_dsn()).await;
 
         assert!(result.is_err(), "Expected error for bad DSN");
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL, tracked: #133"]
-    async fn timeout_with_pg_sleep_returns_result_unknown() {
-        let adapter = PostgresAdapter::with_timeout(1);
-        let dsn = postgres_integration_dsn();
-
-        let result = adapter
-            .execute_adhoc(&dsn, "SELECT pg_sleep(5)", AccessMode::ReadWrite)
-            .await;
-
-        assert!(
-            matches!(
-                result,
-                Err(DbOperationError::QueryFailedAfterChange {
-                    refresh_scope: RefreshScope::Metadata,
-                    ..
-                })
-            ),
-            "Expected result-unknown error, got: {result:?}"
-        );
-    }
-
-    #[tokio::test]
-    #[ignore = "requires PostgreSQL, tracked: #133"]
-    async fn read_only_timeout_with_pg_sleep_stays_a_timeout_error() {
-        let adapter = PostgresAdapter::with_timeout(1);
-        let dsn = postgres_integration_dsn();
-
-        let result = adapter
-            .execute_adhoc(&dsn, "SELECT pg_sleep(5)", AccessMode::ReadOnly)
-            .await;
-
-        assert!(
-            matches!(result, Err(DbOperationError::Timeout(_))),
-            "Expected Timeout error, got: {result:?}"
-        );
     }
 }

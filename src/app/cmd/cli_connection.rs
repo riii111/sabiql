@@ -1,11 +1,11 @@
-use std::fmt;
-
+use crate::domain::connection::{
+    ConnectionEndpoint, MySqlConnectionConfig, MySqlSslMode, PostgresEndpoint, normalize_mysql_host,
+};
 use url::Url;
 
 use crate::domain::{ConnectionId, DatabaseType};
 use crate::model::app_state::AppState;
 use crate::model::shared::input_mode::InputMode;
-use crate::policy::mask_password;
 use crate::ports::outbound::SqlitePathValidator;
 
 use super::cli_sqlite::{
@@ -13,32 +13,17 @@ use super::cli_sqlite::{
     resolve_cli_sqlite_target,
 };
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliUriTarget {
     id: ConnectionId,
     name: String,
-    database_type: DatabaseType,
-    database: Option<String>,
-    dsn: String,
-}
-
-impl fmt::Debug for CliUriTarget {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CliUriTarget")
-            .field("id", &self.id)
-            .field("name", &self.name)
-            .field("database_type", &self.database_type)
-            .field("database", &self.database)
-            .field("dsn", &mask_password(&self.dsn))
-            .finish()
-    }
+    endpoint: ConnectionEndpoint,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliConnectionTarget {
     SQLite(CliSqliteTarget),
-    Uri(CliUriTarget),
+    Uri(Box<CliUriTarget>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -79,23 +64,17 @@ impl CliUriTarget {
         }
         reject_ambiguous_uri_delimiters(dsn, label)?;
 
+        let endpoint = if database_type == DatabaseType::MySQL {
+            ConnectionEndpoint::MySQL(parse_mysql_dsn(dsn)?)
+        } else {
+            ConnectionEndpoint::PostgreSQL(PostgresEndpoint::Uri(dsn.to_owned()))
+        };
         let parsed = Url::parse(dsn).ok();
-        let database = (database_type == DatabaseType::MySQL)
-            .then(|| {
-                parsed.as_ref().and_then(|url| {
-                    url.path_segments()
-                        .and_then(|mut segments| segments.next())
-                        .filter(|segment| !segment.is_empty())
-                        .and_then(|segment| urlencoding::decode(segment).ok())
-                        .map(std::borrow::Cow::into_owned)
-                })
-            })
-            .flatten();
         let host = parsed
             .as_ref()
             .and_then(Url::host_str)
             .filter(|host| !host.is_empty());
-        let name = match (host, database.as_deref()) {
+        let name = match (host, endpoint.selected_database()) {
             (Some(host), Some(database)) => format!("{host}/{database}"),
             (Some(host), None) => host.to_string(),
             (None, Some(database)) => database.to_string(),
@@ -105,11 +84,121 @@ impl CliUriTarget {
         Ok(Self {
             id: stable_cli_connection_id(dsn),
             name,
-            database_type,
-            database,
-            dsn: dsn.to_string(),
+            endpoint,
         })
     }
+}
+
+fn parse_mysql_dsn(dsn: &str) -> Result<MySqlConnectionConfig, CliConnectionResolveError> {
+    let url = Url::parse(dsn).map_err(|_| CliConnectionResolveError::InvalidUri("MySQL"))?;
+    if url.scheme() != "mysql" {
+        return Err(CliConnectionResolveError::InvalidUri("MySQL"));
+    }
+    for (key, _) in url.query_pairs() {
+        if !matches!(
+            key.as_ref(),
+            "ssl-mode"
+                | "ssl-ca"
+                | "ssl-cert"
+                | "ssl-key"
+                | "server-public-key-path"
+                | "get-server-public-key"
+                | "enable-cleartext-plugin"
+                | "transport"
+                | "transport-path"
+        ) {
+            return Err(CliConnectionResolveError::InvalidUri("MySQL"));
+        }
+    }
+    let host = url
+        .host_str()
+        .ok_or(CliConnectionResolveError::InvalidUri("MySQL"))?;
+    let host = normalize_mysql_host(host);
+    let username = decode_url_component(url.username())?;
+    let password = decode_url_component(url.password().unwrap_or_default())?;
+    let database = url
+        .path_segments()
+        .and_then(|mut segments| segments.next())
+        .filter(|segment| !segment.is_empty())
+        .map(decode_url_component)
+        .transpose()?;
+    let ssl_mode = url
+        .query_pairs()
+        .find_map(|(key, value)| (key == "ssl-mode").then(|| parse_ssl_mode(&value)))
+        .transpose()?
+        .unwrap_or_default();
+    let ssl_ca = ssl_mode.uses_ca().then(|| {
+        url.query_pairs()
+            .find_map(|(key, value)| (key == "ssl-ca").then(|| value.into_owned()))
+    });
+    let ssl_ca = ssl_ca.flatten();
+    let ssl_cert = url
+        .query_pairs()
+        .find_map(|(key, value)| (key == "ssl-cert").then(|| value.into_owned()));
+    let ssl_key = url
+        .query_pairs()
+        .find_map(|(key, value)| (key == "ssl-key").then(|| value.into_owned()));
+    let server_public_key_path = url
+        .query_pairs()
+        .find_map(|(key, value)| (key == "server-public-key-path").then(|| value.into_owned()));
+    let get_server_public_key = url
+        .query_pairs()
+        .find_map(|(key, value)| (key == "get-server-public-key").then(|| value.into_owned()))
+        .map(|value| match value.as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(CliConnectionResolveError::InvalidUri("MySQL")),
+        })
+        .transpose()?
+        .unwrap_or(false);
+    let enable_cleartext_plugin = url
+        .query_pairs()
+        .find_map(|(key, value)| (key == "enable-cleartext-plugin").then(|| value.into_owned()))
+        .map(|value| match value.as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(CliConnectionResolveError::InvalidUri("MySQL")),
+        })
+        .transpose()?
+        .unwrap_or(false);
+    let transport = url
+        .query_pairs()
+        .find_map(|(key, value)| (key == "transport").then(|| value.parse()))
+        .transpose()
+        .map_err(|_: String| CliConnectionResolveError::InvalidUri("MySQL"))?
+        .unwrap_or_default();
+    let transport_path = url
+        .query_pairs()
+        .find_map(|(key, value)| (key == "transport-path").then(|| value.into_owned()));
+
+    Ok(MySqlConnectionConfig {
+        transport,
+        transport_path,
+        host,
+        port: url.port().unwrap_or(3306),
+        database,
+        username,
+        password,
+        ssl_mode,
+        ssl_ca,
+        ssl_cert,
+        ssl_key,
+        server_public_key_path,
+        get_server_public_key,
+        enable_cleartext_plugin,
+    })
+}
+
+fn parse_ssl_mode(value: &str) -> Result<MySqlSslMode, CliConnectionResolveError> {
+    value
+        .parse()
+        .map_err(|_| CliConnectionResolveError::InvalidUri("MySQL"))
+}
+
+fn decode_url_component(value: &str) -> Result<String, CliConnectionResolveError> {
+    urlencoding::decode(value)
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|_| CliConnectionResolveError::InvalidUri("MySQL"))
 }
 
 fn reject_ambiguous_uri_delimiters(
@@ -201,9 +290,9 @@ pub fn resolve_cli_connection_target(
     let input = input.trim();
     if let Some((scheme, _)) = input.split_once("://") {
         return match scheme {
-            "postgres" | "postgresql" | "mysql" => {
-                Ok(CliConnectionTarget::Uri(CliUriTarget::parse(input)?))
-            }
+            "postgres" | "postgresql" | "mysql" => Ok(CliConnectionTarget::Uri(Box::new(
+                CliUriTarget::parse(input)?,
+            ))),
             "sqlite" => Ok(CliConnectionTarget::SQLite(resolve_cli_sqlite_target(
                 input, validator,
             )?)),
@@ -247,13 +336,9 @@ pub fn activate_cli_connection(
             activate_cli_sqlite_connection(state, target, validator)?;
         }
         CliConnectionTarget::Uri(target) => {
-            state.session.activate_cli_ephemeral_connection_with_target(
-                &target.id,
-                &target.name,
-                target.database_type,
-                &target.dsn,
-                target.database.as_deref(),
-            );
+            state
+                .session
+                .activate_cli_endpoint(&target.id, &target.name, target.endpoint.clone());
             state.modal.set_mode(InputMode::Normal);
         }
     }
@@ -263,7 +348,10 @@ pub fn activate_cli_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cmd::effect::Effect;
     use crate::domain::SqlitePathError;
+    use crate::update::{action::Action, reducer::reduce};
+    use std::time::Instant;
 
     struct AcceptingValidator;
 
@@ -299,7 +387,7 @@ mod tests {
             let CliConnectionTarget::Uri(target) = target else {
                 panic!("expected URI target");
             };
-            assert_eq!(target.database_type, DatabaseType::PostgreSQL);
+            assert_eq!(target.endpoint.engine(), DatabaseType::PostgreSQL);
             assert_eq!(target.name, "localhost");
             assert!(!format!("{target:?}").contains("secret"));
         }
@@ -450,8 +538,8 @@ mod tests {
         let CliConnectionTarget::Uri(uri_target) = &target else {
             panic!("expected URI target");
         };
-        assert_eq!(uri_target.database_type, DatabaseType::MySQL);
-        assert_eq!(uri_target.database.as_deref(), Some("app"));
+        assert_eq!(uri_target.endpoint.engine(), DatabaseType::MySQL);
+        assert_eq!(uri_target.endpoint.selected_database(), Some("app"));
         assert_eq!(uri_target.name, "localhost/app");
         assert!(!format!("{uri_target:?}").contains("secret"));
         let mut state = AppState::new("test".to_string());
@@ -463,6 +551,25 @@ mod tests {
             Some(DatabaseType::MySQL)
         );
         assert_eq!(state.session.active_database(), Some("app"));
+        assert!(state.session.is_ephemeral_connection());
+        let now = Instant::now();
+        let effects = reduce(&mut state, Action::TryConnect, now);
+        let (target, run_id) = effects
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::ProbeMySqlConnection { target, run_id } => Some((target, run_id)),
+                _ => None,
+            })
+            .expect("CLI MySQL connection must start a probe");
+        reduce(
+            &mut state,
+            Action::MySqlConnectionProbed {
+                target,
+                run_id,
+                outcome: Ok(0),
+            },
+            now,
+        );
         assert!(state.session.is_ephemeral_connection());
         assert!(state.connections().is_empty());
         assert_eq!(state.input_mode(), InputMode::Normal);

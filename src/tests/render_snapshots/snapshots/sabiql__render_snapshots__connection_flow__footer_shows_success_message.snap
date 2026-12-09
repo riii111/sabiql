@@ -1,0 +1,5 @@
+---
+source: src/tests/render_snapshots/connection_flow.rs
+expression: output
+---
+✓ Reconnected!  ^P:Tables  f:Focus  r:Reload  s:SQL  e:ER Diagram  c:Connections  ^R:Read-Only  ^O:History  ?:Help  ,:Settings  F1:Palette  q:Quit

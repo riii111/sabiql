@@ -51,6 +51,15 @@ impl MySqlTransport {
         !matches!(self, Self::Tcp)
     }
 
+    pub const fn allows_ssl_mode(self, mode: MySqlSslMode) -> bool {
+        !matches!(self, Self::NamedPipe)
+            || matches!(mode, MySqlSslMode::Disabled | MySqlSslMode::Preferred)
+    }
+
+    pub fn is_valid_path(path: &str) -> bool {
+        !path.trim().is_empty() && !path.chars().any(char::is_control)
+    }
+
     pub const fn is_supported_on_current_platform(self) -> bool {
         match self {
             Self::Tcp => true,
@@ -149,7 +158,7 @@ impl FromStr for MySqlSslMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostgresConnectionConfig {
     pub host: String,
     pub port: u16,
@@ -157,6 +166,20 @@ pub struct PostgresConnectionConfig {
     pub username: String,
     pub password: String,
     pub ssl_mode: SslMode,
+}
+
+impl std::fmt::Debug for PostgresConnectionConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PostgresConnectionConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("username", &self.username)
+            .field("password", &"****")
+            .field("ssl_mode", &self.ssl_mode)
+            .finish()
+    }
 }
 
 impl PostgresConnectionConfig {
@@ -179,7 +202,7 @@ impl PostgresConnectionConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MySqlConnectionConfig {
     #[serde(default)]
     pub transport: MySqlTransport,
@@ -203,6 +226,28 @@ pub struct MySqlConnectionConfig {
     pub enable_cleartext_plugin: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport_path: Option<String>,
+}
+
+impl std::fmt::Debug for MySqlConnectionConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MySqlConnectionConfig")
+            .field("transport", &self.transport)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("username", &self.username)
+            .field("password", &"****")
+            .field("ssl_mode", &self.ssl_mode)
+            .field("ssl_ca", &self.ssl_ca)
+            .field("ssl_cert", &self.ssl_cert)
+            .field("ssl_key", &self.ssl_key)
+            .field("server_public_key_path", &self.server_public_key_path)
+            .field("get_server_public_key", &self.get_server_public_key)
+            .field("enable_cleartext_plugin", &self.enable_cleartext_plugin)
+            .field("transport_path", &self.transport_path)
+            .finish()
+    }
 }
 
 impl MySqlConnectionConfig {
@@ -381,6 +426,7 @@ impl ConnectionConfig {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn as_postgres(&self) -> Option<&PostgresConnectionConfig> {
         match self {
             Self::PostgreSQL(config) => Some(config),
@@ -395,6 +441,7 @@ impl ConnectionConfig {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn as_mysql(&self) -> Option<&MySqlConnectionConfig> {
         match self {
             Self::MySQL(config) => Some(config),
@@ -411,23 +458,20 @@ mod tests {
     #[test]
     fn mysql_tls_modes_use_mysql_option_names() {
         let expected = [
-            (MySqlSslMode::Disabled, "\"DISABLED\""),
-            (MySqlSslMode::Preferred, "\"PREFERRED\""),
-            (MySqlSslMode::Required, "\"REQUIRED\""),
-            (MySqlSslMode::VerifyCa, "\"VERIFY_CA\""),
-            (MySqlSslMode::VerifyIdentity, "\"VERIFY_IDENTITY\""),
+            (MySqlSslMode::Disabled, "DISABLED"),
+            (MySqlSslMode::Preferred, "PREFERRED"),
+            (MySqlSslMode::Required, "REQUIRED"),
+            (MySqlSslMode::VerifyCa, "VERIFY_CA"),
+            (MySqlSslMode::VerifyIdentity, "VERIFY_IDENTITY"),
         ];
 
-        for (mode, serialized) in expected {
-            assert_eq!(serde_json::to_string(&mode).unwrap(), serialized);
-        }
-    }
+        assert_eq!(MySqlSslMode::all_variants(), expected.map(|(mode, _)| mode));
 
-    #[test]
-    fn mysql_tls_modes_round_trip_through_canonical_names() {
-        for mode in MySqlSslMode::all_variants() {
-            assert_eq!(mode.as_str(), mode.to_string());
-            assert_eq!(mode.as_str().parse::<MySqlSslMode>().unwrap(), *mode);
+        for (mode, name) in expected {
+            assert_eq!(serde_json::to_value(mode).unwrap(), name);
+            assert_eq!(mode.as_str(), name);
+            assert_eq!(mode.to_string(), name);
+            assert_eq!(name.parse::<MySqlSslMode>().unwrap(), mode);
         }
     }
 

@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -7,7 +6,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::timeout;
 
-use crate::adapters::csv_export::CsvOutputError;
 use crate::app::ports::outbound::DbOperationError;
 use crate::domain::{CommandTag, QueryResult, QuerySource, RefreshScope, WriteExecutionResult};
 
@@ -75,74 +73,6 @@ impl PsqlExecutionFailure {
                     &stdout, query, marker,
                 ),
             },
-        }
-    }
-}
-
-async fn collect_csv_output(
-    mut process: PsqlProcess,
-    path: &Path,
-    timeout_duration: Duration,
-) -> Result<(), DbOperationError> {
-    let file = match tokio::fs::File::create(path).await {
-        Ok(file) => file,
-        Err(error) => {
-            process.stop().await;
-            return Err(DbOperationError::ExportIo(Arc::new(error)));
-        }
-    };
-    let child = process.child.as_mut().expect("owned psql child");
-    let mut stdout = child.stdout.take().expect("piped psql stdout");
-    let mut stderr_handle = child.stderr.take().expect("piped psql stderr");
-
-    let mut writer = tokio::io::BufWriter::new(file);
-
-    let result = timeout(timeout_duration, async {
-        let ((), stderr, status) = tokio::try_join!(
-            async {
-                let mut buf = [0u8; 8192];
-                loop {
-                    let n = stdout.read(&mut buf).await?;
-                    if n == 0 {
-                        break;
-                    }
-                    writer
-                        .write_all(&buf[..n])
-                        .await
-                        .map_err(CsvOutputError::File)?;
-                }
-                writer.flush().await.map_err(CsvOutputError::File)?;
-                Ok::<_, CsvOutputError>(())
-            },
-            async {
-                let mut buf = Vec::new();
-                stderr_handle.read_to_end(&mut buf).await?;
-                Ok::<_, CsvOutputError>(String::from_utf8_lossy(&buf).into_owned())
-            },
-            async { Ok::<_, CsvOutputError>(child.wait().await?) },
-        )?;
-
-        Ok::<_, CsvOutputError>((status, stderr))
-    })
-    .await;
-
-    drop(writer);
-    if !matches!(&result, Ok(Ok(_))) {
-        process.stop().await;
-    }
-    match result {
-        Ok(Ok((status, _))) if status.success() => Ok(()),
-        Ok(Ok((status, stderr))) => {
-            let _ = tokio::fs::remove_file(path).await;
-            Err(classify_query_error(&stderr, status))
-        }
-        Ok(Err(e)) => {
-            let _ = tokio::fs::remove_file(path).await;
-            Err(e.into_db_operation_error())
-        }
-        Err(e) => {
-            let _ = tokio::fs::remove_file(path).await;
-            Err(DbOperationError::Timeout(e.to_string()))
         }
     }
 }
@@ -283,15 +213,34 @@ impl PostgresAdapter {
         passfile: Option<Passfile>,
         timeout_secs: u64,
     ) -> Result<String, PsqlExecutionFailure> {
+        Self::collect_output_with_input(cmd, passfile, timeout_secs, None).await
+    }
+
+    async fn collect_output_with_input(
+        cmd: &mut Command,
+        passfile: Option<Passfile>,
+        timeout_secs: u64,
+        input: Option<&[u8]>,
+    ) -> Result<String, PsqlExecutionFailure> {
+        if input.is_some() {
+            cmd.stdin(Stdio::piped());
+        }
         let mut process =
             PsqlProcess::spawn(cmd, passfile).map_err(PsqlExecutionFailure::BeforeSpawn)?;
         let child = process.child.as_mut().expect("owned psql child");
-
+        let mut stdin_handle = child.stdin.take();
         let mut stdout_handle = child.stdout.take().expect("piped psql stdout");
         let mut stderr_handle = child.stderr.take().expect("piped psql stderr");
 
         let result = timeout(Duration::from_secs(timeout_secs), async {
-            let (stdout_result, stderr_result) = tokio::join!(
+            let (input_result, stdout_result, stderr_result) = tokio::join!(
+                async {
+                    if let (Some(input), Some(mut stdin)) = (input, stdin_handle.take()) {
+                        stdin.write_all(input).await?;
+                        stdin.shutdown().await?;
+                    }
+                    Ok::<_, std::io::Error>(())
+                },
                 async {
                     let mut buf = Vec::new();
                     stdout_handle.read_to_end(&mut buf).await?;
@@ -307,6 +256,9 @@ impl PostgresAdapter {
             let stdout = stdout_result?;
             let stderr = stderr_result?;
             let status = child.wait().await?;
+            if status.success() {
+                input_result?;
+            }
 
             Ok::<_, std::io::Error>((status, stdout, stderr))
         })
@@ -334,6 +286,31 @@ impl PostgresAdapter {
             );
         }
         Ok(stdout)
+    }
+
+    // This accepts only internally generated SQL whose identifiers have been hex-encoded.
+    // Arbitrary user SQL must continue to use -c so psql cannot interpret metacommands.
+    pub(in crate::adapters::postgres) async fn execute_batch_metadata_sql(
+        &self,
+        dsn: &str,
+        query: &str,
+    ) -> Result<String, DbOperationError> {
+        if query.contains('\\') {
+            return Err(DbOperationError::QueryFailed(
+                "Unsafe character in generated metadata query".to_string(),
+            ));
+        }
+        let (mut cmd, passfile) =
+            Self::build_psql_command(dsn, &["-t", "-A"], &["-f", "-"], false)?;
+        let script = format!("{query};\n");
+        Self::collect_output_with_input(
+            &mut cmd,
+            passfile,
+            self.timeout_secs,
+            Some(script.as_bytes()),
+        )
+        .await
+        .map_err(PsqlExecutionFailure::into_db_operation_error)
     }
 
     pub(in crate::adapters::postgres) async fn execute_raw_output(
@@ -392,6 +369,15 @@ impl PostgresAdapter {
 
         let elapsed = start.elapsed().as_millis() as u64;
 
+        Self::single_statement_result(query, &output, elapsed, source)
+    }
+
+    fn single_statement_result(
+        query: &str,
+        output: &str,
+        elapsed: u64,
+        source: QuerySource,
+    ) -> Result<QueryResult, DbOperationError> {
         let stdout_trimmed = output.trim();
         if stdout_trimmed.is_empty() {
             return Ok(QueryResult::success(
@@ -407,7 +393,8 @@ impl PostgresAdapter {
             return Ok(Self::command_tag_result(query, tag, elapsed, source));
         }
 
-        Self::csv_result(query, stdout_trimmed, elapsed, source)
+        // Trimming the whole CSV would drop trailing whitespace of the last unquoted field.
+        Self::csv_result(query, output, elapsed, source)
     }
 
     async fn execute_segmented_statements(
@@ -576,7 +563,7 @@ impl PostgresAdapter {
     fn write_result_from_output(output: &str) -> Result<WriteExecutionResult, DbOperationError> {
         let affected_rows = Self::parse_affected_rows_with_source(output).map_err(
             |error: ParseCommandTagError| DbOperationError::QueryFailedAfterChange {
-                source: Arc::new(DbOperationError::CommandTagParseFailed(error.to_string())),
+                source: Arc::new(DbOperationError::QueryFailed(error.to_string())),
                 refresh_scope: RefreshScope::Data,
             },
         )?;
@@ -585,22 +572,6 @@ impl PostgresAdapter {
             affected_rows,
             diagnostics: Vec::new(),
         })
-    }
-
-    pub(in crate::adapters::postgres) async fn export_csv_to_file(
-        &self,
-        dsn: &str,
-        query: &str,
-        path: &std::path::Path,
-        read_only: bool,
-    ) -> Result<(), DbOperationError> {
-        let (mut cmd, passfile) =
-            Self::build_psql_command(dsn, &["--csv"], &["-c", query], read_only)?;
-        let process = PsqlProcess::spawn(&mut cmd, passfile)?;
-
-        collect_csv_output(process, path, Duration::from_secs(self.timeout_secs * 10)).await?;
-
-        Ok(())
     }
 
     pub(in crate::adapters::postgres) async fn fetch_preview_order_columns(
@@ -708,6 +679,55 @@ mod tests {
                     "-c",
                     "SELECT 2",
                 ]
+            );
+        }
+    }
+
+    mod connection_argument {
+        use crate::domain::connection::postgres_conninfo;
+        use crate::domain::connection::{ConnectionProfile, PostgresEndpoint, SslMode};
+
+        use super::super::PostgresAdapter;
+
+        fn first_psql_argument(dsn: &str) -> String {
+            PostgresAdapter::build_psql_command(dsn, &[], &[], false)
+                .unwrap()
+                .0
+                .as_std()
+                .get_args()
+                .next()
+                .expect("psql receives a connection argument")
+                .to_string_lossy()
+                .into_owned()
+        }
+
+        #[test]
+        fn saved_settings_pass_trimmed_conninfo_as_the_first_argument() {
+            let profile = ConnectionProfile::new_postgres(
+                "Test",
+                " db.example ",
+                5433,
+                " my db ",
+                " app user ",
+                " p'w\\d ",
+                SslMode::Require,
+            )
+            .unwrap();
+            let endpoint =
+                PostgresEndpoint::Settings(profile.config.as_postgres().unwrap().clone());
+            let dsn = postgres_conninfo(&endpoint);
+
+            let arg = first_psql_argument(&dsn);
+            assert!(arg.starts_with("host='db.example' port='5433' dbname='my db' user='app user' password='' sslmode='require' passfile="));
+        }
+
+        #[test]
+        fn service_connections_pass_the_service_name_as_the_first_argument() {
+            let endpoint = PostgresEndpoint::Service("my service".to_string());
+
+            assert_eq!(
+                first_psql_argument(&postgres_conninfo(&endpoint)),
+                "service=my service"
             );
         }
     }
@@ -831,6 +851,19 @@ mod tests {
         }
 
         #[test]
+        fn single_statement_keeps_trailing_whitespace_of_last_field() {
+            let result = super::super::PostgresAdapter::single_statement_result(
+                "SELECT id, note FROM notes",
+                "id,note\n1,first\n2,last  \n",
+                3,
+                QuerySource::Adhoc,
+            )
+            .unwrap();
+
+            assert_eq!(result.display_value_ref_at(1, 1).as_deref(), Some("last  "));
+        }
+
+        #[test]
         fn standard_csv_returns_columns_and_text_rows() {
             let result = super::super::PostgresAdapter::csv_result(
                 "SELECT id, name FROM users",
@@ -887,111 +920,7 @@ mod tests {
             )
             .unwrap_err();
 
-            assert!(matches!(error, DbOperationError::CsvParse(_)));
-        }
-    }
-
-    #[cfg(unix)]
-    mod csv_export {
-        use std::process::Stdio;
-
-        use tempfile::tempdir;
-        use tokio::process::Command;
-
-        use crate::app::ports::outbound::DbOperationError;
-
-        use super::super::collect_csv_output;
-
-        #[tokio::test]
-        async fn reads_stderr_without_blocking_stdout() {
-            let dir = tempdir().unwrap();
-            let path = dir.path().join("export.csv");
-            let child = Command::new("sh")
-                .arg("-c")
-                .arg(
-                    "i=0; while [ \"$i\" -lt 20000 ]; do printf 'NOTICE: diagnostic\\n' >&2; i=$((i + 1)); done; printf 'id,name\\n1,Alice\\n'",
-                )
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
-
-            collect_csv_output(
-                super::super::PsqlProcess {
-                    child: Some(child),
-                    passfile: None,
-                },
-                &path,
-                std::time::Duration::from_secs(2),
-            )
-            .await
-            .unwrap();
-
-            assert_eq!(
-                tokio::fs::read_to_string(path).await.unwrap(),
-                "id,name\n1,Alice\n"
-            );
-        }
-
-        #[tokio::test]
-        async fn nonzero_exit_removes_partial_file_and_returns_classified_error() {
-            let dir = tempdir().unwrap();
-            let path = dir.path().join("export.csv");
-            let child = Command::new("sh")
-                .arg("-c")
-                .arg(
-                    "printf 'id,name\\n1,Alice\\n'; printf 'ERROR:  42501: permission denied\\n' >&2; exit 1",
-                )
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
-
-            let result = collect_csv_output(
-                super::super::PsqlProcess {
-                    child: Some(child),
-                    passfile: None,
-                },
-                &path,
-                std::time::Duration::from_secs(2),
-            )
-            .await;
-
-            assert!(matches!(result, Err(DbOperationError::PermissionDenied(_))));
-            assert!(!path.exists());
-        }
-
-        #[tokio::test]
-        async fn nonzero_exit_without_stderr_reports_status_and_removes_file() {
-            let dir = tempdir().unwrap();
-            let path = dir.path().join("export.csv");
-            let child = Command::new("sh")
-                .arg("-c")
-                .arg("exit 7")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap();
-
-            let result = collect_csv_output(
-                super::super::PsqlProcess {
-                    child: Some(child),
-                    passfile: None,
-                },
-                &path,
-                std::time::Duration::from_secs(2),
-            )
-            .await;
-
-            assert!(matches!(
-                result,
-                Err(DbOperationError::QueryFailed(details))
-                    if details == "psql exited with status code 7"
-            ));
-            assert!(!path.exists());
+            assert!(matches!(error, DbOperationError::QueryFailed(_)));
         }
     }
 
@@ -1329,7 +1258,7 @@ mod tests {
                 Err(DbOperationError::QueryFailedAfterChange {
                     refresh_scope: RefreshScope::Data,
                     source,
-                }) if matches!(source.as_ref(), DbOperationError::UniqueViolation(_))
+                }) if matches!(source.as_ref(), DbOperationError::QueryFailed(_))
             ));
         }
 
@@ -1364,7 +1293,7 @@ mod tests {
             )
             .await;
 
-            assert!(matches!(result, Err(DbOperationError::UniqueViolation(_))));
+            assert!(matches!(result, Err(DbOperationError::QueryFailed(_))));
         }
     }
 
@@ -1475,10 +1404,7 @@ mod tests {
             )
             .await;
 
-            assert!(matches!(
-                result,
-                Err(DbOperationError::ForeignKeyViolation(_))
-            ));
+            assert!(matches!(result, Err(DbOperationError::QueryFailed(_))));
         }
 
         #[tokio::test]

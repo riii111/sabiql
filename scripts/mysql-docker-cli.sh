@@ -17,6 +17,10 @@ for argument in "$@"; do
     esac
 done
 
+if [[ -n "${SABIQL_MYSQL_CLIENT_CONTAINER:-}" ]]; then
+    exec docker exec --interactive "$SABIQL_MYSQL_CLIENT_CONTAINER" mysql "$@"
+fi
+
 if [[ -n "${SABIQL_MYSQL_TEST_TLS_DIR:-}" ]]; then
     mount_args+=(--volume "$SABIQL_MYSQL_TEST_TLS_DIR:$SABIQL_MYSQL_TEST_TLS_DIR:ro")
 fi

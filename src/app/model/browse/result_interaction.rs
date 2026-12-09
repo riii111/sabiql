@@ -1,10 +1,8 @@
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 use super::cell_edit::CellEditState;
-use crate::model::shared::cursor::CursorMove;
-use crate::model::shared::text_input::TextKillDirection;
-use crate::model::shared::ui_state::{ResultSelection, YankFlash};
+use crate::model::shared::text_input::TextEdit;
+use crate::model::shared::ui_state::ResultSelection;
 use crate::policy::write::write_guardrails::{WriteOperation, WritePreview};
 
 // Invariants:
@@ -15,7 +13,6 @@ use crate::policy::write::write_guardrails::{WriteOperation, WritePreview};
 pub struct ResultInteraction {
     scroll_offset: usize,
     horizontal_offset: usize,
-    yank_flash: Option<YankFlash>,
 
     delete_op_pending: bool,
     yank_op_pending: bool,
@@ -56,20 +53,12 @@ impl ResultInteraction {
         self.horizontal_offset
     }
 
-    pub fn yank_flash(&self) -> Option<YankFlash> {
-        self.yank_flash
-    }
-
     pub fn set_scroll_offset(&mut self, offset: usize) {
         self.scroll_offset = offset;
     }
 
     pub fn set_horizontal_offset(&mut self, offset: usize) {
         self.horizontal_offset = offset;
-    }
-
-    pub fn set_yank_flash(&mut self, flash: Option<YankFlash>) {
-        self.yank_flash = flash;
     }
 
     pub fn activate_cell(&mut self, row: usize, col: usize) {
@@ -95,48 +84,23 @@ impl ResultInteraction {
         }
     }
 
-    pub fn cell_edit_insert_char(&mut self, ch: char) {
-        self.cell_edit.insert_char(ch);
-        self.clear_write_preview();
-    }
-
     pub fn cell_edit_insert_str(&mut self, text: &str) {
         self.cell_edit.insert_str(text);
         self.clear_write_preview();
     }
 
-    pub fn cell_edit_backspace(&mut self) {
-        self.cell_edit.backspace();
-        self.clear_write_preview();
-    }
-
-    pub fn cell_edit_delete(&mut self) {
-        self.cell_edit.delete();
-        self.clear_write_preview();
-    }
-
-    pub fn cell_edit_kill(&mut self, direction: TextKillDirection) -> String {
-        let killed = self.cell_edit.kill(direction);
-        self.clear_write_preview();
+    pub fn edit_cell_text(&mut self, edit: TextEdit, yank_text: Option<&str>) -> String {
+        let killed = self.cell_edit.apply_edit(edit, yank_text);
+        // Cursor moves leave the draft unchanged, so the write preview stays valid.
+        if !matches!(edit, TextEdit::MoveCursor(_)) {
+            self.clear_write_preview();
+        }
         killed
-    }
-
-    pub fn cell_edit_yank(&mut self, text: &str) {
-        self.cell_edit.yank(text);
-        self.clear_write_preview();
-    }
-
-    pub fn cell_edit_move_cursor(&mut self, direction: CursorMove) {
-        self.cell_edit.move_cursor(direction);
     }
 
     pub fn replace_cell_edit_draft(&mut self, content: String) {
         self.cell_edit.replace_draft(content);
         self.clear_write_preview();
-    }
-
-    pub fn cell_edit_set_cursor(&mut self, cursor: usize) {
-        self.cell_edit.set_cursor(cursor);
     }
 
     pub fn leave_cell_edit(&mut self) {
@@ -228,21 +192,12 @@ impl ResultInteraction {
     pub fn is_yank_operator_pending(&self) -> bool {
         self.yank_op_pending
     }
-
-    pub fn clear_expired_flash(&mut self, now: Instant) {
-        if let Some(flash) = self.yank_flash
-            && now >= flash.until
-        {
-            self.yank_flash = None;
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::shared::ui_state::ResultNavMode;
-    use std::time::Duration;
 
     #[test]
     fn reset_view_clears_scroll_and_all_interaction() {
@@ -305,7 +260,7 @@ mod tests {
         ri.begin_cell_edit(0, 0, "val".to_string());
         ri.set_write_preview(test_preview());
 
-        ri.cell_edit_insert_char('x');
+        ri.edit_cell_text(TextEdit::Insert('x'), None);
 
         assert_eq!(ri.cell_edit().draft_value(), "valx");
         assert!(ri.pending_write_preview().is_none());
@@ -402,40 +357,6 @@ mod tests {
         assert!(ri.pending_write_preview().is_none());
     }
 
-    #[test]
-    fn clear_expired_flash_removes_expired() {
-        let now = Instant::now();
-        let mut ri = ResultInteraction {
-            yank_flash: Some(YankFlash {
-                row: 0,
-                col: None,
-                until: now.checked_sub(Duration::from_millis(1)).unwrap(),
-            }),
-            ..Default::default()
-        };
-
-        ri.clear_expired_flash(now);
-
-        assert!(ri.yank_flash.is_none());
-    }
-
-    #[test]
-    fn clear_expired_flash_keeps_active() {
-        let now = Instant::now();
-        let mut ri = ResultInteraction {
-            yank_flash: Some(YankFlash {
-                row: 0,
-                col: None,
-                until: now + Duration::from_secs(1),
-            }),
-            ..Default::default()
-        };
-
-        ri.clear_expired_flash(now);
-
-        assert!(ri.yank_flash.is_some());
-    }
-
     mod operator_pending {
         use super::*;
 
@@ -481,6 +402,17 @@ mod tests {
     }
 
     #[test]
+    fn enter_cell_delegates_correctly() {
+        let mut ri = ResultInteraction::default();
+
+        ri.activate_cell(5, 2);
+
+        assert_eq!(ri.selection().mode(), ResultNavMode::CellActive);
+        assert_eq!(ri.selection().row(), Some(5));
+        assert_eq!(ri.selection().cell(), Some(2));
+    }
+
+    #[test]
     fn stage_row_and_unstage_last() {
         let mut ri = ResultInteraction::default();
         ri.stage_row(0);
@@ -490,6 +422,17 @@ mod tests {
 
         assert_eq!(ri.staged_delete_rows().len(), 1);
         assert!(ri.staged_delete_rows().contains(&0));
+    }
+
+    #[test]
+    fn begin_cell_edit_sets_active() {
+        let mut ri = ResultInteraction::default();
+
+        ri.begin_cell_edit(1, 2, "hello".to_string());
+
+        assert!(ri.cell_edit().is_active());
+        assert_eq!(ri.cell_edit().row(), Some(1));
+        assert_eq!(ri.cell_edit().col(), Some(2));
     }
 
     fn test_preview() -> WritePreview {

@@ -1,4 +1,6 @@
 use std::io::{IsTerminal, Write, stdout};
+#[cfg(not(target_os = "android"))]
+use std::sync::{Mutex, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -6,20 +8,20 @@ use base64::engine::general_purpose::STANDARD;
 use crate::app::model::shared::settings::ClipboardBackend;
 use crate::app::ports::outbound::clipboard::{ClipboardError, ClipboardOutcome, ClipboardWriter};
 
-pub(super) struct RoutingClipboard {
+pub struct RoutingClipboard {
     ssh: bool,
     native: Box<dyn ClipboardWriter>,
     terminal: Box<dyn ClipboardWriter>,
 }
 
 impl RoutingClipboard {
-    pub(super) fn from_environment() -> Self {
+    pub fn from_environment() -> Self {
         Self {
             ssh: is_ssh(
                 std::env::var_os("SSH_CONNECTION").as_deref(),
                 std::env::var_os("SSH_TTY").as_deref(),
             ),
-            native: Box::new(ArboardClipboard),
+            native: Box::new(ArboardClipboard::default()),
             terminal: Box::new(Osc52Clipboard),
         }
     }
@@ -51,22 +53,18 @@ impl ClipboardWriter for RoutingClipboard {
     }
 }
 
-pub(super) struct ArboardClipboard;
+#[derive(Default)]
+struct ArboardClipboard {
+    // On X11 and Wayland the copied text lives in the process that owns the
+    // selection, so dropping the handle right after `set_text` empties the clipboard.
+    #[cfg(not(target_os = "android"))]
+    clipboard: Mutex<Option<arboard::Clipboard>>,
+}
 
 pub(super) struct Osc52Clipboard;
 
 // Bound the encoded sequence below 100 KB without truncating the source value.
 const MAX_OSC52_BYTES: usize = 74_994;
-
-impl ClipboardWriter for ArboardClipboard {
-    fn copy_text(
-        &self,
-        content: &str,
-        _backend: ClipboardBackend,
-    ) -> Result<ClipboardOutcome, ClipboardError> {
-        copy_native(content).map(|()| ClipboardOutcome::Copied)
-    }
-}
 
 impl ClipboardWriter for Osc52Clipboard {
     fn copy_text(
@@ -100,17 +98,38 @@ fn write_osc52(content: &str, output: &mut impl Write) -> Result<ClipboardOutcom
 }
 
 #[cfg(not(target_os = "android"))]
-fn copy_native(content: &str) -> Result<(), ClipboardError> {
-    arboard::Clipboard::new()
-        .and_then(|mut cb| cb.set_text(content))
-        .map_err(ClipboardError::backend)
+impl ClipboardWriter for ArboardClipboard {
+    fn copy_text(
+        &self,
+        content: &str,
+        _backend: ClipboardBackend,
+    ) -> Result<ClipboardOutcome, ClipboardError> {
+        let mut guard = self
+            .clipboard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Opened on first copy so a headless session still starts; retried if it fails.
+        let clipboard = match guard.as_mut() {
+            Some(clipboard) => clipboard,
+            None => guard.insert(arboard::Clipboard::new().map_err(ClipboardError::backend)?),
+        };
+        clipboard
+            .set_text(content)
+            .map(|()| ClipboardOutcome::Copied)
+            .map_err(ClipboardError::backend)
+    }
 }
 
 #[cfg(target_os = "android")]
-fn copy_native(_content: &str) -> Result<(), ClipboardError> {
-    Err(ClipboardError::Unavailable("Clipboard unavailable".into()))
+impl ClipboardWriter for ArboardClipboard {
+    fn copy_text(
+        &self,
+        _content: &str,
+        _backend: ClipboardBackend,
+    ) -> Result<ClipboardOutcome, ClipboardError> {
+        Err(ClipboardError::Unavailable("Clipboard unavailable".into()))
+    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

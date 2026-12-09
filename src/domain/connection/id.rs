@@ -43,6 +43,6 @@ mod tests {
         let uuid_str = "550e8400-e29b-41d4-a716-446655440000";
         let id = ConnectionId::from_string(uuid_str);
         assert_eq!(id.as_str(), uuid_str);
-        assert_eq!(format!("{id}"), uuid_str);
+        assert_eq!(id.to_string(), uuid_str);
     }
 }

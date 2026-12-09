@@ -1,46 +1,35 @@
+use crate::cmd::effect::Effect;
 use crate::model::app_state::AppState;
-use crate::update::action::Action;
-use crate::update::dispatch_result::DispatchResult;
+use crate::ports::outbound::DbOperationError;
+use crate::update::action::ExplainPlan;
 
 use super::helpers::{finish_explain_error, finish_explain_success};
 
-pub(super) fn reduce_output(state: &mut AppState, action: &Action) -> DispatchResult {
-    match action {
-        Action::ExplainCompleted {
+pub(in crate::update) fn explain_completed(
+    state: &mut AppState,
+    database_generation: u64,
+    run_id: u64,
+    is_analyze: bool,
+    outcome: Result<ExplainPlan, DbOperationError>,
+) -> Vec<Effect> {
+    if state.is_stale_explain_run(database_generation, run_id) {
+        return vec![];
+    }
+    match outcome {
+        Ok(ExplainPlan {
             database_type,
-            database_generation,
-            run_id,
             query,
             plan_text,
+            execution_time_ms,
+        }) => finish_explain_success(
+            state,
+            plan_text,
+            database_type,
             is_analyze,
             execution_time_ms,
-        } => {
-            if state.is_stale_explain_run(*database_generation, *run_id) {
-                return DispatchResult::handled();
-            }
-            finish_explain_success(
-                state,
-                plan_text.clone(),
-                *database_type,
-                *is_analyze,
-                *execution_time_ms,
-                query,
-            );
-            DispatchResult::handled()
-        }
-
-        Action::ExplainFailed {
-            database_generation,
-            run_id,
-            error,
-            ..
-        } => {
-            if state.is_stale_explain_run(*database_generation, *run_id) {
-                return DispatchResult::handled();
-            }
-            finish_explain_error(state, error.user_message());
-            DispatchResult::handled()
-        }
-        _ => DispatchResult::pass(),
+            &query,
+        ),
+        Err(error) => finish_explain_error(state, error.user_message()),
     }
+    vec![]
 }

@@ -58,13 +58,27 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::cmd::test_fixtures::DropFlag;
 
-    struct DropSignal(Arc<AtomicBool>);
+    #[tokio::test]
+    async fn cancel_drops_active_task() {
+        let owner = SingleTaskOwner::default();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (started_tx, started_rx) = oneshot::channel();
+        let guard = DropFlag(Arc::clone(&dropped));
 
-    impl Drop for DropSignal {
-        fn drop(&mut self) {
-            self.0.store(true, Ordering::SeqCst);
-        }
+        owner
+            .replace(async move {
+                let _guard = guard;
+                started_tx.send(()).ok();
+                std::future::pending::<()>().await;
+            })
+            .await;
+
+        started_rx.await.expect("query task should start");
+        owner.cancel().await;
+
+        assert!(dropped.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
@@ -72,7 +86,7 @@ mod tests {
         let owner = SingleTaskOwner::default();
         let dropped = Arc::new(AtomicBool::new(false));
         let (started_tx, started_rx) = oneshot::channel();
-        let first_guard = DropSignal(Arc::clone(&dropped));
+        let first_guard = DropFlag(Arc::clone(&dropped));
 
         owner
             .replace(async move {

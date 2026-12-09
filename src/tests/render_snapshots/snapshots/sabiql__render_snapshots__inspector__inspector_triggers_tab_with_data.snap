@@ -2,12 +2,12 @@
 source: src/tests/render_snapshots/inspector.rs
 expression: output
 ---
-test_project ▸ test_db ▸ -                                                                                                            connected | localhost:5432/test
-┌ [1] Explorer ─────────────────────────┐[Info] [Cols] [Idx] [FK] [RLS] [Trig] [DDL]                                                                                 
-│> public.users                         │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  public.posts                         ││Name                            Timing             Event                    Function                    Security          │
-│  public.comments                      ││audit_users                     AFTER              INSERT/UPDATE            audit_func                  INVOKER           │
-│                                       ││                                                                                                                          │
+⌂ test_project ▸ Pg test_db ▸ -                                                                                                       connected | localhost:5432/test
+┌ [1] Explorer ─────────────────────────┐ Info   Columns   Indexes   Foreign keys   RLS  [Triggers]  DDL                                                             
+│▸ ▦ public.users                       │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  ▦ public.posts                       ││Name: audit_users                                                                                                         │
+│  ▦ public.comments                    ││CREATE TRIGGER audit_users AFTER INSERT OR UPDATE                                                                         │
+│                                       ││ON public.users FOR EACH ROW EXECUTE FUNCTION audit_func()                                                                │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -28,7 +28,6 @@ test_project ▸ test_db ▸ -                                                  
 │                                       ││                                                                                                                          │
 │                                       │└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 │                                       │┌ [3] Result ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                       ││(select a table to preview)                                                                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -39,6 +38,7 @@ test_project ▸ test_db ▸ -                                                  
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
+│                                       ││                                                (select a table to preview)                                               │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -51,4 +51,4 @@ test_project ▸ test_db ▸ -                                                  
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 └───────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-r:Reload  s:SQL  e:ER Diagram  c:Connections  ^P:Tables  ^O:History  ^R:Read-Only  f:Focus  Tab/⇧Tab:InsTabs  ?:Help  F1:Palette  ,:Settings  q:Quit
+^P:Tables  f:Focus  r:Reload  s:SQL  e:ER Diagram  c:Connections  ^R:Read-Only  ^O:History  Tab/⇧Tab:InsTabs  ?:Help  ,:Settings  F1:Palette  q:Quit

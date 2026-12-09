@@ -1,5 +1,5 @@
 use sabiql_app::model::shared::settings::ClipboardBackend;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::process::{Command, Stdio};
@@ -7,9 +7,9 @@ use std::sync::{Arc, Barrier};
 use std::time::Instant;
 
 use sabiql_app::model::app_state::AppState;
+use sabiql_app::ports::outbound::ClipboardWriter;
 use sabiql_app::ports::outbound::renderer::Renderer;
-use sabiql_app::services::AppServices;
-use sabiql_infra::adapters::TomlSettingsStore;
+use sabiql_infra::adapters::RoutingClipboard;
 use sabiql_ui::adapters::TuiAdapter;
 use sabiql_ui::tui::TuiRunner;
 
@@ -96,17 +96,8 @@ fn osc52_and_real_renderer_share_stdout_exclusion() {
 }
 
 fn exercise_output() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(
-        dir.path().join("connections.toml"),
-        "version = 3\nclipboard_backend = \"osc52\"\nconnections = []\n",
-    )
-    .unwrap();
-    let clipboard = TomlSettingsStore::with_config_dir(dir.path().to_path_buf())
-        .load_clipboard()
-        .unwrap();
+    let clipboard = RoutingClipboard::from_environment();
     let mut tui = TuiRunner::new().unwrap();
-    let services = AppServices::stub();
     let mut state = AppState::new("osc52-pty".into());
     let barrier = Arc::new(Barrier::new(2));
     let stdout = std::io::stdout();
@@ -126,7 +117,7 @@ fn exercise_output() {
     barrier.wait();
     output_lock.write_all(b"FRAME_BEGIN").unwrap();
     TuiAdapter::new(&mut tui)
-        .draw(&state, &services, Instant::now())
+        .draw(&state, Instant::now())
         .unwrap();
     output_lock.write_all(b"FRAME_END").unwrap();
     output_lock.flush().unwrap();
@@ -136,7 +127,7 @@ fn exercise_output() {
             .messages
             .set_success_at(format!("frame {index}"), Instant::now());
         TuiAdapter::new(&mut tui)
-            .draw(&state, &services, Instant::now())
+            .draw(&state, Instant::now())
             .unwrap();
         std::thread::yield_now();
     }

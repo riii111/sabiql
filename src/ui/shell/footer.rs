@@ -5,22 +5,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::app::model::app_state::AppState;
-use crate::app::model::browse::json_detail::JsonDetailMode;
 use crate::app::model::er_state::ErStatus;
-use crate::app::model::shared::input_mode::InputMode;
-use crate::app::model::shared::ui_state::ResultNavMode;
-use crate::app::model::sql_editor::modal::SqlModalStatus;
-use crate::app::policy::{FeaturePolicy, FeatureRequirement};
-use crate::app::update::input::keybindings::{
-    cell_detail, cell_detail_search, cell_edit, command_palette as command_palette_key,
-    connection_error, csv_export, er_picker, exit_read_only, footer_nav, global, inspector_ddl,
-    json_detail, json_edit, json_search, overlay, query_history, read_only, result_active,
-    settings, sql_modal, sqlite_diagnostics, table_picker, table_picker as table_picker_key,
-};
+use crate::app::update::input::keymap::{KeyContext, footer_hints};
 use crate::primitives::atoms::key_text;
 use crate::primitives::atoms::spinner_char;
-use crate::primitives::atoms::status_message::{MessageType, StatusMessage};
-use crate::theme::ThemePalette;
+use crate::primitives::atoms::status_message::StatusMessage;
+use crate::theme::{StatusTone, ThemePalette};
 
 pub struct Footer;
 
@@ -37,14 +27,21 @@ impl Footer {
             let line = Self::build_er_waiting_line(state, time_ms, theme);
             frame.render_widget(Paragraph::new(line).style(base_style), area);
         } else if let Some(error) = state.messages.last_error() {
-            let line = StatusMessage::render_lines(error, MessageType::Error, area.width, theme)
+            let line = StatusMessage::render_error_lines(error, area.width, theme)
                 .into_iter()
                 .next()
-                .unwrap_or_else(|| StatusMessage::render_line("", MessageType::Error, theme));
+                .unwrap_or_else(|| {
+                    Line::from(Span::styled("", theme.status_style(StatusTone::Error)))
+                });
             frame.render_widget(Paragraph::new(line).style(base_style), area);
         } else {
             // Show hints with optional inline success message
-            let hints = Self::get_context_hints(state);
+            let context = KeyContext::from_state(state);
+            let derived = footer_hints(&context);
+            let hints: Vec<_> = derived
+                .iter()
+                .map(|hint| (hint.key.as_str(), hint.short))
+                .collect();
             let line =
                 Self::build_hint_line_with_success(&hints, state.messages.last_success(), theme);
             frame.render_widget(Paragraph::new(line).style(base_style), area);
@@ -75,246 +72,6 @@ impl Footer {
         ))
     }
 
-    // Hint ordering: Actions → Navigation → Help → Close/Cancel → Quit
-    fn get_context_hints(state: &AppState) -> Vec<(&'static str, &'static str)> {
-        use crate::app::model::shared::focused_pane::FocusedPane;
-
-        match state.input_mode() {
-            InputMode::Normal => {
-                let keymap_preset = state.settings.saved_keymap_preset();
-                let result_navigation =
-                    state.ui.is_focus_mode() || state.ui.focused_pane() == FocusedPane::Result;
-                let nav_mode = state.result_interaction.selection().mode();
-
-                if result_navigation && nav_mode == ResultNavMode::CellActive {
-                    let can_write_preview = state.can_write_visible_preview();
-                    let can_edit_selected_cell = state.can_edit_selected_cell();
-                    if state.result_interaction.cell_edit().has_pending_draft() {
-                        vec![
-                            result_active::EDIT.as_hint(),
-                            cell_edit::WRITE.as_hint(),
-                            global::CONNECTIONS.as_hint(),
-                            global::HELP.as_hint(),
-                            result_active::DRAFT_DISCARD.as_hint(),
-                            global::QUIT.as_hint(),
-                        ]
-                    } else if state.result_interaction.staged_delete_rows().is_empty() {
-                        let mut hints = vec![result_active::DETAIL.as_hint()];
-                        if can_edit_selected_cell {
-                            hints.push(result_active::EDIT.as_hint());
-                        }
-                        hints.extend([
-                            result_active::YANK.as_hint(),
-                            result_active::ROW_YANK.as_hint(),
-                            result_active::ROW_DETAIL.as_hint(),
-                        ]);
-                        if can_write_preview {
-                            hints.push(result_active::STAGE_DELETE.as_hint());
-                        }
-                        hints.extend([
-                            global::CONNECTIONS.as_hint(),
-                            global::HELP.as_hint(),
-                            result_active::ESC_BACK.as_hint(),
-                            global::QUIT.as_hint(),
-                        ]);
-                        hints
-                    } else {
-                        vec![
-                            result_active::STAGE_DELETE.as_hint(),
-                            result_active::UNSTAGE_DELETE.as_hint(),
-                            cell_edit::WRITE.as_hint(),
-                            global::CONNECTIONS.as_hint(),
-                            global::HELP.as_hint(),
-                            result_active::ESC_BACK.as_hint(),
-                            global::QUIT.as_hint(),
-                        ]
-                    }
-                } else if state.ui.is_focus_mode() {
-                    // Actions → Navigation → Help → Close/Cancel → Quit
-                    let mut list = vec![result_active::ENTER_DEEPEN.as_hint()];
-                    list.push(global::CONNECTIONS.as_hint());
-                    if !state.result_interaction.staged_delete_rows().is_empty() {
-                        list.push(result_active::UNSTAGE_DELETE.as_hint());
-                        list.push(result_active::CLEAR_STAGED_DELETE.as_hint());
-                        list.push(cell_edit::WRITE.as_hint());
-                    }
-                    if state.can_request_csv_export() {
-                        list.push(csv_export(keymap_preset).as_hint());
-                    }
-                    if state.query.can_paginate_visible_result() {
-                        list.push(footer_nav::PAGE_NAV.as_hint());
-                    }
-                    list.push(global::HELP.as_hint());
-                    list.push(settings(keymap_preset).as_hint());
-                    list.push(global::EXIT_FOCUS.as_hint());
-                    list.push(global::QUIT.as_hint());
-                    list
-                } else {
-                    // Actions → Navigation → Help → Close/Cancel → Quit
-                    let capabilities = state.session.active_engine_feature_profile();
-                    let feature_policy = FeaturePolicy::new(&capabilities);
-                    let active_inspector_tab =
-                        capabilities.normalize_inspector_tab(state.ui.inspector_tab());
-                    let mut list = vec![global::SQL.as_hint()];
-                    if state.session.dsn().is_some() {
-                        list.insert(0, global::RELOAD.as_hint());
-                    }
-                    if feature_policy.is_enabled(FeatureRequirement::ErDiagram) {
-                        list.push(global::ER_DIAGRAM.as_hint());
-                    }
-                    if feature_policy.is_enabled(FeatureRequirement::SqliteDiagnostics) {
-                        list.push(sqlite_diagnostics(keymap_preset).as_hint());
-                    }
-                    list.push(global::CONNECTIONS.as_hint());
-                    list.push(table_picker_key(keymap_preset).as_hint());
-                    list.push(query_history(keymap_preset).as_hint());
-                    if state.connection_error.has_error() {
-                        list.push(overlay::ERROR_OPEN.as_hint());
-                    }
-                    if state.session.is_read_only() {
-                        list.push(exit_read_only(keymap_preset).as_hint());
-                    } else {
-                        list.push(read_only(keymap_preset).as_hint());
-                    }
-                    list.push(global::FOCUS.as_hint());
-                    if state.can_request_csv_export() {
-                        list.push(csv_export(keymap_preset).as_hint());
-                    }
-                    if state.ui.focused_pane() == FocusedPane::Inspector {
-                        use crate::app::model::shared::inspector_tab::InspectorTab;
-                        if active_inspector_tab == InspectorTab::Ddl {
-                            list.push(inspector_ddl::YANK.as_hint());
-                        }
-                    }
-                    // Navigation
-                    if state.ui.focused_pane() == FocusedPane::Result {
-                        list.push(result_active::ENTER_DEEPEN.as_hint());
-                        if !state.result_interaction.staged_delete_rows().is_empty() {
-                            list.push(result_active::UNSTAGE_DELETE.as_hint());
-                            list.push(result_active::CLEAR_STAGED_DELETE.as_hint());
-                            list.push(cell_edit::WRITE.as_hint());
-                        }
-                        if state.query.can_paginate_visible_result() {
-                            list.push(footer_nav::PAGE_NAV.as_hint());
-                        }
-                    }
-                    if state.ui.focused_pane() == FocusedPane::Inspector
-                        && capabilities.supported_inspector_tabs().len() > 1
-                    {
-                        list.push(global::INSPECTOR_TABS.as_hint());
-                    }
-                    list.push(global::HELP.as_hint());
-                    list.push(command_palette_key(keymap_preset).as_hint());
-                    list.push(settings(keymap_preset).as_hint());
-                    list.push(global::QUIT.as_hint());
-                    list
-                }
-            }
-            InputMode::CommandLine => vec![
-                overlay::ENTER_EXECUTE.as_hint(),
-                overlay::ESC_CANCEL.as_hint(),
-            ],
-            InputMode::CellEdit => vec![
-                cell_edit::WRITE.as_hint(),
-                cell_edit::TYPE.as_hint(),
-                cell_edit::MOVE.as_hint(),
-                global::HELP.as_hint(),
-                cell_edit::ESC_CANCEL.as_hint(),
-                global::QUIT.as_hint(),
-            ],
-            InputMode::TablePicker => vec![table_picker::TYPE_FILTER.as_hint()],
-            InputMode::CommandPalette
-            | InputMode::Help
-            | InputMode::ConfirmDialog
-            | InputMode::ConnectionSetup
-            | InputMode::RowDetail
-            | InputMode::ConnectionSelector
-            | InputMode::QueryHistoryPicker => vec![],
-            InputMode::Settings => {
-                if state.settings.is_editing_custom_er_browser() {
-                    vec![]
-                } else {
-                    vec![settings::SELECT.as_hint()]
-                }
-            }
-            InputMode::SqlModal => {
-                if matches!(state.sql_modal.status(), SqlModalStatus::Editing) {
-                    vec![sql_modal::MOVE.as_hint()]
-                } else {
-                    vec![]
-                }
-            }
-            InputMode::ConnectionError => {
-                let first = if state.can_retry_connection_error() {
-                    connection_error::RETRY.as_hint()
-                } else {
-                    connection_error::EDIT.as_hint()
-                };
-                vec![
-                    first,
-                    connection_error::SWITCH.as_hint(),
-                    connection_error::DETAILS.as_hint(),
-                    connection_error::COPY.as_hint(),
-                ]
-            }
-            InputMode::SqliteDiagnostics => {
-                let feature_policy =
-                    FeaturePolicy::new(&state.session.active_engine_feature_profile());
-                if feature_policy.is_enabled(FeatureRequirement::SqliteDiagnostics) {
-                    vec![sqlite_diagnostics::HELP.as_hint()]
-                } else {
-                    vec![]
-                }
-            }
-            InputMode::ErTablePicker => {
-                let feature_policy =
-                    FeaturePolicy::new(&state.session.active_engine_feature_profile());
-                if feature_policy.is_enabled(FeatureRequirement::ErDiagram) {
-                    vec![er_picker::TYPE_FILTER.as_hint()]
-                } else {
-                    vec![]
-                }
-            }
-            InputMode::JsonDetail => {
-                let feature_policy =
-                    FeaturePolicy::new(&state.session.active_engine_feature_profile());
-                if matches!(state.json_detail.mode(), JsonDetailMode::Searching) {
-                    if feature_policy.is_enabled(FeatureRequirement::JsonDocumentDetail) {
-                        vec![json_search::TYPE_SEARCH.as_hint()]
-                    } else {
-                        vec![]
-                    }
-                } else if !feature_policy.is_enabled(FeatureRequirement::JsonDocumentDetail) {
-                    vec![]
-                } else {
-                    vec![
-                        json_detail::NEXT_PREV.as_hint(),
-                        json_detail::MOVE.as_hint(),
-                    ]
-                }
-            }
-            InputMode::JsonEdit => {
-                let feature_policy =
-                    FeaturePolicy::new(&state.session.active_engine_feature_profile());
-                if feature_policy.is_enabled(FeatureRequirement::JsonDocumentEdit) {
-                    vec![json_edit::MOVE.as_hint(), json_edit::HOME_END.as_hint()]
-                } else {
-                    vec![]
-                }
-            }
-            InputMode::CellDetail => {
-                if state.cell_detail.search().is_active() {
-                    vec![cell_detail_search::TYPE_SEARCH.as_hint()]
-                } else {
-                    vec![
-                        cell_detail::NEXT_PREV.as_hint(),
-                        cell_detail::SCROLL.as_hint(),
-                    ]
-                }
-            }
-        }
-    }
-
     fn build_hint_line_with_success(
         hints: &[(&str, &str)],
         success_msg: Option<&str>,
@@ -343,44 +100,75 @@ impl Footer {
 
 #[cfg(test)]
 mod tests {
-    use super::Footer;
+    use std::sync::Arc;
+
+    use crate::app::domain::connection::{
+        ConnectionEndpoint, MySqlConnectionConfig, MySqlSslMode, PostgresConnectionConfig,
+        PostgresEndpoint, SqliteConnectionConfig, SslMode,
+    };
     use crate::app::domain::{ConnectionId, DatabaseType};
     use crate::app::model::app_state::AppState;
+    use crate::app::model::connection::error::ConnectionErrorInfo;
+    use crate::app::model::connection::setup::ConnectionField;
     use crate::app::model::shared::focused_pane::FocusedPane;
     use crate::app::model::shared::input_mode::InputMode;
-    use crate::app::model::shared::settings::KeymapPreset;
-    use crate::app::model::shared::ui_state::FocusMode;
-    use crate::app::update::input::keybindings::{
-        er_picker, global, json_detail, result_active, settings, sql_modal, table_picker,
+
+    use crate::app::ports::outbound::DbOperationError;
+    use crate::app::update::input::keymap::{
+        HintSurface, KeyContext, connection_error_hints, footer_hints,
     };
     use rstest::rstest;
+
+    fn get_context_hints(state: &AppState) -> Vec<(String, &'static str)> {
+        footer_hints(&KeyContext::from_state(state))
+            .into_iter()
+            .map(|hint| (hint.key, hint.short))
+            .collect()
+    }
+
+    fn contains(hints: &[(String, &str)], expected: (&str, &str)) -> bool {
+        hints
+            .iter()
+            .any(|(key, label)| (key.as_str(), *label) == expected)
+    }
+
+    fn test_endpoint(database_type: DatabaseType, label: &str) -> Arc<ConnectionEndpoint> {
+        Arc::new(match database_type {
+            DatabaseType::PostgreSQL => ConnectionEndpoint::PostgreSQL(PostgresEndpoint::Settings(
+                PostgresConnectionConfig::new(label, 5432, "app", "user", "", SslMode::Prefer),
+            )),
+            DatabaseType::SQLite => ConnectionEndpoint::SQLite(
+                SqliteConnectionConfig::new(label).expect("test SQLite path is valid"),
+            ),
+            DatabaseType::MySQL => ConnectionEndpoint::MySQL(MySqlConnectionConfig::new(
+                label,
+                3306,
+                None,
+                "user",
+                "",
+                MySqlSslMode::Preferred,
+            )),
+        })
+    }
 
     fn inspector_state() -> AppState {
         let mut state = AppState::new("test".to_string());
         state.modal.set_mode(InputMode::Normal);
-        state.ui.set_focused_pane(FocusedPane::Inspector);
+        state.focus_pane(FocusedPane::Inspector);
         state
+    }
+
+    fn focus_connection_field(state: &mut AppState, field: ConnectionField) {
+        while state.connection_setup.focused_field() != field {
+            state.connection_setup.focus_next_field();
+        }
     }
 
     fn result_focused_state() -> AppState {
         let mut state = AppState::new("test".to_string());
         state.modal.set_mode(InputMode::Normal);
-        state.ui.set_focused_pane(FocusedPane::Result);
+        state.focus_pane(FocusedPane::Result);
         state
-    }
-
-    #[rstest]
-    #[case(FocusedPane::Explorer)]
-    #[case(FocusedPane::Inspector)]
-    #[case(FocusedPane::Result)]
-    fn normal_footer_shows_connections_for_every_pane(#[case] focused_pane: FocusedPane) {
-        let mut state = AppState::new("test".to_string());
-        state.modal.set_mode(InputMode::Normal);
-        state.ui.set_focused_pane(focused_pane);
-
-        let hints = Footer::get_context_hints(&state);
-
-        assert!(hints.contains(&global::CONNECTIONS.as_hint()));
     }
 
     #[test]
@@ -388,10 +176,10 @@ mod tests {
         let mut state = AppState::new("test".to_string());
         state.modal.set_mode(InputMode::Normal);
 
-        let hints = Footer::get_context_hints(&state);
+        let hints = get_context_hints(&state);
 
-        assert!(!hints.contains(&global::RELOAD.as_hint()));
-        assert!(hints.contains(&global::CONNECTIONS.as_hint()));
+        assert!(!contains(&hints, ("r", "Reload")));
+        assert!(contains(&hints, ("c", "Connections")));
     }
 
     #[rstest]
@@ -399,16 +187,14 @@ mod tests {
     #[case(true)]
     fn focus_mode_footer_shows_connections(#[case] result_active: bool) {
         let mut state = result_focused_state();
-        state
-            .ui
-            .set_focus_mode(FocusMode::focused(FocusedPane::Explorer));
+        state.toggle_focus_mode();
         if result_active {
             state.result_interaction.activate_cell(0, 0);
         }
 
-        let hints = Footer::get_context_hints(&state);
+        let hints = get_context_hints(&state);
 
-        assert!(hints.contains(&global::CONNECTIONS.as_hint()));
+        assert!(contains(&hints, ("c", "Connections")));
     }
 
     #[rstest]
@@ -420,225 +206,48 @@ mod tests {
     ) {
         let mut state = inspector_state();
         if let Some(database_type) = database_type {
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "database",
-                database_type,
-                "sqlite://test.db",
+                &test_endpoint(database_type, "sqlite://test.db"),
             );
         }
 
-        let hints = Footer::get_context_hints(&state);
+        let hints = get_context_hints(&state);
 
-        assert_eq!(
-            hints.contains(&global::INSPECTOR_TABS.as_hint()),
-            expected_visible
-        );
+        assert_eq!(contains(&hints, ("Tab/⇧Tab", "InsTabs")), expected_visible);
     }
 
-    #[rstest]
-    #[case(DatabaseType::PostgreSQL, true)]
-    #[case(DatabaseType::SQLite, false)]
-    fn er_hint_visibility_tracks_capability(
-        #[case] database_type: DatabaseType,
-        #[case] expected_visible: bool,
-    ) {
+    #[test]
+    fn connection_setup_footer_hides_modal_hints() {
         let mut state = AppState::new("test".to_string());
-        state.session.activate_connection_with_dsn(
+        state.modal.set_mode(InputMode::ConnectionSetup);
+        focus_connection_field(&mut state, ConnectionField::SslMode);
+
+        assert!(get_context_hints(&state).is_empty());
+    }
+
+    #[test]
+    fn connection_error_footer_hides_retry_for_save_and_connect_failure() {
+        let mut state = AppState::new("test".to_string());
+        state.session.activate_connection(
             &ConnectionId::new(),
-            "database",
-            database_type,
-            "test://database",
+            "mysql",
+            &test_endpoint(
+                DatabaseType::MySQL,
+                "mysql://user@localhost:3306/app?ssl-mode=PREFERRED",
+            ),
         );
-
-        let hints = Footer::get_context_hints(&state);
-
-        assert_eq!(
-            hints.contains(&global::ER_DIAGRAM.as_hint()),
-            expected_visible
+        state.connection_error.set_save_and_connect_error(
+            ConnectionErrorInfo::from_db_operation_error(&DbOperationError::Timeout(
+                "connection timed out".to_string(),
+            )),
         );
-    }
+        state.modal.set_mode(InputMode::ConnectionError);
 
-    #[test]
-    fn unsupported_json_modes_hide_modal_hints() {
-        let mut state = AppState::new("test".to_string());
-        state.session.activate_connection_with_dsn(
-            &ConnectionId::new(),
-            "database",
-            DatabaseType::SQLite,
-            "sqlite://test.db",
-        );
+        let hints = connection_error_hints(HintSurface::Footer, &KeyContext::from_state(&state));
 
-        state.modal.set_mode(InputMode::JsonDetail);
-        assert!(Footer::get_context_hints(&state).is_empty());
-
-        state.modal.set_mode(InputMode::JsonEdit);
-        assert!(Footer::get_context_hints(&state).is_empty());
-    }
-
-    #[test]
-    fn mysql_json_detail_footer_keeps_non_modal_hints() {
-        let mut state = AppState::new("test".to_string());
-        state.session.activate_connection_with_dsn(
-            &ConnectionId::new(),
-            "database",
-            DatabaseType::MySQL,
-            "mysql://test",
-        );
-        state.modal.set_mode(InputMode::JsonDetail);
-
-        let hints = Footer::get_context_hints(&state);
-
-        assert_eq!(
-            hints,
-            vec![
-                json_detail::NEXT_PREV.as_hint(),
-                json_detail::MOVE.as_hint()
-            ]
-        );
-    }
-
-    #[test]
-    fn row_detail_hint_is_hidden_in_result_scroll_mode() {
-        let state = result_focused_state();
-
-        let hints = Footer::get_context_hints(&state);
-
-        assert!(!hints.contains(&result_active::ROW_DETAIL.as_hint()));
-    }
-
-    #[test]
-    fn row_detail_hint_is_hidden_in_result_focus_scroll_mode() {
-        let mut state = result_focused_state();
-        state
-            .ui
-            .set_focus_mode(FocusMode::focused(FocusedPane::Explorer));
-
-        let hints = Footer::get_context_hints(&state);
-
-        assert!(!hints.contains(&result_active::ROW_DETAIL.as_hint()));
-    }
-
-    #[test]
-    fn row_detail_hint_is_visible_in_cell_active_mode() {
-        let mut state = result_focused_state();
-        state.result_interaction.activate_cell(0, 0);
-
-        let hints = Footer::get_context_hints(&state);
-
-        assert!(hints.contains(&result_active::ROW_DETAIL.as_hint()));
-    }
-
-    #[test]
-    fn picker_footer_keeps_table_filter_hint() {
-        let mut state = AppState::new("test".to_string());
-
-        state.modal.set_mode(InputMode::TablePicker);
-        assert_eq!(
-            Footer::get_context_hints(&state),
-            vec![table_picker::TYPE_FILTER.as_hint()]
-        );
-    }
-
-    #[test]
-    fn er_table_picker_footer_keeps_filter_hint() {
-        let mut state = AppState::new("test".to_string());
-        state.session.activate_connection_with_dsn(
-            &ConnectionId::new(),
-            "database",
-            DatabaseType::PostgreSQL,
-            "test://database",
-        );
-        state.modal.set_mode(InputMode::ErTablePicker);
-
-        assert_eq!(
-            Footer::get_context_hints(&state),
-            vec![er_picker::TYPE_FILTER.as_hint()]
-        );
-    }
-
-    #[test]
-    fn settings_footer_keeps_only_selection_hint() {
-        let mut state = AppState::new("test".to_string());
-        state.modal.set_mode(InputMode::Settings);
-        state.settings.switch_next_section();
-        state.settings.switch_next_section();
-        state.settings.start_custom_browser_edit();
-        state.settings.stop_custom_browser_edit();
-
-        assert_eq!(
-            Footer::get_context_hints(&state),
-            vec![settings::SELECT.as_hint()]
-        );
-    }
-
-    #[test]
-    fn empty_modal_footer_hints_stay_hidden() {
-        #[derive(Clone, Copy)]
-        enum Case {
-            Mode(&'static str, InputMode),
-            SettingsCustomBrowserEdit,
-            Help(&'static str, bool),
-        }
-
-        let cases = [
-            Case::Mode("row detail", InputMode::RowDetail),
-            Case::Mode("query history picker", InputMode::QueryHistoryPicker),
-            Case::Mode("connection selector", InputMode::ConnectionSelector),
-            Case::Mode("command palette", InputMode::CommandPalette),
-            Case::Mode("connection setup", InputMode::ConnectionSetup),
-            Case::SettingsCustomBrowserEdit,
-            Case::Help("help", false),
-            Case::Help("help filter", true),
-        ];
-
-        for case in cases {
-            let name = match case {
-                Case::Mode(name, _) | Case::Help(name, _) => name,
-                Case::SettingsCustomBrowserEdit => "settings custom browser edit",
-            };
-            let mut state = AppState::new("test".to_string());
-
-            match case {
-                Case::Mode(_, mode) => state.modal.set_mode(mode),
-                Case::SettingsCustomBrowserEdit => {
-                    state.modal.set_mode(InputMode::Settings);
-                    state.settings.switch_next_section();
-                    state.settings.switch_next_section();
-                    state.settings.start_custom_browser_edit();
-                }
-                Case::Help(_, filter_editing) => {
-                    state.modal.set_mode(InputMode::Help);
-                    if filter_editing {
-                        state.ui.help_mut().enter_filter_editing();
-                    }
-                }
-            }
-
-            assert!(
-                Footer::get_context_hints(&state).is_empty(),
-                "{name} should not render global footer hints"
-            );
-        }
-    }
-
-    #[rstest::rstest]
-    #[case(KeymapPreset::Default)]
-    #[case(KeymapPreset::Ide)]
-    fn sql_editing_footer_omits_explain_hint(#[case] preset: KeymapPreset) {
-        let mut state = AppState::new("test".to_string());
-        state.session.activate_connection_with_dsn(
-            &ConnectionId::new(),
-            "database",
-            DatabaseType::PostgreSQL,
-            "postgres://localhost/test",
-        );
-        state.modal.set_mode(InputMode::SqlModal);
-        state.sql_modal.enter_editing();
-        state.settings.load_keymap_preset(preset);
-
-        let hints = Footer::get_context_hints(&state);
-
-        assert_eq!(hints, vec![sql_modal::MOVE.as_hint()]);
+        assert_eq!(hints[0].short, "Edit");
+        assert!(hints.iter().all(|hint| hint.short != "Close"));
     }
 }

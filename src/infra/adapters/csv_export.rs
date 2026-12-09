@@ -85,26 +85,6 @@ impl Drop for RemoveOnDropGuard {
     }
 }
 
-pub(super) enum CsvOutputError {
-    File(std::io::Error),
-    Process(std::io::Error),
-}
-
-impl From<std::io::Error> for CsvOutputError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Process(error)
-    }
-}
-
-impl CsvOutputError {
-    pub(super) fn into_db_operation_error(self) -> DbOperationError {
-        match self {
-            Self::File(error) => DbOperationError::ExportIo(Arc::new(error)),
-            Self::Process(error) => DbOperationError::QueryFailed(error.to_string()),
-        }
-    }
-}
-
 pub(super) async fn export_to_downloads<F, Fut>(
     file_name: &str,
     write: F,
@@ -246,21 +226,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn csv_output_errors_keep_file_and_process_failures_distinct() {
-        let file_error =
-            CsvOutputError::File(std::io::Error::other("disk full")).into_db_operation_error();
-        assert_export_io_source(&file_error);
-
-        let process_error =
-            CsvOutputError::Process(std::io::Error::other("pipe closed")).into_db_operation_error();
-        assert!(matches!(
-            &process_error,
-            DbOperationError::QueryFailed(details) if details == "pipe closed"
-        ));
-        assert!(std::error::Error::source(&process_error).is_none());
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn read_only_file_flush_failure_is_export_io() {
@@ -344,7 +309,10 @@ mod tests {
     async fn write_failure_leaves_no_partial_file() {
         let dir = tempdir().unwrap();
         let failed_write = dir.path().join("write.csv");
-        let write_error = export_to_path(failed_write.clone(), |_| async {
+        let write_error = export_to_path(failed_write, |temporary_path| async move {
+            tokio::fs::write(temporary_path, b"partial,csv\n")
+                .await
+                .unwrap();
             Err(DbOperationError::QueryFailed("write failed".to_string()))
         })
         .await

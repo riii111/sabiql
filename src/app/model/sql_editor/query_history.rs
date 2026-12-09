@@ -1,25 +1,22 @@
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::domain::query_history::QueryHistoryEntry;
-use crate::model::shared::cursor::CursorMove;
-use crate::model::shared::picker::{clamp_scroll_offset, sanitize_filter_text};
+use crate::model::shared::picker::PickerState;
+use crate::model::shared::text_input::TextEdit;
 use crate::model::shared::text_input::TextInputState;
 
 #[derive(Debug, Clone, Default)]
 pub struct QueryHistoryPickerState {
     entries: Vec<QueryHistoryEntry>,
-    filter_input: TextInputState,
-    selected: usize,
-    scroll_offset: usize,
-    pane_height: u16,
-    filter_visible_width: usize,
+    picker: PickerState,
 }
 
 pub struct GroupedEntry<'a> {
     pub entry: &'a QueryHistoryEntry,
     pub count: usize,
-    pub match_indices: Vec<u32>,
+    pub match_byte_offsets: Vec<usize>,
 }
 
 impl QueryHistoryPickerState {
@@ -28,116 +25,74 @@ impl QueryHistoryPickerState {
     }
 
     pub fn filter_input(&self) -> &TextInputState {
-        &self.filter_input
+        self.picker.filter_input()
     }
 
     pub fn selected(&self) -> usize {
-        self.selected
+        self.picker.selected()
     }
 
     pub fn scroll_offset(&self) -> usize {
-        self.scroll_offset
-    }
-
-    pub fn pane_height(&self) -> u16 {
-        self.pane_height
-    }
-
-    pub fn filter_visible_width(&self) -> usize {
-        self.filter_visible_width
+        self.picker.scroll_offset()
     }
 
     pub fn set_pane_height(&mut self, height: u16) {
-        self.pane_height = height;
+        self.picker.set_pane_height(height);
     }
 
     pub fn set_filter_visible_width(&mut self, width: usize) {
-        self.filter_visible_width = width;
-        self.filter_input.update_viewport(width);
+        self.picker.set_filter_visible_width(width);
     }
 
     pub fn replace_entries(&mut self, entries: &[QueryHistoryEntry]) {
         self.entries.clear();
         self.entries.extend_from_slice(entries);
-        self.reset_selection();
+        self.picker.reset();
     }
 
     pub fn reset(&mut self) {
         self.entries.clear();
-        self.filter_input.clear();
-        self.selected = 0;
-        self.scroll_offset = 0;
-    }
-
-    pub fn insert_filter_char(&mut self, ch: char) {
-        self.filter_input.insert_char(ch);
-        self.filter_input.update_viewport(self.filter_visible_width);
-        self.reset_selection();
+        self.picker.clear_filter_and_reset();
     }
 
     pub fn insert_filter_str(&mut self, text: &str) {
-        self.filter_input.insert_str(&sanitize_filter_text(text));
-        self.filter_input.update_viewport(self.filter_visible_width);
-        self.reset_selection();
+        self.picker.insert_filter_str(text);
     }
 
-    pub fn backspace_filter(&mut self) {
-        self.filter_input.backspace();
-        self.filter_input.update_viewport(self.filter_visible_width);
-        self.reset_selection();
-    }
-
-    pub fn edit_filter<R>(&mut self, edit: impl FnOnce(&mut TextInputState) -> R) -> R {
-        let result = edit(&mut self.filter_input);
-        self.filter_input.update_viewport(self.filter_visible_width);
-        self.reset_selection();
-        result
-    }
-
-    pub fn move_filter_cursor(&mut self, direction: CursorMove) {
-        self.filter_input.move_cursor(direction);
-        self.filter_input.update_viewport(self.filter_visible_width);
-    }
-
-    pub fn reset_selection(&mut self) {
-        self.selected = 0;
-        self.scroll_offset = 0;
+    pub fn apply_filter_edit(&mut self, edit: TextEdit, yank_text: Option<&str>) -> String {
+        self.picker.apply_filter_edit(edit, yank_text)
     }
 
     pub fn select_next(&mut self) {
         let count = self.grouped_count();
         if count > 0 {
-            self.set_selection((self.clamped_selected() + 1).min(count - 1));
+            self.picker
+                .set_selection((self.clamped_selected() + 1).min(count - 1));
         }
     }
 
     pub fn select_previous(&mut self) {
-        self.set_selection(self.clamped_selected().saturating_sub(1));
-    }
-
-    fn set_selection(&mut self, index: usize) {
-        self.scroll_offset =
-            clamp_scroll_offset(index, self.scroll_offset, self.pane_height as usize);
-        self.selected = index;
+        self.picker
+            .set_selection(self.clamped_selected().saturating_sub(1));
     }
 
     pub fn grouped_filtered_entries(&self) -> Vec<GroupedEntry<'_>> {
-        let filter = self.filter_input.content();
+        let filter = self.picker.filter_input().content();
         let pattern = (!filter.is_empty())
             .then(|| Pattern::parse(filter, CaseMatching::Ignore, Normalization::Smart));
         let mut matcher = None;
         let mut groups: Vec<GroupedEntry<'_>> = Vec::new();
 
         for entry in self.entries.iter().rev() {
-            let match_indices = if let Some(pattern) = pattern.as_ref() {
+            let match_byte_offsets = if let Some(pattern) = pattern.as_ref() {
                 let mut indices = Vec::new();
                 let mut buf = Vec::new();
-                let haystack = nucleo_matcher::Utf32Str::new(&entry.query, &mut buf);
+                let haystack = Utf32Str::new(&entry.query, &mut buf);
                 let matcher = matcher.get_or_insert_with(|| Matcher::new(Config::DEFAULT));
                 if pattern.indices(haystack, matcher, &mut indices).is_none() {
                     continue;
                 }
-                indices
+                match_byte_offsets(&entry.query, haystack, indices)
             } else {
                 Vec::new()
             };
@@ -149,7 +104,7 @@ impl QueryHistoryPickerState {
             groups.push(GroupedEntry {
                 entry,
                 count: 1,
-                match_indices,
+                match_byte_offsets,
             });
         }
 
@@ -165,91 +120,86 @@ impl QueryHistoryPickerState {
         if count == 0 {
             0
         } else {
-            self.selected.min(count.saturating_sub(1))
+            self.picker.selected().min(count.saturating_sub(1))
         }
     }
+}
+
+fn match_byte_offsets(query: &str, haystack: Utf32Str<'_>, mut indices: Vec<u32>) -> Vec<usize> {
+    if matches!(haystack, Utf32Str::Ascii(_)) {
+        return indices.into_iter().map(|index| index as usize).collect();
+    }
+
+    indices.sort_unstable();
+    query
+        .grapheme_indices(true)
+        .enumerate()
+        .filter_map(|(index, (offset, _))| {
+            indices
+                .binary_search(&(index as u32))
+                .is_ok()
+                .then_some(offset)
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::ConnectionId;
-    use rstest::rstest;
+    use crate::model::shared::cursor::CursorMove;
 
     impl QueryHistoryPickerState {
         pub(crate) fn set_selection_for_test(&mut self, selected: usize) {
-            self.selected = selected;
+            self.picker.set_selection(selected);
         }
     }
 
     fn state_with_selection() -> QueryHistoryPickerState {
-        QueryHistoryPickerState {
-            selected: 3,
-            scroll_offset: 2,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn insert_filter_char_resets_selection() {
-        let mut state = state_with_selection();
-
-        state.insert_filter_char('a');
-
-        assert_eq!(state.filter_input.content(), "a");
-        assert_eq!(state.selected, 0);
-        assert_eq!(state.scroll_offset, 0);
-    }
-
-    #[test]
-    fn insert_filter_str_strips_newlines_and_resets_selection() {
-        let mut state = state_with_selection();
-
-        state.insert_filter_str("a\nb\rc");
-
-        assert_eq!(state.filter_input.content(), "abc");
-        assert_eq!(state.selected, 0);
-        assert_eq!(state.scroll_offset, 0);
+        let mut state = QueryHistoryPickerState::default();
+        state.set_pane_height(2);
+        state.picker.set_selection(3);
+        state
     }
 
     #[test]
     fn backspace_filter_resets_selection() {
-        let mut state = QueryHistoryPickerState {
-            filter_input: TextInputState::new("abc", 3),
-            ..state_with_selection()
-        };
+        let mut state = state_with_selection();
+        state
+            .picker
+            .edit_filter(|input| input.set_content("abc".to_string()));
+        state.picker.set_selection(3);
 
-        state.backspace_filter();
+        state.apply_filter_edit(TextEdit::Backspace, None);
 
-        assert_eq!(state.filter_input.content(), "ab");
-        assert_eq!(state.selected, 0);
-        assert_eq!(state.scroll_offset, 0);
+        assert_eq!(state.filter_input().content(), "ab");
+        assert_eq!(state.selected(), 0);
+        assert_eq!(state.scroll_offset(), 0);
     }
 
     #[test]
     fn move_filter_cursor_preserves_selection() {
-        let mut state = QueryHistoryPickerState {
-            filter_input: TextInputState::new("abc", 3),
-            ..state_with_selection()
-        };
+        let mut state = state_with_selection();
+        state
+            .picker
+            .edit_filter(|input| input.set_content("abc".to_string()));
+        state.picker.set_selection(3);
 
-        state.move_filter_cursor(CursorMove::Left);
+        state.apply_filter_edit(TextEdit::MoveCursor(CursorMove::Left), None);
 
-        assert_eq!(state.selected, 3);
-        assert_eq!(state.scroll_offset, 2);
+        assert_eq!(state.selected(), 3);
+        assert_eq!(state.scroll_offset(), 2);
     }
 
     #[test]
     fn filter_input_updates_viewport() {
-        let mut state = QueryHistoryPickerState {
-            filter_visible_width: 3,
-            ..Default::default()
-        };
+        let mut state = QueryHistoryPickerState::default();
+        state.set_filter_visible_width(3);
 
         state.insert_filter_str("abcd");
 
-        assert_eq!(state.filter_input.content(), "abcd");
-        assert_eq!(state.filter_input.viewport_offset(), 3);
+        assert_eq!(state.filter_input().content(), "abcd");
+        assert_eq!(state.filter_input().viewport_offset(), 2);
     }
 
     fn make_entry(query: &str) -> QueryHistoryEntry {
@@ -294,7 +244,9 @@ mod tests {
             make_entry("INSERT INTO orders VALUES (1)"),
             make_entry("SELECT count(*) FROM users"),
         ]);
-        state.filter_input.set_content("users".to_string());
+        state
+            .picker
+            .edit_filter(|input| input.set_content("users".to_string()));
 
         let grouped = state.grouped_filtered_entries();
 
@@ -303,9 +255,22 @@ mod tests {
     }
 
     #[test]
+    fn negative_filter_distinguishes_newlines_from_literal_spaces() {
+        let mut state = make_state(vec![make_entry("SELECT\n42"), make_entry("SELECT 42")]);
+        state.insert_filter_str(r"!SELECT\ 42");
+
+        let grouped = state.grouped_filtered_entries();
+
+        assert_eq!(grouped.len(), 1);
+        assert_eq!(grouped[0].entry.query, "SELECT\n42");
+    }
+
+    #[test]
     fn filter_is_case_insensitive() {
         let mut state = make_state(vec![make_entry("SELECT * FROM Users")]);
-        state.filter_input.set_content("users".to_string());
+        state
+            .picker
+            .edit_filter(|input| input.set_content("users".to_string()));
 
         let grouped = state.grouped_filtered_entries();
 
@@ -314,52 +279,56 @@ mod tests {
 
     #[test]
     fn reset_clears_all_state() {
-        let mut state = QueryHistoryPickerState {
-            entries: vec![make_entry("SELECT 1")],
-            selected: 5,
-            scroll_offset: 3,
-            ..Default::default()
-        };
-        state.filter_input.set_content("test".to_string());
+        let mut state = make_state(vec![make_entry("SELECT 1")]);
+        state.insert_filter_str("test");
+        state.set_pane_height(3);
+        state.picker.set_selection(5);
 
         state.reset();
 
         assert!(state.entries.is_empty());
-        assert_eq!(state.filter_input.content(), "");
-        assert_eq!(state.selected, 0);
-        assert_eq!(state.scroll_offset, 0);
+        assert_eq!(state.filter_input().content(), "");
+        assert_eq!(state.selected(), 0);
+        assert_eq!(state.scroll_offset(), 0);
     }
 
-    #[rstest]
-    #[case(&[], 5, 0)]
-    #[case(&["SELECT 1", "SELECT 2"], 10, 1)]
-    #[case(&["SELECT 1", "SELECT 2", "SELECT 3"], 1, 1)]
-    fn clamped_selected_returns_valid_index(
-        #[case] queries: &[&str],
-        #[case] selected: usize,
-        #[case] expected: usize,
-    ) {
-        let state = QueryHistoryPickerState {
-            entries: queries.iter().map(|query| make_entry(query)).collect(),
-            selected,
-            ..Default::default()
-        };
+    #[test]
+    fn clamped_selected_with_empty_entries() {
+        let mut state = QueryHistoryPickerState::default();
+        state.picker.set_selection(5);
 
-        assert_eq!(state.clamped_selected(), expected);
+        assert_eq!(state.clamped_selected(), 0);
+    }
+
+    #[test]
+    fn clamped_selected_clamps_to_last_index() {
+        let mut state = make_state(vec![make_entry("SELECT 1"), make_entry("SELECT 2")]);
+        state.picker.set_selection(10);
+
+        assert_eq!(state.clamped_selected(), 1);
+    }
+
+    #[test]
+    fn clamped_selected_preserves_valid_selection() {
+        let mut state = make_state(vec![
+            make_entry("SELECT 1"),
+            make_entry("SELECT 2"),
+            make_entry("SELECT 3"),
+        ]);
+        state.picker.set_selection(1);
+
+        assert_eq!(state.clamped_selected(), 1);
     }
 
     #[test]
     fn select_next_updates_scroll_offset() {
-        let mut state = QueryHistoryPickerState {
-            entries: vec![
-                make_entry("SELECT 1"),
-                make_entry("SELECT 2"),
-                make_entry("SELECT 3"),
-                make_entry("SELECT 4"),
-            ],
-            pane_height: 2,
-            ..Default::default()
-        };
+        let mut state = make_state(vec![
+            make_entry("SELECT 1"),
+            make_entry("SELECT 2"),
+            make_entry("SELECT 3"),
+            make_entry("SELECT 4"),
+        ]);
+        state.set_pane_height(2);
 
         state.select_next();
         state.select_next();
@@ -370,18 +339,14 @@ mod tests {
 
     #[test]
     fn select_previous_updates_scroll_offset() {
-        let mut state = QueryHistoryPickerState {
-            entries: vec![
-                make_entry("SELECT 1"),
-                make_entry("SELECT 2"),
-                make_entry("SELECT 3"),
-                make_entry("SELECT 4"),
-            ],
-            selected: 3,
-            scroll_offset: 2,
-            pane_height: 2,
-            ..Default::default()
-        };
+        let mut state = make_state(vec![
+            make_entry("SELECT 1"),
+            make_entry("SELECT 2"),
+            make_entry("SELECT 3"),
+            make_entry("SELECT 4"),
+        ]);
+        state.set_pane_height(2);
+        state.picker.set_selection(3);
 
         state.select_previous();
         state.select_previous();
@@ -392,12 +357,9 @@ mod tests {
 
     #[test]
     fn select_previous_starts_from_clamped_selection() {
-        let mut state = QueryHistoryPickerState {
-            entries: vec![make_entry("SELECT 1"), make_entry("SELECT 2")],
-            selected: 10,
-            pane_height: 5,
-            ..Default::default()
-        };
+        let mut state = make_state(vec![make_entry("SELECT 1"), make_entry("SELECT 2")]);
+        state.set_pane_height(5);
+        state.picker.set_selection(10);
 
         state.select_previous();
 
@@ -408,7 +370,7 @@ mod tests {
     #[test]
     fn no_matches_returns_empty() {
         let mut state = make_state(vec![make_entry("SELECT 1")]);
-        state.filter_input.set_content("xyz_no_match".to_string());
+        state.insert_filter_str("xyz_no_match");
 
         let grouped = state.grouped_filtered_entries();
 
@@ -477,7 +439,9 @@ mod tests {
                 make_entry("SELECT * FROM users"),
                 make_entry("SELECT * FROM users"),
             ]);
-            state.filter_input.set_content("users".to_string());
+            state
+                .picker
+                .edit_filter(|input| input.set_content("users".to_string()));
 
             let grouped = state.grouped_filtered_entries();
 
@@ -494,7 +458,9 @@ mod tests {
                 make_entry("INSERT INTO orders VALUES (1)"),
                 make_entry("SELECT * FROM users WHERE id=1"),
             ]);
-            state.filter_input.set_content("users".to_string());
+            state
+                .picker
+                .edit_filter(|input| input.set_content("users".to_string()));
 
             let grouped = state.grouped_filtered_entries();
 
@@ -515,15 +481,12 @@ mod tests {
 
         #[test]
         fn clamped_selected_uses_grouped_count() {
-            let state = QueryHistoryPickerState {
-                entries: vec![
-                    make_entry("SELECT 1"),
-                    make_entry("SELECT 1"),
-                    make_entry("SELECT 1"),
-                ],
-                selected: 5,
-                ..Default::default()
-            };
+            let mut state = make_state(vec![
+                make_entry("SELECT 1"),
+                make_entry("SELECT 1"),
+                make_entry("SELECT 1"),
+            ]);
+            state.picker.set_selection(5);
 
             assert_eq!(state.clamped_selected(), 0);
         }

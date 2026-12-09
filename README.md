@@ -1,10 +1,10 @@
 # sabiql
-![hero](https://github.com/user-attachments/assets/745ab18f-915c-4017-81a6-465c5c5ee11c)
 
 Fast, safe-by-design, Vim-first DB TUI with ER diagrams.
 
-[![CI](https://github.com/riii111/sabiql/actions/workflows/ci.yml/badge.svg)](https://github.com/riii111/sabiql/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+![Inspecting a PostgreSQL table, previewing an edit, querying stock, and opening an ER diagram in sabiql](assets/demo/tour/shop-rhythm.gif)
+
+For the demo icons, use a Nerd Font Mono in your terminal and select **Nerd Font** in sabiql’s icon settings (`,` → **Icons**).
 
 ## Concept
 
@@ -18,14 +18,12 @@ Safety follows a plan-before-apply flow familiar from Terraform: inline edits an
 
 ## Features
 
-![hero_1000_20fps](https://github.com/user-attachments/assets/06e1900d-b044-4f29-a2a8-7d7bab5bd3a1)
-
 - **Browse and inspect** — Find tables with fuzzy search, inspect columns, constraints, indexes, foreign keys, triggers, and DDL
 - **Run SQL** — Write ad-hoc queries with completion for tables, columns, and keywords, then recall them from query history
 - **Edit with previews** — Update cells or delete rows only after reviewing the SQL and its risk level
 - **Browse in read-only mode** (`Ctrl+R`) — Block writes while investigating data
 - **Analyze queries** — View and compare PostgreSQL or MySQL execution plans, or inspect SQLite query plans
-- **Work with data** — Copy cell values, export CSV, and inspect or edit PostgreSQL and MySQL JSON documents
+- **Work with data** — Copy cell values, export the shown result to CSV, and inspect or edit PostgreSQL and MySQL JSON documents
 - **Visualize relationships** — Generate PostgreSQL and MySQL ER diagrams with Graphviz and open them in your browser
 
 Press `?` inside sabiql to see all commands and keybindings.
@@ -110,6 +108,8 @@ follow their normal persistence behavior.
 Use `Ctrl+R` before browsing data when you want to block writes. Press `?` for help, or open Settings with `,` to change the theme and keymap.
 
 Copying automatically chooses the local clipboard or your SSH terminal. Open Settings with `,` and choose **Clipboard** to change the destination without restarting. Your terminal and any multiplexer must support and allow OSC 52; sending a value does not confirm clipboard acceptance.
+
+To change icons, open Settings with `,`, use `Tab` to reach **Icons**, select a mode with `j` or `k`, and press `Enter` to save. Choose **Nerd Font** with a [Nerd Font Mono](https://www.nerdfonts.com/) configured in your terminal, **Unicode** (the default) for standard symbols, **ASCII** for letter and punctuation markers, or **Off** for text-only labels.
 
 ### Saved passwords
 

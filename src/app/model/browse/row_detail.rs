@@ -1,4 +1,7 @@
+use std::collections::HashSet;
+
 use crate::domain::QueryValue;
+use crate::model::shared::scroll::ScrollOffset;
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
@@ -6,8 +9,10 @@ use unicode_width::UnicodeWidthStr;
 pub struct RowDetailState {
     display_text: String,
     json_text: String,
-    scroll_offset: usize,
-    horizontal_offset: usize,
+    line_count: usize,
+    content_width: usize,
+    scroll_offset: ScrollOffset,
+    horizontal_offset: ScrollOffset,
     active: bool,
 }
 
@@ -21,13 +26,7 @@ impl RowDetailState {
         ))
         .unwrap_or_else(|_| "{}".to_string());
 
-        Self {
-            display_text,
-            json_text,
-            scroll_offset: 0,
-            horizontal_offset: 0,
-            active: true,
-        }
+        Self::from_text(display_text, json_text)
     }
 
     pub fn open_with_values(columns: &[String], values: &[QueryValue]) -> Self {
@@ -39,12 +38,24 @@ impl RowDetailState {
         let json_text =
             serde_json::to_string_pretty(&row_json(columns, values.iter().map(sqlite_json_value)))
                 .unwrap_or_else(|_| "{}".to_string());
+        Self::from_text(display_text, json_text)
+    }
+
+    fn from_text(display_text: String, json_text: String) -> Self {
+        let mut line_count = 0;
+        let mut content_width = 0;
+        for line in display_text.lines() {
+            line_count += 1;
+            content_width = content_width.max(UnicodeWidthStr::width(line));
+        }
+
         Self {
             display_text,
             json_text,
-            scroll_offset: 0,
-            horizontal_offset: 0,
+            line_count,
+            content_width,
             active: true,
+            ..Self::default()
         }
     }
 
@@ -73,11 +84,11 @@ impl RowDetailState {
     }
 
     pub fn scroll_offset(&self) -> usize {
-        self.scroll_offset
+        self.scroll_offset.get()
     }
 
     pub fn horizontal_offset(&self) -> usize {
-        self.horizontal_offset
+        self.horizontal_offset.get()
     }
 
     pub fn max_scroll(&self, visible_rows: usize) -> usize {
@@ -89,48 +100,44 @@ impl RowDetailState {
     }
 
     pub fn scroll_up_by(&mut self, delta: usize) {
-        self.scroll_offset = self.scroll_offset.saturating_sub(delta);
+        self.scroll_offset.backward(delta);
     }
 
     pub fn scroll_down_by(&mut self, delta: usize, visible_rows: usize) {
-        self.scroll_offset = (self.scroll_offset + delta).min(self.max_scroll(visible_rows));
+        let max = self.max_scroll(visible_rows);
+        self.scroll_offset.forward(delta, max);
     }
 
     pub fn scroll_to_start(&mut self) {
-        self.scroll_offset = 0;
+        self.scroll_offset.set(0);
     }
 
     pub fn scroll_to_end(&mut self, visible_rows: usize) {
-        self.scroll_offset = self.max_scroll(visible_rows);
+        self.scroll_offset.set(self.max_scroll(visible_rows));
     }
 
     pub fn scroll_left_by(&mut self, delta: usize) {
-        self.horizontal_offset = self.horizontal_offset.saturating_sub(delta);
+        self.horizontal_offset.backward(delta);
     }
 
     pub fn scroll_right_by(&mut self, delta: usize, visible_columns: usize) {
-        self.horizontal_offset =
-            (self.horizontal_offset + delta).min(self.max_horizontal_scroll(visible_columns));
+        let max = self.max_horizontal_scroll(visible_columns);
+        self.horizontal_offset.forward(delta, max);
     }
 
     pub fn clamp_scroll(&mut self, visible_rows: usize, visible_columns: usize) {
-        self.scroll_offset = self.scroll_offset.min(self.max_scroll(visible_rows));
-        self.horizontal_offset = self
-            .horizontal_offset
-            .min(self.max_horizontal_scroll(visible_columns));
+        let max_vertical = self.max_scroll(visible_rows);
+        let max_horizontal = self.max_horizontal_scroll(visible_columns);
+        self.scroll_offset.clamp(max_vertical);
+        self.horizontal_offset.clamp(max_horizontal);
     }
 
     pub fn line_count(&self) -> usize {
-        self.display_text.lines().count().max(1)
+        self.line_count.max(1)
     }
 
     pub fn content_width(&self) -> usize {
-        self.display_text
-            .lines()
-            .map(UnicodeWidthStr::width)
-            .max()
-            .unwrap_or(1)
-            .max(1)
+        self.content_width.max(1)
     }
 
     pub fn content_for_yank(&self) -> String {
@@ -157,11 +164,8 @@ fn row_json<I>(columns: &[String], values: I) -> Value
 where
     I: IntoIterator<Item = Value>,
 {
-    if columns
-        .iter()
-        .enumerate()
-        .any(|(index, column)| columns[..index].contains(column))
-    {
+    let mut names = HashSet::with_capacity(columns.len());
+    if columns.iter().any(|column| !names.insert(column)) {
         Value::Array(
             columns
                 .iter()
@@ -205,6 +209,7 @@ mod tests {
 
         assert!(state.content().contains("count\n  42"));
         assert!(state.json_for_yank().contains("\"count\": 42"));
+        assert!(state.content_for_yank().contains("count\n  42"));
     }
 
     #[test]
@@ -246,6 +251,11 @@ mod tests {
         state.scroll_right_by(usize::MAX, 5);
 
         assert_eq!(state.horizontal_offset(), 3);
+        assert_eq!(state.line_count(), 3);
+
+        state.close();
+        assert_eq!(state.line_count(), 1);
+        assert_eq!(state.content_width(), 1);
     }
 
     #[test]
@@ -292,6 +302,9 @@ mod tests {
                 QueryValue::Blob(vec![0xAB, 0xCD]),
             ],
         );
+
+        assert_eq!(state.line_count(), 8);
+        assert_eq!(state.content_width(), "  BLOB (2 bytes) AB CD".len());
 
         assert_eq!(
             state.json_for_yank(),

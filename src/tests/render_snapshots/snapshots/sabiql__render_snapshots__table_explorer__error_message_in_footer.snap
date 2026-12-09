@@ -1,0 +1,5 @@
+---
+source: src/tests/render_snapshots/table_explorer.rs
+expression: output
+---
+Connection failed: timeout

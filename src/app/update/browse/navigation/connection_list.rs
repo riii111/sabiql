@@ -1,115 +1,113 @@
-use std::time::Instant;
+use std::sync::Arc;
 
 use crate::cmd::effect::Effect;
+use crate::domain::connection::ConnectionEndpoint;
 use crate::model::app_state::AppState;
 use crate::model::shared::input_mode::InputMode;
-use crate::update::action::{Action, ConnectionsLoadedPayload, ListMotion, ListTarget};
-use crate::update::dispatch_result::DispatchResult;
+use crate::update::action::{ConnectionTarget, ConnectionsLoadedPayload, ListMotion};
+use crate::update::connection::lifecycle::switch_connection;
 
-pub(in crate::update) fn reduce_connection_list(
+pub(in crate::update) fn list_select_connection_list(
     state: &mut AppState,
-    action: &Action,
-    _now: Instant,
-) -> DispatchResult {
-    match action {
-        Action::ListSelect {
-            target: ListTarget::ConnectionList,
-            motion: ListMotion::Next,
-        } => {
+    motion: ListMotion,
+) -> Vec<Effect> {
+    match motion {
+        ListMotion::Next => {
             let len = state.connection_list_items().len();
             let next = state.ui.connection_list_selected() + 1;
             if next < len {
                 state.ui.set_connection_list_selection(Some(next));
             }
-            DispatchResult::handled()
         }
-        Action::ListSelect {
-            target: ListTarget::ConnectionList,
-            motion: ListMotion::Previous,
-        } => {
+        ListMotion::Previous => {
             if state.ui.connection_list_selected() > 0 {
                 state
                     .ui
                     .set_connection_list_selection(Some(state.ui.connection_list_selected() - 1));
             }
-            DispatchResult::handled()
         }
-        Action::ConnectionsLoaded(ConnectionsLoadedPayload {
-            profiles,
-            services,
-            profile_load_warning,
-            service_load_warning,
-        }) => {
-            let mut sorted = profiles.clone();
-            sorted.sort_by(|a, b| {
-                a.display_name()
-                    .to_lowercase()
-                    .cmp(&b.display_name().to_lowercase())
-            });
-            if profile_load_warning.is_none() {
-                state.set_connections(sorted);
-            }
-            if service_load_warning.is_none() {
-                state.set_service_entries(services.clone());
-            }
+    }
+    vec![]
+}
 
-            if let Some(warning) = profile_load_warning {
-                state.messages.set_error(warning.clone());
-            }
-            if let Some(warning) = service_load_warning {
-                state.messages.set_error(warning.clone());
-            }
+pub(in crate::update) fn connections_loaded(
+    state: &mut AppState,
+    payload: ConnectionsLoadedPayload,
+) -> Vec<Effect> {
+    let ConnectionsLoadedPayload {
+        profiles,
+        services,
+        profile_load_warning,
+        service_load_warning,
+    } = payload;
+    if let Some(warning) = profile_load_warning {
+        state.set_service_entries(services);
+        state.messages.set_error(warning);
+    } else {
+        let mut sorted = profiles;
+        sorted.sort_by_key(|p| p.display_name().to_lowercase());
+        state.set_connections_and_services(sorted, services);
+    }
+    if let Some(warning) = service_load_warning {
+        state.messages.set_error(warning);
+    }
 
-            let list_len = state.connection_list_items().len();
-            if list_len == 0 {
-                state.ui.set_connection_list_selection(Some(0));
-            } else if state.ui.connection_list_selected() >= list_len {
-                state
-                    .ui
-                    .set_connection_list_selection(Some(list_len.saturating_sub(1)));
-            } else {
-                state
-                    .ui
-                    .set_connection_list_selection(Some(state.ui.connection_list_selected()));
-            }
-            DispatchResult::handled()
+    let list_len = state.connection_list_items().len();
+    if list_len == 0 {
+        state.ui.set_connection_list_selection(Some(0));
+    } else if state.ui.connection_list_selected() >= list_len {
+        state
+            .ui
+            .set_connection_list_selection(Some(list_len.saturating_sub(1)));
+    } else {
+        state
+            .ui
+            .set_connection_list_selection(Some(state.ui.connection_list_selected()));
+    }
+    vec![]
+}
+
+pub(in crate::update) fn confirm_connection_selection(state: &mut AppState) -> Vec<Effect> {
+    use crate::model::connection::list::ConnectionListItem;
+    let selected_idx = state.ui.connection_list_selected();
+
+    let target = match state.connection_list_items().get(selected_idx) {
+        Some(ConnectionListItem::Profile(i)) => state
+            .connections()
+            .get(*i)
+            .filter(|c| state.session.active_connection_id() != Some(&c.id))
+            .map(ConnectionTarget::from_profile),
+        Some(ConnectionListItem::Service(i)) => {
+            state
+                .service_entries()
+                .get(*i)
+                .map(|entry| ConnectionTarget {
+                    id: entry.connection_id(),
+                    name: entry.display_name().to_owned(),
+                    endpoint: Arc::new(ConnectionEndpoint::from(entry)),
+                })
         }
-        Action::ConfirmConnectionSelection => {
-            use crate::model::connection::list::ConnectionListItem;
-            let selected_idx = state.ui.connection_list_selected();
+        _ => None,
+    };
 
-            let effect = match state.connection_list_items().get(selected_idx) {
-                Some(ConnectionListItem::Profile(i)) => state
-                    .connections()
-                    .get(*i)
-                    .filter(|c| state.session.active_connection_id() != Some(&c.id))
-                    .map(|_| Effect::SwitchConnection {
-                        connection_index: *i,
-                    }),
-                Some(ConnectionListItem::Service(i)) => {
-                    Some(Effect::SwitchToService { service_index: *i })
-                }
-                _ => None,
-            };
+    state.modal.set_mode(InputMode::Normal);
 
-            state.modal.set_mode(InputMode::Normal);
-
-            match effect {
-                Some(e) => DispatchResult::handled_with(vec![e]),
-                None => DispatchResult::handled(),
-            }
-        }
-
-        _ => DispatchResult::pass(),
+    match target {
+        Some(target) => switch_connection(state, target),
+        None => vec![],
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::connection::{ConnectionId, ConnectionProfile, SslMode};
-    use crate::services::AppServices;
-    use crate::update::browse::navigation::dispatch_navigation;
+    use crate::domain::connection::{
+        ConnectionId, ConnectionProfile, MySqlSslMode, PostgresEndpoint, ServiceEntry, SslMode,
+    };
+    use crate::test_support::endpoint;
+    use crate::update::action::{Action, ListTarget};
+    use crate::update::reducer::route;
+    use std::time::Instant;
 
     fn create_test_profile(name: &str) -> ConnectionProfile {
         ConnectionProfile::new_postgres(
@@ -131,9 +129,9 @@ mod tests {
         state.set_connections(vec![profile.clone()]);
         state.ui.set_connection_list_selection(Some(0));
 
-        reduce_connection_list(
+        route(
             &mut state,
-            &Action::ConnectionsLoaded(ConnectionsLoadedPayload {
+            Action::ConnectionsLoaded(ConnectionsLoadedPayload {
                 profiles: vec![],
                 services: vec![],
                 profile_load_warning: Some(
@@ -163,13 +161,12 @@ mod tests {
             setup_profiles(&mut state, 3);
             state.ui.set_connection_list_selection(Some(0));
 
-            dispatch_navigation(
+            route(
                 &mut state,
-                &Action::ListSelect {
+                Action::ListSelect {
                     target: ListTarget::ConnectionList,
                     motion: ListMotion::Next,
                 },
-                &AppServices::stub(),
                 Instant::now(),
             );
 
@@ -182,13 +179,12 @@ mod tests {
             setup_profiles(&mut state, 2);
             state.ui.set_connection_list_selection(Some(1));
 
-            dispatch_navigation(
+            route(
                 &mut state,
-                &Action::ListSelect {
+                Action::ListSelect {
                     target: ListTarget::ConnectionList,
                     motion: ListMotion::Next,
                 },
-                &AppServices::stub(),
                 Instant::now(),
             );
 
@@ -201,13 +197,12 @@ mod tests {
             setup_profiles(&mut state, 2);
             state.ui.set_connection_list_selection(Some(1));
 
-            dispatch_navigation(
+            route(
                 &mut state,
-                &Action::ListSelect {
+                Action::ListSelect {
                     target: ListTarget::ConnectionList,
                     motion: ListMotion::Previous,
                 },
-                &AppServices::stub(),
                 Instant::now(),
             );
 
@@ -220,13 +215,12 @@ mod tests {
             setup_profiles(&mut state, 1);
             state.ui.set_connection_list_selection(Some(0));
 
-            dispatch_navigation(
+            route(
                 &mut state,
-                &Action::ListSelect {
+                Action::ListSelect {
                     target: ListTarget::ConnectionList,
                     motion: ListMotion::Previous,
                 },
-                &AppServices::stub(),
                 Instant::now(),
             );
 
@@ -236,7 +230,6 @@ mod tests {
 
     mod connections_loaded {
         use super::*;
-        use crate::domain::connection::ServiceEntry;
 
         #[test]
         fn sorts_connections_by_name_case_insensitive() {
@@ -247,15 +240,14 @@ mod tests {
                 create_test_profile("Beta"),
             ];
 
-            dispatch_navigation(
+            route(
                 &mut state,
-                &Action::ConnectionsLoaded(ConnectionsLoadedPayload {
+                Action::ConnectionsLoaded(ConnectionsLoadedPayload {
                     profiles,
                     services: vec![],
                     profile_load_warning: None,
                     service_load_warning: None,
                 }),
-                &AppServices::stub(),
                 Instant::now(),
             );
 
@@ -269,15 +261,14 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             let profiles = vec![create_test_profile("conn1")];
 
-            dispatch_navigation(
+            route(
                 &mut state,
-                &Action::ConnectionsLoaded(ConnectionsLoadedPayload {
+                Action::ConnectionsLoaded(ConnectionsLoadedPayload {
                     profiles,
                     services: vec![],
                     profile_load_warning: None,
                     service_load_warning: None,
                 }),
-                &AppServices::stub(),
                 Instant::now(),
             );
 
@@ -289,9 +280,9 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             let path = std::path::PathBuf::from("/etc/pg_service.conf");
 
-            dispatch_navigation(
+            route(
                 &mut state,
-                &Action::ConnectionsLoaded(ConnectionsLoadedPayload {
+                Action::ConnectionsLoaded(ConnectionsLoadedPayload {
                     profiles: vec![],
                     services: vec![ServiceEntry {
                         service_name: "system".into(),
@@ -300,7 +291,6 @@ mod tests {
                     profile_load_warning: None,
                     service_load_warning: None,
                 }),
-                &AppServices::stub(),
                 Instant::now(),
             );
 
@@ -311,15 +301,14 @@ mod tests {
         fn service_load_warning_sets_error_message() {
             let mut state = AppState::new("test".to_string());
 
-            dispatch_navigation(
+            route(
                 &mut state,
-                &Action::ConnectionsLoaded(ConnectionsLoadedPayload {
+                Action::ConnectionsLoaded(ConnectionsLoadedPayload {
                     profiles: vec![],
                     services: vec![],
                     profile_load_warning: None,
                     service_load_warning: Some("parse error at line 5".to_string()),
                 }),
-                &AppServices::stub(),
                 Instant::now(),
             );
 
@@ -329,7 +318,6 @@ mod tests {
 
     mod confirm_connection_selection {
         use super::*;
-        use crate::domain::DatabaseType;
 
         fn create_test_profile_with_id(name: &str, id: ConnectionId) -> ConnectionProfile {
             ConnectionProfile::with_id_postgres(
@@ -346,79 +334,81 @@ mod tests {
         }
 
         #[test]
-        fn different_connection_dispatches_switch_effect() {
+        fn service_entry_switches_to_service_endpoint() {
             let mut state = AppState::new("test".to_string());
-            let active_id = ConnectionId::new();
-            let other_id = ConnectionId::new();
+            state.set_service_entries(vec![ServiceEntry {
+                source_path: "/etc/pg_service.conf".into(),
+                service_name: "analytics".to_string(),
+            }]);
+            let expected_id = state.service_entries()[0].connection_id();
+            state.ui.set_connection_list_selection(Some(0));
 
-            state.set_connections(vec![
-                create_test_profile_with_id("active", active_id.clone()),
-                create_test_profile_with_id("other", other_id),
-            ]);
-            state.session.activate_connection_with_dsn(
-                &active_id,
-                "active",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/test",
-            );
-            state.ui.set_connection_list_selection(Some(1));
-
-            let effects = dispatch_navigation(
+            let effects = route(
                 &mut state,
-                &Action::ConfirmConnectionSelection,
-                &AppServices::stub(),
+                Action::ConfirmConnectionSelection,
                 Instant::now(),
-            )
-            .unwrap();
+            );
 
-            assert_eq!(effects.len(), 1);
+            assert_eq!(state.session.active_connection_id(), Some(&expected_id));
+            assert_eq!(state.session.active_connection_name(), Some("analytics"));
             assert!(matches!(
-                &effects[0],
-                Effect::SwitchConnection {
-                    connection_index: 1
-                }
+                effects.as_slice(),
+                [Effect::CancelTrackedTasks, Effect::FetchMetadata { endpoint, .. }]
+                    if **endpoint
+                        == ConnectionEndpoint::PostgreSQL(PostgresEndpoint::Service(
+                            "analytics".to_string()
+                        ))
             ));
         }
 
         #[test]
-        fn stays_on_same_connection_returns_to_tables() {
+        fn mysql_profile_without_database_keeps_current_tasks() {
             let mut state = AppState::new("test".to_string());
             let active_id = ConnectionId::new();
-
-            state.set_connections(vec![create_test_profile_with_id(
-                "active",
-                active_id.clone(),
-            )]);
-            state.session.activate_connection_with_dsn(
-                &active_id,
-                "active",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/test",
-            );
-            state.ui.set_connection_list_selection(Some(0));
-
-            let effects = dispatch_navigation(
-                &mut state,
-                &Action::ConfirmConnectionSelection,
-                &AppServices::stub(),
-                Instant::now(),
+            let mysql = ConnectionProfile::new_mysql(
+                "mysql",
+                "localhost",
+                3306,
+                None,
+                "user",
+                "password",
+                MySqlSslMode::Required,
             )
             .unwrap();
+            state.set_connections(vec![
+                create_test_profile_with_id("active", active_id.clone()),
+                mysql,
+            ]);
+            state.session.activate_connection(
+                &active_id,
+                "active",
+                &endpoint::postgres("postgres://localhost/test"),
+            );
+            state.ui.set_connection_list_selection(Some(1));
+
+            let effects = route(
+                &mut state,
+                Action::ConfirmConnectionSelection,
+                Instant::now(),
+            );
 
             assert!(effects.is_empty());
+            assert_eq!(state.session.active_connection_id(), Some(&active_id));
+            assert_eq!(
+                state.messages.last_error.as_deref(),
+                Some("MySQL connection field `database` is required")
+            );
         }
 
         #[test]
         fn empty_connections_returns_empty_effects() {
             let mut state = AppState::new("test".to_string());
 
-            let effects = dispatch_navigation(
+            let effects = route(
                 &mut state,
-                &Action::ConfirmConnectionSelection,
-                &AppServices::stub(),
+                Action::ConfirmConnectionSelection,
                 Instant::now(),
-            )
-            .unwrap();
+            );
 
             assert!(effects.is_empty());
         }
@@ -433,27 +423,26 @@ mod tests {
                 create_test_profile_with_id("active", active_id.clone()),
                 create_test_profile_with_id("other", other_id),
             ]);
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &active_id,
                 "active",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/test",
+                &endpoint::postgres("postgres://localhost/test"),
             );
             state.modal.set_mode(InputMode::ConnectionSelector);
             state.ui.set_connection_list_selection(Some(1));
 
-            let effects = dispatch_navigation(
+            let effects = route(
                 &mut state,
-                &Action::ConfirmConnectionSelection,
-                &AppServices::stub(),
+                Action::ConfirmConnectionSelection,
                 Instant::now(),
-            )
-            .unwrap();
+            );
 
             assert_eq!(state.input_mode(), InputMode::Normal);
-            assert!(effects
-                .iter()
-                .any(|e| matches!(e, Effect::SwitchConnection { connection_index } if *connection_index == 1)));
+            assert!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::FetchMetadata { .. }))
+            );
         }
 
         #[test]
@@ -465,22 +454,19 @@ mod tests {
                 "active",
                 active_id.clone(),
             )]);
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &active_id,
                 "active",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/test",
+                &endpoint::postgres("postgres://localhost/test"),
             );
             state.modal.set_mode(InputMode::ConnectionSelector);
             state.ui.set_connection_list_selection(Some(0));
 
-            let effects = dispatch_navigation(
+            let effects = route(
                 &mut state,
-                &Action::ConfirmConnectionSelection,
-                &AppServices::stub(),
+                Action::ConfirmConnectionSelection,
                 Instant::now(),
-            )
-            .unwrap();
+            );
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(effects.is_empty());

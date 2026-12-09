@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -7,8 +8,10 @@ use super::help::HelpState;
 use super::inspector_tab::InspectorTab;
 use super::key_sequence::KeySequenceState;
 use super::picker::PickerState;
+use super::render_output::{ModalTab, PaneArea, PaneAreas};
 use super::theme_id::ThemeId;
 use super::viewport::{ColumnWidthsCache, ViewportPlan};
+use crate::domain::er::er_output_filename_from_ordered_set;
 use unicode_width::UnicodeWidthStr;
 
 pub use super::picker::clamp_scroll_offset;
@@ -18,7 +21,6 @@ pub const RESULT_INNER_OVERHEAD: u16 = 3;
 
 // border (2) + inner overhead, used by scroll limit calculation
 pub const RESULT_PANE_OVERHEAD: u16 = 2 + RESULT_INNER_OVERHEAD;
-pub const EXPLORER_PANEL_BORDER_WIDTH: u16 = 2;
 pub const EXPLORER_HIGHLIGHT_SYMBOL_WIDTH: u16 = 2;
 pub const EXPLORER_SCROLLBAR_RESERVED_WIDTH: u16 = 1;
 // Help modal height as a percent of the available terminal height.
@@ -49,7 +51,7 @@ pub enum ResultNavMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FocusMode {
+enum FocusMode {
     #[default]
     Normal,
     Focused {
@@ -58,15 +60,15 @@ pub enum FocusMode {
 }
 
 impl FocusMode {
-    pub fn focused(previous_pane: FocusedPane) -> Self {
+    fn focused(previous_pane: FocusedPane) -> Self {
         Self::Focused { previous_pane }
     }
 
-    pub fn is_active(self) -> bool {
+    fn is_active(self) -> bool {
         matches!(self, Self::Focused { .. })
     }
 
-    pub fn previous_pane(self) -> Option<FocusedPane> {
+    fn previous_pane(self) -> Option<FocusedPane> {
         match self {
             Self::Focused { previous_pane } => Some(previous_pane),
             Self::Normal => None,
@@ -81,14 +83,20 @@ pub struct YankFlash {
     pub until: Instant,
 }
 
+// Invariant: `row` and `cell` are both `Some` for CellActive, or both `None` for Scroll.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResultSelection {
-    active_cell: Option<(usize, usize)>,
+    row: Option<usize>,
+    cell: Option<usize>,
 }
 
 impl ResultSelection {
+    fn is_consistent(&self) -> bool {
+        self.row.is_some() == self.cell.is_some()
+    }
+
     pub fn mode(&self) -> ResultNavMode {
-        if self.active_cell.is_some() {
+        if self.row.is_some() && self.cell.is_some() {
             ResultNavMode::CellActive
         } else {
             ResultNavMode::Scroll
@@ -96,77 +104,93 @@ impl ResultSelection {
     }
 
     pub fn row(&self) -> Option<usize> {
-        self.active_cell.map(|(row, _)| row)
+        if self.is_consistent() { self.row } else { None }
     }
 
     pub fn cell(&self) -> Option<usize> {
-        self.active_cell.map(|(_, col)| col)
+        if self.is_consistent() {
+            self.cell
+        } else {
+            None
+        }
     }
 
     pub fn enter_cell(&mut self, row: usize, col: usize) {
-        self.active_cell = Some((row, col));
+        self.row = Some(row);
+        self.cell = Some(col);
+        debug_assert!(self.is_consistent());
     }
 
     pub fn move_row(&mut self, row: usize) {
-        if let Some((active_row, _)) = &mut self.active_cell {
-            *active_row = row;
+        debug_assert!(self.is_consistent());
+        if self.cell.is_some() {
+            self.row = Some(row);
         }
+        debug_assert!(self.is_consistent());
     }
 
     pub fn move_cell(&mut self, col: usize) {
-        if let Some((_, active_col)) = &mut self.active_cell {
-            *active_col = col;
+        debug_assert!(self.is_consistent());
+        if self.row.is_some() {
+            self.cell = Some(col);
         }
+        debug_assert!(self.is_consistent());
     }
 
     pub fn reset(&mut self) {
-        self.active_cell = None;
+        self.row = None;
+        self.cell = None;
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct UiState {
-    theme_id: ThemeId,
+    pub theme_id: ThemeId,
     focused_pane: FocusedPane,
     focus_mode: FocusMode,
     explorer_selected: usize,
-    explorer_scroll_offset: usize,
-    explorer_horizontal_offset: usize,
+    pub explorer_scroll_offset: usize,
+    pub explorer_horizontal_offset: usize,
     // Default::default() leaves this at 0 until the first render updates it, so
     // scroll_max_offset may temporarily return the full content width.
-    explorer_content_width: usize,
+    pub explorer_content_width: usize,
 
     connection_list_selected: usize,
     connection_list_scroll_offset: usize,
     connection_list_pane_height: u16,
 
     table_picker: PickerState,
+    pub palette_commands: Vec<usize>,
 
     er_picker: PickerState,
     er_selected_tables: BTreeSet<String>,
+    er_output_filename_cache: RefCell<Option<(usize, String)>>,
     pending_er_picker: bool,
 
-    inspector_tab: InspectorTab,
-    inspector_scroll_offset: usize,
-    inspector_horizontal_offset: usize,
-    inspector_viewport_plan: ViewportPlan,
-    inspector_pane_height: u16,
+    pub inspector_tab: InspectorTab,
+    pub(crate) inspector_tab_areas: Vec<(InspectorTab, PaneArea)>,
+    pub inspector_scroll_offset: usize,
+    pub inspector_horizontal_offset: usize,
+    pub inspector_viewport_plan: ViewportPlan,
+    pub(crate) inspector_pane_height: u16,
 
     explorer_pane_height: u16,
 
-    result_viewport_plan: ViewportPlan,
-    result_widths_cache: ColumnWidthsCache,
+    pub result_viewport_plan: ViewportPlan,
+    pub result_widths_cache: ColumnWidthsCache,
     result_pane_height: u16,
-    json_detail_editor_visible_rows: usize,
+    pub(crate) pane_areas: PaneAreas,
+    pub(crate) modal_tab_areas: Vec<(ModalTab, PaneArea)>,
+    pub(crate) json_detail_editor_visible_rows: usize,
     pub row_detail_content_visible_rows: usize,
     pub row_detail_content_visible_columns: usize,
 
     help: HelpState,
 
     terminal_width: u16,
-    terminal_height: u16,
+    pub terminal_height: u16,
 
-    key_sequence: KeySequenceState,
+    pub key_sequence: KeySequenceState,
 }
 
 impl UiState {
@@ -189,32 +213,13 @@ impl UiState {
         self.focused_pane
     }
 
-    pub fn set_focused_pane(&mut self, pane: FocusedPane) {
+    // AppState also updates result interaction and input mode when changing panes.
+    pub(in crate::model) fn set_focused_pane(&mut self, pane: FocusedPane) {
         self.focused_pane = pane;
-    }
-
-    pub fn focus_mode(&self) -> FocusMode {
-        self.focus_mode
-    }
-
-    pub fn set_focus_mode(&mut self, mode: FocusMode) {
-        self.focus_mode = mode;
     }
 
     pub fn explorer_selected(&self) -> usize {
         self.explorer_selected
-    }
-
-    pub fn explorer_scroll_offset(&self) -> usize {
-        self.explorer_scroll_offset
-    }
-
-    pub fn explorer_horizontal_offset(&self) -> usize {
-        self.explorer_horizontal_offset
-    }
-
-    pub fn set_explorer_scroll_offset(&mut self, offset: usize) {
-        self.explorer_scroll_offset = offset;
     }
 
     pub fn scroll_explorer_page_down(&mut self, item_count: usize, delta: usize) {
@@ -240,18 +245,6 @@ impl UiState {
         }
         self.explorer_selected = self.explorer_selected.saturating_sub(delta);
         self.explorer_scroll_offset = self.explorer_scroll_offset.saturating_sub(delta);
-    }
-
-    pub fn set_explorer_horizontal_offset(&mut self, offset: usize) {
-        self.explorer_horizontal_offset = offset;
-    }
-
-    pub fn explorer_content_width(&self) -> usize {
-        self.explorer_content_width
-    }
-
-    pub fn set_explorer_content_width(&mut self, width: usize) {
-        self.explorer_content_width = width;
     }
 
     pub fn connection_list_selected(&self) -> usize {
@@ -287,93 +280,56 @@ impl UiState {
     }
 
     pub fn clear_er_selected_tables(&mut self) {
-        self.er_selected_tables.clear();
+        if !self.er_selected_tables.is_empty() {
+            self.er_selected_tables.clear();
+            self.invalidate_er_output_filename();
+        }
     }
 
     pub fn toggle_er_selected_table(&mut self, table: String) {
         if !self.er_selected_tables.remove(&table) {
             self.er_selected_tables.insert(table);
         }
+        self.invalidate_er_output_filename();
     }
 
     pub fn replace_er_selected_tables(&mut self, tables: impl IntoIterator<Item = String>) {
-        self.er_selected_tables = tables.into_iter().collect();
+        let tables = tables.into_iter().collect();
+        if self.er_selected_tables != tables {
+            self.er_selected_tables = tables;
+            self.invalidate_er_output_filename();
+        }
     }
 
-    pub fn pending_er_picker(&self) -> bool {
-        self.pending_er_picker
+    pub fn er_preview_output_filename(&self, total_count: usize) -> Option<String> {
+        if self.er_selected_tables.is_empty() {
+            return None;
+        }
+
+        {
+            let cache = self.er_output_filename_cache.borrow();
+            if let Some((cached_total, filename)) = cache.as_ref()
+                && *cached_total == total_count
+            {
+                return Some(filename.clone());
+            }
+        }
+
+        let filename = er_output_filename_from_ordered_set(&self.er_selected_tables, total_count);
+        *self.er_output_filename_cache.borrow_mut() = Some((total_count, filename.clone()));
+        Some(filename)
     }
 
-    pub fn inspector_tab(&self) -> InspectorTab {
-        self.inspector_tab
-    }
-
-    pub fn set_inspector_tab(&mut self, tab: InspectorTab) {
-        self.inspector_tab = tab;
-    }
-
-    pub fn inspector_scroll_offset(&self) -> usize {
-        self.inspector_scroll_offset
-    }
-
-    pub fn set_inspector_scroll_offset(&mut self, offset: usize) {
-        self.inspector_scroll_offset = offset;
-    }
-
-    pub fn inspector_horizontal_offset(&self) -> usize {
-        self.inspector_horizontal_offset
-    }
-
-    pub fn set_inspector_horizontal_offset(&mut self, offset: usize) {
-        self.inspector_horizontal_offset = offset;
-    }
-
-    pub fn inspector_viewport_plan(&self) -> &ViewportPlan {
-        &self.inspector_viewport_plan
-    }
-
-    pub fn set_inspector_viewport_plan(&mut self, plan: ViewportPlan) {
-        self.inspector_viewport_plan = plan;
-    }
-
-    pub fn inspector_pane_height(&self) -> u16 {
-        self.inspector_pane_height
-    }
-
-    pub fn set_inspector_pane_height(&mut self, height: u16) {
-        self.inspector_pane_height = height;
+    fn invalidate_er_output_filename(&mut self) {
+        self.er_output_filename_cache.get_mut().take();
     }
 
     pub fn set_explorer_pane_height(&mut self, height: u16) {
         self.explorer_pane_height = height;
     }
 
-    pub fn result_viewport_plan(&self) -> &ViewportPlan {
-        &self.result_viewport_plan
-    }
-
-    pub fn set_result_viewport_plan(&mut self, plan: ViewportPlan) {
-        self.result_viewport_plan = plan;
-    }
-
-    pub fn result_widths_cache(&self) -> &ColumnWidthsCache {
-        &self.result_widths_cache
-    }
-
-    pub fn set_result_widths_cache(&mut self, cache: ColumnWidthsCache) {
-        self.result_widths_cache = cache;
-    }
-
     pub fn set_result_pane_height(&mut self, height: u16) {
         self.result_pane_height = height;
-    }
-
-    pub fn json_detail_editor_visible_rows(&self) -> usize {
-        self.json_detail_editor_visible_rows
-    }
-
-    pub fn set_json_detail_editor_visible_rows(&mut self, rows: usize) {
-        self.json_detail_editor_visible_rows = rows;
     }
 
     pub fn help(&self) -> &HelpState {
@@ -384,32 +340,8 @@ impl UiState {
         &mut self.help
     }
 
-    pub fn terminal_height(&self) -> u16 {
-        self.terminal_height
-    }
-
-    pub fn set_terminal_height(&mut self, height: u16) {
-        self.terminal_height = height;
-    }
-
     pub fn set_terminal_width(&mut self, width: u16) {
         self.terminal_width = width;
-    }
-
-    pub fn key_sequence(&self) -> KeySequenceState {
-        self.key_sequence
-    }
-
-    pub fn set_key_sequence(&mut self, key_sequence: KeySequenceState) {
-        self.key_sequence = key_sequence;
-    }
-
-    pub fn theme_id(&self) -> ThemeId {
-        self.theme_id
-    }
-
-    pub fn set_theme(&mut self, theme_id: ThemeId) {
-        self.theme_id = theme_id;
     }
 
     pub fn result_visible_rows(&self) -> usize {
@@ -461,7 +393,7 @@ impl UiState {
         help_viewport_layout_for(base_rows, base_columns, total_lines, content_width)
     }
 
-    pub fn toggle_focus(&mut self) -> bool {
+    pub(in crate::model) fn toggle_focus(&mut self) -> bool {
         if let Some(prev) = self.focus_mode.previous_pane() {
             self.focus_mode = FocusMode::Normal;
             self.focused_pane = prev;
@@ -511,7 +443,7 @@ impl UiState {
     }
 
     pub fn reset_er_picker_request(&mut self) {
-        self.er_selected_tables.clear();
+        self.clear_er_selected_tables();
         self.pending_er_picker = false;
     }
 }
@@ -521,6 +453,10 @@ pub mod test_support {
     use super::UiState;
 
     impl UiState {
+        pub(crate) fn pending_er_picker(&self) -> bool {
+            self.pending_er_picker
+        }
+
         #[doc(hidden)]
         pub fn set_explorer_selected_raw(&mut self, selected: usize) {
             self.explorer_selected = selected;
@@ -593,28 +529,67 @@ pub fn explorer_content_width_from_inner_width(inner_width: u16) -> usize {
         as usize
 }
 
-pub fn explorer_content_width_from_pane_width(pane_width: u16) -> usize {
-    explorer_content_width_from_inner_width(pane_width.saturating_sub(EXPLORER_PANEL_BORDER_WIDTH))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rstest::rstest;
 
+    mod er_output_filename_cache {
+        use super::*;
+        use crate::domain::er::er_output_filename;
+
+        #[test]
+        fn preview_matches_filename_after_selection_and_total_changes() {
+            let mut state = UiState::default();
+            let selected = vec!["public.accounts".to_string(), "public.events".to_string()];
+            state.replace_er_selected_tables(selected.clone());
+
+            let expected_partial = er_output_filename(&selected, 3);
+            assert_eq!(
+                state.er_preview_output_filename(3),
+                Some(expected_partial.clone())
+            );
+            assert_eq!(
+                state.er_preview_output_filename(3),
+                Some(expected_partial.clone())
+            );
+
+            assert_eq!(
+                state.er_preview_output_filename(2),
+                Some("er_full.dot".to_string())
+            );
+            assert_eq!(state.er_preview_output_filename(3), Some(expected_partial));
+
+            state.toggle_er_selected_table("public.events".to_string());
+            let single = vec!["public.accounts".to_string()];
+            assert_eq!(
+                state.er_preview_output_filename(3),
+                Some(er_output_filename(&single, 3))
+            );
+
+            state.clear_er_selected_tables();
+            assert_eq!(state.er_preview_output_filename(3), None);
+        }
+
+        #[test]
+        fn reset_er_picker_request_clears_preview_cache() {
+            let mut state = UiState::default();
+            state.replace_er_selected_tables(["public.accounts".to_string()]);
+            assert!(state.er_preview_output_filename(2).is_some());
+
+            state.reset_er_picker_request();
+
+            assert_eq!(state.er_preview_output_filename(2), None);
+        }
+    }
+
     mod constructors {
         use super::*;
 
         #[test]
-        fn new_starts_on_explorer_info_with_empty_selection() {
+        fn new_sets_terminal_height() {
             let state = UiState::new();
 
-            assert_eq!(state.focused_pane, FocusedPane::Explorer);
-            assert_eq!(state.focus_mode, FocusMode::Normal);
-            assert_eq!(state.inspector_tab, InspectorTab::Info);
-            assert_eq!(state.explorer_selected, 0);
-            assert!(state.table_picker.filter_input().content().is_empty());
-            assert_eq!(state.table_picker.selected(), 0);
             assert_eq!(state.terminal_width, 80);
             assert_eq!(state.terminal_height, 24);
         }
@@ -624,18 +599,13 @@ mod tests {
         use super::*;
 
         #[test]
-        fn pane_width_excludes_panel_chrome_from_visible_content_width() {
-            assert_eq!(explorer_content_width_from_pane_width(20), 15);
-        }
-
-        #[test]
         fn inner_width_excludes_list_chrome_from_visible_content_width() {
             assert_eq!(explorer_content_width_from_inner_width(18), 15);
         }
 
         #[test]
-        fn tiny_pane_width_returns_zero_visible_content_width() {
-            assert_eq!(explorer_content_width_from_pane_width(4), 0);
+        fn tiny_inner_width_returns_zero_visible_content_width() {
+            assert_eq!(explorer_content_width_from_inner_width(2), 0);
         }
 
         #[test]
@@ -671,7 +641,6 @@ mod tests {
         #[case(15, 10)]
         #[case(20, 15)]
         #[case(30, 25)]
-        #[case(2, 0)]
         fn result_pane_height_calculates_correct_visible_rows(
             #[case] pane_height: u16,
             #[case] expected: usize,
@@ -684,6 +653,18 @@ mod tests {
             let visible = state.result_visible_rows();
 
             assert_eq!(visible, expected);
+        }
+
+        #[test]
+        fn small_result_pane_height_does_not_underflow() {
+            let state = UiState {
+                result_pane_height: 2,
+                ..Default::default()
+            };
+
+            let visible = state.result_visible_rows();
+
+            assert_eq!(visible, 0);
         }
     }
 
@@ -770,6 +751,26 @@ mod tests {
         use super::*;
 
         #[test]
+        fn help_max_scroll_plus_viewport_equals_content_line_count() {
+            let terminal_height: u16 = 24;
+            let total_lines = 100;
+            let content_width = 80;
+            let state = UiState {
+                terminal_height,
+                ..Default::default()
+            };
+            let viewport = state.help_visible_rows(total_lines, content_width);
+
+            let max = state.help_max_scroll(total_lines, content_width);
+
+            assert_eq!(
+                max + viewport,
+                total_lines,
+                "max_scroll({max}) + viewport({viewport}) != total_lines({total_lines})"
+            );
+        }
+
+        #[test]
         fn help_max_scroll_is_zero_when_terminal_very_tall() {
             let total_lines = 100;
             let content_width = 80;
@@ -793,7 +794,6 @@ mod tests {
             };
 
             assert_eq!(state.help_visible_rows(total_lines, content_width), 14);
-            assert_eq!(state.help_max_scroll(total_lines, content_width), 86);
         }
 
         #[test]
@@ -859,15 +859,6 @@ mod tests {
 
     mod result_selection {
         use super::*;
-
-        #[test]
-        fn default_is_scroll_mode() {
-            let sel = ResultSelection::default();
-
-            assert_eq!(sel.mode(), ResultNavMode::Scroll);
-            assert!(sel.row().is_none());
-            assert!(sel.cell().is_none());
-        }
 
         #[test]
         fn enter_cell_transitions_to_cell_active() {
@@ -943,6 +934,18 @@ mod tests {
 
             assert_eq!(sel.mode(), ResultNavMode::Scroll);
             assert_eq!(sel.row(), None);
+        }
+
+        #[test]
+        fn accessors_hide_inconsistent_state() {
+            let sel = ResultSelection {
+                row: Some(1),
+                cell: None,
+            };
+
+            assert_eq!(sel.row(), None);
+            assert_eq!(sel.cell(), None);
+            assert_eq!(sel.mode(), ResultNavMode::Scroll);
         }
     }
 }

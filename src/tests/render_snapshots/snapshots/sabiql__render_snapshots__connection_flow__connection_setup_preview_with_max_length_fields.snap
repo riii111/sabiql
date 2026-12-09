@@ -2,32 +2,33 @@
 source: src/tests/render_snapshots/connection_flow.rs
 expression: output
 ---
-test_project ▸ - ▸ -                                                                                                                 not loaded | localhost:5432/test
-┌ [1] Explorer ─────────────────────────┐[Info] [Col╭ New Connection ────────────────────────────────────────────╮                                                   
-│ Press 'r' to load metadata            │┌ [2] Inspe│                                                            │──────────────────────────────────────────────────┐
-│                                       ││(select a │  Type:       [ PostgreSQL               ▼ ]                │                                                  │
-│                                       ││          │  Name:       [ nnnnnnnnnnnnnnnnnnnnnnnnnn ]                │                                                  │
-│                                       ││          │  Host:       [ hhhhhhhhhhhhhhhhhhhhhhhhhh ]                │                                                  │
-│                                       ││          │  Port:       [ 65535                      ]                │                                                  │
-│                                       ││          │  Database:   [ dddddddddddddddddddddddddd ]                │                                                  │
-│                                       ││          │  User:       [ uuuuuuuuuuuuuuuuuuuuuuuuuu ]                │                                                  │
-│                                       ││          │  Password:   [ ************************** ]                │                                                  │
-│                                       ││          │  SSL Mode:   [ prefer                   ▼ ]                │                                                  │
-│                                       ││          │                                                            │                                                  │
-│                                       ││          │  → host='hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh  │                                                  │
-│                                       ││          │    hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh  │                                                  │
-│                                       │└──────────│    hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh  │──────────────────────────────────────────────────┘
-│                                       │┌ [3] Resul│    hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh  │──────────────────────────────────────────────────┐
-│                                       ││(select a │    hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh' port='6  │                                                  │
-│                                       ││          │    5535' dbname='dddddddddddddddddddddddddddddddddddddddd  │                                                  │
-│                                       ││          │    dddddddddddddddddddddddddddddddddddddddddddddddddddddd  │                                                  │
-│                                       ││          │    dddddddddddddddddddddddddddddddddddddddddddddddddddddd  │                                                  │
-│                                       ││          │    dddddddddddddddddddddddddddddddddddddddddddddddddddddd  │                                                  │
-│                                       ││          │    ddddddddddddddddddddddddddddddddddddddddddddddddddddd'  │                                                  │
-│                                       ││          │     user='uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu  │                                                  │
-│                                       ││          │    uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu  │                                                  │
-│                                       ││          │    uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu  │                                                  │
-│                                       ││          │    uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu…  │                                                  │
-│                                       ││          │  Note: Passwords use the OS secret store when supported    │                                                  │
-└───────────────────────────────────────┘└──────────│                                                            │──────────────────────────────────────────────────┘
-                                                    ╰ Tab/⇧Tab: Field │ Enter: Toggle │ ^S: Connect │ Esc: Cancel╯
+╭ New Connection ────────────────────────────────────────────╮
+│                                                            │
+│  Type:       [ PostgreSQL               ▼ ]                │
+│  Name:       [ nnnnnnnnnnnnnnnnnnnnnnnnnn ]                │
+│  Host:       [ hhhhhhhhhhhhhhhhhhhhhhhhhh ]                │
+│  Port:       [ 65535                      ]                │
+│  Database:   [ dddddddddddddddddddddddddd ]                │
+│  User:       [ uuuuuuuuuuuuuuuuuuuuuuuuuu ]                │
+│  Password:   [ ************************** ]                │
+│  SSL Mode:   [ prefer                   ▼ ]                │
+│                                                            │
+│  → host='hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh  │
+│    hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh  │
+│    hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh  │
+│    hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh  │
+│    hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh' port='6  │
+│    5535' dbname='dddddddddddddddddddddddddddddddddddddddd  │
+│    dddddddddddddddddddddddddddddddddddddddddddddddddddddd  │
+│    dddddddddddddddddddddddddddddddddddddddddddddddddddddd  │
+│    dddddddddddddddddddddddddddddddddddddddddddddddddddddd  │
+│    ddddddddddddddddddddddddddddddddddddddddddddddddddddd'  │
+│     user='uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu  │
+│    uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu  │
+│    uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu  │
+│    uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu  │
+│    uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu' passwo  │
+│    rd='****' sslmode='prefer'                              │
+│  Note: Passwords use the OS secret store when supported    │
+│                                                            │
+╰ Tab/⇧Tab: Field │ Enter: Toggle │ ^S: Connect │ Esc: Cancel╯

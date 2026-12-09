@@ -1,0 +1,19 @@
+---
+source: src/tests/render_snapshots/connection_flow.rs
+expression: output
+---
+╭ New Connection ────────────────────────────────────────────╮
+│                                                            │
+│  Type:       [ PostgreSQL               ▼ ]                │
+│  Name:       [                            ]                │
+│  Host:       [ localhost                  ]                │
+│  Port:       [ 5432                       ]                │
+│  Database:   [                            ]                │
+│  User:       [ empty = psql default       ]                │
+│  Password:   [ empty = psql default       ]                │
+│  SSL Mode:   [ prefer                   ▼ ]                │
+│                                                            │
+│  → host='localhost' port='5432' sslmode='prefer'           │
+│  Note: Passwords use the OS secret store when supported    │
+│                                                            │
+╰ Tab/⇧Tab: Field │ Enter: Toggle │ ^S: Connect │ Esc: Cancel╯

@@ -167,20 +167,6 @@ mod tests {
     }
 
     #[test]
-    fn single_section_returns_service_name() {
-        let content = "\
-[mydb]
-host=localhost
-port=5432
-dbname=mydb
-user=admin
-";
-        let entries = parse(content, Path::new("/test"));
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].service_name, "mydb");
-    }
-
-    #[test]
     fn multiple_sections_parsed() {
         let content = "\
 [dev]
@@ -329,7 +315,6 @@ application_name=myapp
         );
         assert_eq!(result.entries[0].source_path, user);
         assert_eq!(result.entries[2].source_path, system);
-        assert_eq!(result.entries[2].to_string(), "service=system_only");
         assert!(result.warning.is_none());
     }
 

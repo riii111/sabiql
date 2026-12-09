@@ -1,128 +1,120 @@
 use std::time::Instant;
 
 use crate::cmd::effect::Effect;
+use crate::domain::ConnectionId;
 use crate::model::app_state::AppState;
 use crate::model::shared::confirm_dialog::ConfirmIntent;
 use crate::model::shared::input_mode::InputMode;
-use crate::update::action::{Action, ModalKind};
 use crate::update::connection::helpers::reset_active_connection_state;
-use crate::update::dispatch_result::DispatchResult;
 use crate::update::query_context::termination_effects;
 
-pub(super) fn reduce_connection_selector(
+pub(in crate::update) fn open_modal_connection_selector(state: &mut AppState) -> Vec<Effect> {
+    state.modal.set_mode(InputMode::ConnectionSelector);
+    state.ui.set_connection_list_selection(Some(0));
+    vec![Effect::LoadConnections]
+}
+
+pub(in crate::update) fn request_delete_selected_connection(state: &mut AppState) -> Vec<Effect> {
+    use crate::model::connection::list::ConnectionListItem;
+    let selected_idx = state.ui.connection_list_selected();
+    let profile_idx = match state.connection_list_items().get(selected_idx) {
+        Some(ConnectionListItem::Profile(i)) => *i,
+        _ => return vec![],
+    };
+    if let Some(connection) = state.connections().get(profile_idx) {
+        let id = connection.id.clone();
+        let name = connection.name.as_str().to_string();
+        let is_active = state.session.active_connection_id() == Some(&id);
+
+        let message = if is_active {
+            format!(
+                "Delete \"{name}\"?\n\n\u{26A0} This is the active connection.\nYou will be disconnected.\n\nThis action cannot be undone."
+            )
+        } else {
+            format!("Delete \"{name}\"?\n\nThis action cannot be undone.")
+        };
+        state.confirm_dialog.open(
+            "Delete Connection",
+            message,
+            ConfirmIntent::DeleteConnection(id),
+        );
+        state.modal.push_mode(InputMode::ConfirmDialog);
+    }
+    vec![]
+}
+
+pub(in crate::update) fn delete_connection(state: &mut AppState, id: ConnectionId) -> Vec<Effect> {
+    if state
+        .session
+        .pending_mysql_connection_probe()
+        .is_some_and(|pending| pending.id == id)
+    {
+        state.session.clear_mysql_connection_probe();
+    }
+    vec![Effect::DeleteConnection { id }]
+}
+
+pub(in crate::update) fn connection_deleted(
     state: &mut AppState,
-    action: &Action,
+    outcome: Result<ConnectionId, String>,
     now: Instant,
-) -> DispatchResult {
-    match action {
-        Action::OpenModal(ModalKind::ConnectionSelector) => {
-            state.modal.set_mode(InputMode::ConnectionSelector);
-            state.ui.set_connection_list_selection(Some(0));
-            DispatchResult::handled_with(vec![Effect::LoadConnections])
+) -> Vec<Effect> {
+    let id = match outcome {
+        Ok(id) => id,
+        Err(error) => {
+            state.messages.set_error(error);
+            return vec![];
         }
+    };
+    let was_active = state.session.active_connection_id() == Some(&id);
+    if state
+        .session
+        .pending_mysql_connection_probe()
+        .is_some_and(|pending| pending.id == id)
+    {
+        state.session.clear_mysql_connection_probe();
+    }
+    if was_active {
+        reset_active_connection_state(state);
+    }
 
-        // ===== Connection Deletion =====
-        Action::RequestDeleteSelectedConnection => {
-            use crate::model::connection::list::ConnectionListItem;
-            let selected_idx = state.ui.connection_list_selected();
-            let profile_idx = match state.connection_list_items().get(selected_idx) {
-                Some(ConnectionListItem::Profile(i)) => *i,
-                _ => return DispatchResult::handled(),
-            };
-            if let Some(connection) = state.connections().get(profile_idx) {
-                let id = connection.id.clone();
-                let name = connection.name.as_str().to_string();
-                let is_active = state.session.active_connection_id() == Some(&id);
+    let id_clone = id.clone();
+    state.retain_connections(move |c| c.id != id_clone);
+    state.connection_caches.remove(&id);
 
-                let message = if is_active {
-                    format!(
-                        "Delete \"{name}\"?\n\n\u{26A0} This is the active connection.\nYou will be disconnected.\n\nThis action cannot be undone."
-                    )
-                } else {
-                    format!("Delete \"{name}\"?\n\nThis action cannot be undone.")
-                };
-                state.confirm_dialog.open(
-                    "Delete Connection",
-                    message,
-                    ConfirmIntent::DeleteConnection(id),
-                );
-                state.modal.push_mode(InputMode::ConfirmDialog);
-            }
-            DispatchResult::handled()
-        }
-        Action::DeleteConnection(id) => {
-            if state
-                .session
-                .pending_mysql_connection_probe()
-                .is_some_and(|pending| pending.id == *id)
-            {
-                state.session.clear_mysql_connection_probe();
-            }
-            DispatchResult::handled_with(vec![Effect::DeleteConnection { id: id.clone() }])
-        }
-        Action::ConnectionDeleted(id) | Action::ConnectionDeletedWithCleanupWarning { id, .. } => {
-            let was_active = state.session.active_connection_id() == Some(id);
-            if state
-                .session
-                .pending_mysql_connection_probe()
-                .is_some_and(|pending| pending.id == *id)
-            {
-                state.session.clear_mysql_connection_probe();
-            }
-            if was_active {
-                reset_active_connection_state(state);
-            }
+    let list_len = state.connection_list_items().len();
+    if state.ui.connection_list_selected() >= list_len && list_len > 0 {
+        state.ui.set_connection_list_selection(Some(list_len - 1));
+    }
 
-            let id_clone = id.clone();
-            state.retain_connections(move |c| c.id != id_clone);
-            state.connection_caches.remove(id);
+    if state.connections().is_empty() && state.service_entries().is_empty() {
+        state.connection_setup.reset();
+        state.connection_setup.set_first_run(false);
+        state.modal.set_mode(InputMode::ConnectionSetup);
+    }
 
-            let list_len = state.connection_list_items().len();
-            if state.ui.connection_list_selected() >= list_len && list_len > 0 {
-                state.ui.set_connection_list_selection(Some(list_len - 1));
-            }
+    state
+        .messages
+        .set_success_at("Connection deleted".to_string(), now);
+    if was_active {
+        termination_effects(&state.query, vec![])
+    } else {
+        vec![]
+    }
+}
 
-            if state.connections().is_empty() && state.service_entries().is_empty() {
-                state.connection_setup.reset();
-                state.connection_setup.set_first_run(false);
-                state.modal.set_mode(InputMode::ConnectionSetup);
-            }
-
-            if let Action::ConnectionDeletedWithCleanupWarning { warning, .. } = action {
-                state.messages.set_error(warning.clone());
-            } else {
-                state
-                    .messages
-                    .set_success_at("Connection deleted".to_string(), now);
-            }
-            DispatchResult::handled_with(if was_active {
-                termination_effects(&state.query, vec![])
-            } else {
-                vec![]
-            })
-        }
-        Action::ConnectionDeleteFailed(error) => {
-            state.messages.set_error(error.clone());
-            DispatchResult::handled()
-        }
-
-        // ===== Connection Edit =====
-        Action::RequestEditSelectedConnection => {
-            use crate::model::connection::list::ConnectionListItem;
-            let selected_idx = state.ui.connection_list_selected();
-            let profile_idx = match state.connection_list_items().get(selected_idx) {
-                Some(ConnectionListItem::Profile(i)) => *i,
-                _ => return DispatchResult::handled(),
-            };
-            if let Some(connection) = state.connections().get(profile_idx) {
-                let id = connection.id.clone();
-                DispatchResult::handled_with(vec![Effect::LoadConnectionForEdit { id }])
-            } else {
-                DispatchResult::handled()
-            }
-        }
-
-        _ => DispatchResult::pass(),
+pub(in crate::update) fn request_edit_selected_connection(state: &AppState) -> Vec<Effect> {
+    use crate::model::connection::list::ConnectionListItem;
+    let selected_idx = state.ui.connection_list_selected();
+    let profile_idx = match state.connection_list_items().get(selected_idx) {
+        Some(ConnectionListItem::Profile(i)) => *i,
+        _ => return vec![],
+    };
+    if let Some(connection) = state.connections().get(profile_idx) {
+        let id = connection.id.clone();
+        vec![Effect::LoadConnectionForEdit { id }]
+    } else {
+        vec![]
     }
 }
 
@@ -132,6 +124,9 @@ mod tests {
     use crate::domain::connection::{ConnectionId, ConnectionProfile, DatabaseType, SslMode};
     use crate::model::connection::list::build_connection_list;
     use crate::model::shared::ui_state::ResultNavMode;
+    use crate::test_support::endpoint;
+    use crate::update::action::{Action, ModalKind};
+    use crate::update::reducer::route;
 
     fn create_profile(name: &str) -> ConnectionProfile {
         ConnectionProfile::new_postgres(
@@ -158,16 +153,13 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.ui.set_connection_list_selection(Some(3));
 
-            let effects = reduce_connection_selector(
+            let effects = route(
                 &mut state,
-                &Action::OpenModal(ModalKind::ConnectionSelector),
+                Action::OpenModal(ModalKind::ConnectionSelector),
                 Instant::now(),
             );
 
             assert_eq!(state.input_mode(), InputMode::ConnectionSelector);
-            let effects = effects
-                .into_effects()
-                .expect("reducer should handle action");
             assert!(effects.iter().any(|e| matches!(e, Effect::LoadConnections)));
             assert_eq!(state.ui.connection_list_selected(), 0);
         }
@@ -183,9 +175,9 @@ mod tests {
             state.set_connections(vec![profile]);
             state.ui.set_connection_list_selected_raw(0);
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::RequestDeleteSelectedConnection,
+                Action::RequestDeleteSelectedConnection,
                 Instant::now(),
             );
 
@@ -198,6 +190,12 @@ mod tests {
                     .message()
                     .contains("This action cannot be undone")
             );
+            assert!(
+                !state
+                    .confirm_dialog
+                    .message()
+                    .contains("This is the active connection")
+            );
         }
 
         #[test]
@@ -207,16 +205,15 @@ mod tests {
             let profile_id = profile.id.clone();
             state.set_connections(vec![profile]);
             state.ui.set_connection_list_selected_raw(0);
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &profile_id,
                 "Production",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/db",
+                &endpoint::postgres("postgres://localhost/db"),
             );
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::RequestDeleteSelectedConnection,
+                Action::RequestDeleteSelectedConnection,
                 Instant::now(),
             );
 
@@ -235,35 +232,14 @@ mod tests {
         }
 
         #[test]
-        fn inactive_connection_shows_standard_message() {
-            let mut state = AppState::new("test".to_string());
-            let profile = create_profile("Production");
-            state.set_connections(vec![profile]);
-            state.ui.set_connection_list_selected_raw(0);
-
-            reduce_connection_selector(
-                &mut state,
-                &Action::RequestDeleteSelectedConnection,
-                Instant::now(),
-            );
-
-            assert!(
-                !state
-                    .confirm_dialog
-                    .message()
-                    .contains("This is the active connection")
-            );
-        }
-
-        #[test]
         fn empty_list_does_nothing() {
             let mut state = AppState::new("test".to_string());
             state.set_connections(vec![]);
             state.modal.set_mode(InputMode::Normal);
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::RequestDeleteSelectedConnection,
+                Action::RequestDeleteSelectedConnection,
                 Instant::now(),
             );
 
@@ -279,9 +255,9 @@ mod tests {
             state.modal.set_mode(InputMode::ConnectionSelector);
             state.modal.set_mode(InputMode::ConnectionSelector);
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::RequestDeleteSelectedConnection,
+                Action::RequestDeleteSelectedConnection,
                 Instant::now(),
             );
 
@@ -298,12 +274,10 @@ mod tests {
         use crate::model::shared::inspector_tab::InspectorTab;
         use crate::model::sql_editor::modal::SqlModalTab;
         use crate::ports::outbound::DbOperationError;
-        use crate::services::AppServices;
         use crate::test_support::connection::{
             assert_explain_state_cleared, assert_sqlite_diagnostics_cleared,
         };
         use crate::update::action::ConnectionTarget;
-        use crate::update::connection::lifecycle::reduce_connection_lifecycle;
 
         #[test]
         fn removes_connection_from_list() {
@@ -313,14 +287,15 @@ mod tests {
             let id_to_delete = profile1.id.clone();
             state.set_connections(vec![profile1, profile2]);
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::ConnectionDeleted(id_to_delete),
+                Action::ConnectionDeleted(Ok(id_to_delete)),
                 Instant::now(),
             );
 
             assert_eq!(state.connections().len(), 1);
             assert_eq!(state.connections()[0].name.as_str(), "Second");
+            assert_eq!(state.connection_list_items(), build_connection_list(1, 0));
         }
 
         #[test]
@@ -329,11 +304,10 @@ mod tests {
             let deleted = create_profile("Deleted");
             let id = deleted.id.clone();
             state.set_connections(vec![deleted, create_profile("Remaining")]);
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &id,
                 "Deleted",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/db",
+                &endpoint::postgres("postgres://localhost/db"),
             );
             state
                 .session
@@ -345,9 +319,9 @@ mod tests {
             let warning =
                 "Configuration changes were saved; cleanup could not be confirmed".to_string();
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::ConnectionDeletedWithCleanupWarning {
+                Action::ConnectionDeletedWithCleanupWarning {
                     id,
                     warning: warning.clone(),
                 },
@@ -368,40 +342,38 @@ mod tests {
             let deleted = create_profile("MySQL");
             let deleted_id = deleted.id.clone();
             state.set_connections(vec![deleted, create_profile("Other")]);
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &current_id,
                 "postgres-a",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/a",
+                &endpoint::postgres("postgres://localhost/a"),
             );
             let target = ConnectionTarget {
                 id: deleted_id.clone(),
-                dsn: "mysql://user@localhost:3306/b?ssl-mode=PREFERRED".to_string(),
                 name: "MySQL".to_string(),
-                database_type: DatabaseType::MySQL,
-                database: Some("b".to_string()),
+                endpoint: endpoint::mysql(
+                    "mysql://user@localhost:3306/b?ssl-mode=PREFERRED",
+                    Some("b"),
+                ),
             };
             let probe_run_id = state.session.begin_mysql_connection_probe(
                 &target.id,
                 &target.name,
-                &target.dsn,
-                target.database.as_deref(),
+                &target.endpoint,
             );
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::ConnectionDeleted(deleted_id),
+                Action::ConnectionDeleted(Ok(deleted_id)),
                 Instant::now(),
             );
-            reduce_connection_lifecycle(
+            route(
                 &mut state,
-                &Action::MySqlConnectionProbeCompleted {
+                Action::MySqlConnectionProbed {
                     target,
                     run_id: probe_run_id,
-                    lower_case_table_names: 0,
+                    outcome: Ok(0),
                 },
                 Instant::now(),
-                &AppServices::stub(),
             );
 
             assert_eq!(state.session.active_connection_id(), Some(&current_id));
@@ -415,44 +387,38 @@ mod tests {
             let deleted = create_profile("MySQL");
             let deleted_id = deleted.id.clone();
             state.set_connections(vec![deleted, create_profile("Other")]);
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &current_id,
                 "postgres-a",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/a",
+                &endpoint::postgres("postgres://localhost/a"),
             );
             let target = ConnectionTarget {
                 id: deleted_id.clone(),
-                dsn: "mysql://user@localhost:3306/b?ssl-mode=PREFERRED".to_string(),
                 name: "MySQL".to_string(),
-                database_type: DatabaseType::MySQL,
-                database: Some("b".to_string()),
+                endpoint: endpoint::mysql(
+                    "mysql://user@localhost:3306/b?ssl-mode=PREFERRED",
+                    Some("b"),
+                ),
             };
             let probe_run_id = state.session.begin_mysql_connection_probe(
                 &target.id,
                 &target.name,
-                &target.dsn,
-                target.database.as_deref(),
+                &target.endpoint,
             );
 
-            reduce_connection_selector(
+            delete_connection(&mut state, deleted_id.clone());
+            route(
                 &mut state,
-                &Action::DeleteConnection(deleted_id.clone()),
-                Instant::now(),
-            );
-            reduce_connection_lifecycle(
-                &mut state,
-                &Action::MySqlConnectionProbeFailed {
+                Action::MySqlConnectionProbed {
                     target,
                     run_id: probe_run_id,
-                    error: DbOperationError::ConnectionFailed("refused".to_string()),
+                    outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
                 },
                 Instant::now(),
-                &AppServices::stub(),
             );
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::ConnectionDeleted(deleted_id),
+                Action::ConnectionDeleted(Ok(deleted_id)),
                 Instant::now(),
             );
 
@@ -467,11 +433,10 @@ mod tests {
             let profile = create_profile("Production");
             let profile_id = profile.id.clone();
             state.set_connections(vec![profile]);
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &profile_id,
                 "Production",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/db",
+                &endpoint::postgres("postgres://localhost/db"),
             );
             state
                 .session
@@ -483,9 +448,9 @@ mod tests {
             state.result_interaction.set_scroll_offset(10);
             state.result_interaction.set_horizontal_offset(20);
             state.result_interaction.stage_row(0);
-            state.ui.set_inspector_tab(InspectorTab::Rls);
-            state.ui.set_inspector_scroll_offset(17);
-            state.ui.set_inspector_horizontal_offset(23);
+            state.ui.inspector_tab = InspectorTab::Rls;
+            state.ui.inspector_scroll_offset = 17;
+            state.ui.inspector_horizontal_offset = 23;
             state.sql_modal.set_active_tab(SqlModalTab::Compare);
             state.explain.set_plan(
                 "Seq Scan  (cost=0.00..100.00 rows=10 width=32)".to_string(),
@@ -504,18 +469,18 @@ mod tests {
             state.explain.set_error("stale error".to_string());
             state.ui.request_er_picker_after_metadata();
             let _ = state.er_preparation.start_waiting_run();
-            state
+            let _ = state
                 .table_prefetch
-                .queue_table_prefetch("public.users".to_string());
+                .begin(vec!["public.users".to_string()], true);
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::ConnectionDeleted(profile_id),
+                Action::ConnectionDeleted(Ok(profile_id)),
                 Instant::now(),
             );
 
             assert!(state.session.active_connection_id().is_none());
-            assert!(state.session.dsn().is_none());
+            assert!(state.session.endpoint().is_none());
             assert!(state.session.connection_state().is_not_connected());
             assert_eq!(state.query.pagination.current_page(), 0);
             assert_eq!(
@@ -526,15 +491,18 @@ mod tests {
             assert_eq!(state.result_interaction.horizontal_offset(), 0);
             assert!(state.result_interaction.staged_delete_rows().is_empty());
             assert!(state.result_interaction.pending_write_preview().is_none());
-            assert_eq!(state.ui.inspector_tab(), InspectorTab::Info);
-            assert_eq!(state.ui.inspector_scroll_offset(), 0);
-            assert_eq!(state.ui.inspector_horizontal_offset(), 0);
+            assert_eq!(state.ui.inspector_tab, InspectorTab::Info);
+            assert_eq!(state.ui.inspector_scroll_offset, 0);
+            assert_eq!(state.ui.inspector_horizontal_offset, 0);
             assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
             assert_explain_state_cleared(&state);
             assert_sqlite_diagnostics_cleared(&state);
             assert!(!state.ui.pending_er_picker());
             assert_eq!(state.er_preparation.status(), ErStatus::Idle);
-            assert!(!state.table_prefetch.has_pending_prefetch());
+            assert!(state.table_prefetch.is_complete());
+            assert!(state.session.active_connection_id().is_none());
+            assert!(state.session.endpoint().is_none());
+            assert!(state.session.connection_state().is_not_connected());
         }
 
         #[test]
@@ -543,19 +511,18 @@ mod tests {
             let profile = create_sqlite_profile("Production");
             let profile_id = profile.id.clone();
             state.set_connections(vec![profile]);
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &profile_id,
                 "Production",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/Production.db",
+                &endpoint::sqlite("sqlite:///tmp/Production.db"),
             );
             state
                 .session
                 .set_connection_state(ConnectionState::Connected);
 
-            state.ui.set_inspector_tab(InspectorTab::Ddl);
-            state.ui.set_inspector_scroll_offset(17);
-            state.ui.set_inspector_horizontal_offset(23);
+            state.ui.inspector_tab = InspectorTab::Ddl;
+            state.ui.inspector_scroll_offset = 17;
+            state.ui.inspector_horizontal_offset = 23;
             state.sql_modal.set_active_tab(SqlModalTab::Plan);
             state.explain.set_plan(
                 "SCAN users".to_string(),
@@ -571,15 +538,15 @@ mod tests {
                 .set_core_loaded(diagnostics_run_id, SqliteDiagnosticsSnapshot::default());
             let _ = state.sqlite_diagnostics.begin_quick_check();
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::ConnectionDeleted(profile_id),
+                Action::ConnectionDeleted(Ok(profile_id)),
                 Instant::now(),
             );
 
-            assert_eq!(state.ui.inspector_tab(), InspectorTab::Info);
-            assert_eq!(state.ui.inspector_scroll_offset(), 0);
-            assert_eq!(state.ui.inspector_horizontal_offset(), 0);
+            assert_eq!(state.ui.inspector_tab, InspectorTab::Info);
+            assert_eq!(state.ui.inspector_scroll_offset, 0);
+            assert_eq!(state.ui.inspector_horizontal_offset, 0);
             assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
             assert_explain_state_cleared(&state);
             assert_sqlite_diagnostics_cleared(&state);
@@ -594,9 +561,9 @@ mod tests {
             state.set_connections(vec![profile1, profile2]);
             state.ui.set_connection_list_selected_raw(1);
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::ConnectionDeleted(id_to_delete),
+                Action::ConnectionDeleted(Ok(id_to_delete)),
                 Instant::now(),
             );
 
@@ -610,31 +577,14 @@ mod tests {
             let profile_id = profile.id.clone();
             state.set_connections(vec![profile]);
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::ConnectionDeleted(profile_id),
+                Action::ConnectionDeleted(Ok(profile_id)),
                 Instant::now(),
             );
 
             assert!(state.connections().is_empty());
             assert_eq!(state.input_mode(), InputMode::ConnectionSetup);
-        }
-
-        #[test]
-        fn rebuilds_connection_list_items_after_delete() {
-            let mut state = AppState::new("test".to_string());
-            let profile1 = create_profile("First");
-            let profile2 = create_profile("Second");
-            let id_to_delete = profile1.id.clone();
-            state.set_connections(vec![profile1, profile2]);
-
-            reduce_connection_selector(
-                &mut state,
-                &Action::ConnectionDeleted(id_to_delete),
-                Instant::now(),
-            );
-
-            assert_eq!(state.connection_list_items(), build_connection_list(1, 0));
         }
 
         #[test]
@@ -653,9 +603,9 @@ mod tests {
             );
             state.modal.set_mode(InputMode::Normal);
 
-            reduce_connection_selector(
+            route(
                 &mut state,
-                &Action::ConnectionDeleted(profile_id),
+                Action::ConnectionDeleted(Ok(profile_id)),
                 Instant::now(),
             );
 

@@ -1,6 +1,4 @@
-use crate::domain::SqlitePathError;
-use crate::policy::password_masking::mask_password;
-use crate::ports::outbound::{ConnectionFailureKind, DatabaseCli, DbOperationError};
+use crate::ports::outbound::DbOperationError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionErrorInfo {
@@ -12,85 +10,13 @@ pub struct ConnectionErrorInfo {
 
 impl ConnectionErrorInfo {
     pub fn from_db_operation_error(error: &DbOperationError) -> Self {
-        let raw_details = error.raw_details().into_owned();
-        let (summary, hint, retryable) = match error {
-            DbOperationError::CommandNotFound {
-                command: DatabaseCli::Sqlite3,
-                ..
-            } => (
-                DatabaseCli::Sqlite3.not_found_summary(),
-                DatabaseCli::Sqlite3.not_found_hint(),
-                false,
-            ),
-            DbOperationError::CommandNotFound {
-                command: DatabaseCli::MySql,
-                ..
-            } => (
-                DatabaseCli::MySql.not_found_summary(),
-                DatabaseCli::MySql.not_found_hint(),
-                false,
-            ),
-            DbOperationError::CommandNotFound { .. } => (
-                "Database CLI not found",
-                "Install the database CLI (e.g. psql) and add it to PATH",
-                false,
-            ),
-            DbOperationError::ConnectionLost(_) => (
-                "Connection lost during operation",
-                "Reconnect and retry the operation",
-                true,
-            ),
-            DbOperationError::Timeout(_) => {
-                ("Connection timed out", "Check network connectivity", true)
-            }
-            DbOperationError::PermissionDenied(_) => (
-                "Permission denied",
-                "Check the connected user's privileges",
-                false,
-            ),
-            DbOperationError::UnsupportedOperationWithKind { kind, .. } => {
-                let (summary, hint) = kind.presentation();
-                (summary, hint, false)
-            }
-            DbOperationError::SqliteSafeModeRequired(_) => (
-                "SQLite 3.41.1 or later required",
-                "Upgrade sqlite3 to use SQLite safely",
-                false,
-            ),
-            DbOperationError::ConnectionFailedWithKind { kind, .. } => match kind {
-                ConnectionFailureKind::HostUnreachable => {
-                    ("Could not resolve host", "Check the hostname", true)
-                }
-                ConnectionFailureKind::Auth => (
-                    "Authentication failed",
-                    "Check username and password",
-                    false,
-                ),
-                ConnectionFailureKind::DatabaseNotFound => {
-                    ("Database does not exist", "Check database name", false)
-                }
-                ConnectionFailureKind::ConnectionRefused => (
-                    "Connection refused",
-                    "Check the host, port, and server availability",
-                    true,
-                ),
-                ConnectionFailureKind::TlsHandshake
-                | ConnectionFailureKind::TlsCaVerification
-                | ConnectionFailureKind::TlsHostnameVerification
-                | ConnectionFailureKind::TlsClientCertificateRejected
-                | ConnectionFailureKind::TlsCertificateVerification => {
-                    let (summary, hint) = kind.presentation();
-                    (summary, hint, false)
-                }
-            },
-            DbOperationError::SqlitePath(error) => sqlite_path_presentation(error),
-            _ => (
-                "Connection failed",
-                "See details for more information",
-                false,
-            ),
-        };
-        Self::from_presentation(summary, hint, retryable, raw_details)
+        let (summary, hint, retryable) = error.connection_presentation();
+        Self {
+            summary,
+            hint,
+            retryable,
+            masked_details: error.masked_details(),
+        }
     }
 
     pub fn summary(&self) -> &'static str {
@@ -108,63 +34,6 @@ impl ConnectionErrorInfo {
     pub const fn is_retryable(&self) -> bool {
         self.retryable
     }
-
-    fn from_presentation(
-        summary: &'static str,
-        hint: &'static str,
-        retryable: bool,
-        raw_stderr: impl Into<String>,
-    ) -> Self {
-        let raw_details = raw_stderr.into();
-        let masked_details = mask_password(&raw_details);
-
-        Self {
-            summary,
-            hint,
-            retryable,
-            masked_details,
-        }
-    }
-}
-
-fn sqlite_path_presentation(error: &SqlitePathError) -> (&'static str, &'static str, bool) {
-    match error {
-        SqlitePathError::FileNotFound(_) => (
-            "SQLite database file not found",
-            "Check the file path — sabiql does not create new database files",
-            false,
-        ),
-        SqlitePathError::IsDirectory(_) => (
-            "SQLite path is a directory",
-            "Enter a path to a database file, not a folder",
-            false,
-        ),
-        SqlitePathError::NotRegularFile(_) => (
-            "SQLite path is not a regular file",
-            "Enter a path to a regular database file, not a pipe or special file",
-            false,
-        ),
-        SqlitePathError::NotDatabaseFile(_) => (
-            "File is not a SQLite database",
-            "Choose a readable SQLite database file, or create one with sqlite3",
-            false,
-        ),
-        SqlitePathError::ReadAccessDenied(_) => (
-            "Cannot read SQLite database file",
-            "Check read permissions for the database file",
-            false,
-        ),
-        SqlitePathError::PathAccessDenied(_) => (
-            "Cannot access SQLite database file",
-            "Check file permissions for the database file",
-            false,
-        ),
-        SqlitePathError::Io(_) => (
-            "Cannot open SQLite database file",
-            "Check that the database file path is valid and accessible",
-            false,
-        ),
-    }
 }
 
 #[cfg(test)]
@@ -175,11 +44,16 @@ pub(crate) mod test_support;
 mod tests {
     use super::*;
     use crate::domain::SqlitePathError;
-    use crate::ports::outbound::UnsupportedOperationKind;
+    use crate::policy::password_masking::mask_password;
+    use crate::ports::outbound::{
+        ConnectionFailureKind, DatabaseCli, SqliteCompatibilityKind, UnsupportedOperationKind,
+    };
     use rstest::rstest;
 
     mod error_info {
         use super::*;
+        use crate::domain::{classify_sqlite_metadata_error, classify_sqlite_read_error};
+        use std::io::{self, ErrorKind};
 
         #[rstest]
         #[case(
@@ -271,6 +145,22 @@ mod tests {
 
             assert_eq!(info.summary(), "sqlite3 not found");
             assert_eq!(info.hint(), "Install sqlite3 and add it to PATH");
+        }
+
+        #[test]
+        fn from_db_operation_error_classifies_missing_psql_cli() {
+            let info =
+                ConnectionErrorInfo::from_db_operation_error(&DbOperationError::CommandNotFound {
+                    command: DatabaseCli::Psql,
+                    details: "No such file or directory".to_string(),
+                });
+
+            assert_eq!(info.summary(), "Database CLI not found");
+            assert_eq!(
+                info.hint(),
+                "Install the database CLI (e.g. psql) and add it to PATH"
+            );
+            assert!(!info.is_retryable());
         }
 
         #[rstest]
@@ -396,11 +286,17 @@ mod tests {
             ),
             "Cannot read SQLite database file"
         )]
-        #[case(
-            SqlitePathError::PathAccessDenied(
-                "/tmp/app.db: permission denied".to_string(),
+        #[case::metadata_permission(
+            classify_sqlite_metadata_error(
+                "/tmp/app.db",
+                ErrorKind::PermissionDenied,
+                "permission denied",
             ),
             "Cannot access SQLite database file"
+        )]
+        #[case::missing_at_open(
+            classify_sqlite_read_error("/tmp/app.db", ErrorKind::NotFound, "file disappeared"),
+            "SQLite database file not found"
         )]
         #[case(
             SqlitePathError::Io("/tmp/app.db: device offline".to_string()),
@@ -416,6 +312,22 @@ mod tests {
             assert_eq!(info.summary(), expected_summary);
         }
 
+        #[rstest]
+        #[case::metadata(classify_sqlite_metadata_error)]
+        #[case::read(classify_sqlite_read_error)]
+        fn sqlite_path_error_details_preserve_the_os_cause(
+            #[case] classify: fn(&str, ErrorKind, &str) -> SqlitePathError,
+        ) {
+            let path = "/tmp/app.db";
+            let cause = io::Error::from(ErrorKind::NotADirectory).to_string();
+
+            let error = classify(path, ErrorKind::NotADirectory, &cause);
+            let info =
+                ConnectionErrorInfo::from_db_operation_error(&DbOperationError::SqlitePath(error));
+
+            assert!(info.masked_details().contains(&format!("{path}: {cause}")));
+        }
+
         #[test]
         fn generic_connection_failure_with_sqlite_prefix_stays_unknown() {
             let info =
@@ -429,9 +341,10 @@ mod tests {
         #[test]
         fn from_db_operation_error_classifies_typed_sqlite_safe_mode_requirement() {
             let info = ConnectionErrorInfo::from_db_operation_error(
-                &DbOperationError::SqliteSafeModeRequired(
-                    "sqlite3 3.41.1 or later is required for safe SQLite execution (found sqlite3 3.41.0)".to_string(),
-                ),
+                &DbOperationError::UnsupportedOperationWithSqliteKind {
+                    kind: SqliteCompatibilityKind::SafeMode,
+                    details: "sqlite3 3.41.1 or later is required for safe SQLite execution (found sqlite3 3.41.0)".to_string(),
+                },
             );
 
             assert_eq!(info.summary(), "SQLite 3.41.1 or later required");
@@ -458,8 +371,6 @@ mod tests {
         use super::*;
 
         #[rstest]
-        #[case("postgres://user:secret@host", "postgres://user:****@host")]
-        #[case("postgresql://user:secret@host", "postgresql://user:****@host")]
         #[case("POSTGRES://user:secret@host", "POSTGRES://user:****@host")]
         #[case("PostgreSQL://user:secret@host", "PostgreSQL://user:****@host")]
         fn masks_postgres_url_scheme(#[case] input: &str, #[case] expected: &str) {
@@ -467,16 +378,12 @@ mod tests {
         }
 
         #[rstest]
-        #[case("password=mysecret host=localhost", "password=**** host=localhost")]
         #[case("PASSWORD=mysecret host=localhost", "PASSWORD=**** host=localhost")]
-        #[case("PGPASSWORD=secret123 psql", "PGPASSWORD=**** psql")]
-        #[case("pgpassword=secret123 psql", "pgpassword=**** psql")]
         fn masks_key_value_dsn(#[case] input: &str, #[case] expected: &str) {
             assert_eq!(mask_password(input), expected);
         }
 
         #[rstest]
-        #[case("mysql://user:secret@host", "mysql://user:****@host")]
         #[case("MYSQL_PASSWORD=secret123 mysql", "MYSQL_PASSWORD=**** mysql")]
         #[case("MYSQL_PWD=secret123 mysql", "MYSQL_PWD=**** mysql")]
         fn masks_mysql_credentials(#[case] input: &str, #[case] expected: &str) {

@@ -4,237 +4,139 @@ use std::time::{Duration, Instant};
 use crate::cmd::effect::Effect;
 use crate::domain::{QueryResult, QuerySource, RefreshScope};
 use crate::model::app_state::AppState;
-use crate::model::browse::query_execution::{
-    PREVIEW_PAGE_SIZE, PendingPreview, PostDeleteRowSelection,
-};
-use crate::model::shared::help::HelpOrigin;
+use crate::model::browse::query_execution::{PREVIEW_PAGE_SIZE, PostDeleteRowSelection};
 use crate::model::shared::input_mode::InputMode;
 use crate::model::sql_editor::modal::AdhocSuccessSnapshot;
 use crate::ports::outbound::DbOperationError;
-use crate::update::action::{
-    Action, ModalKind, QueryCompletionContext, QueryFailureContext, TableTarget,
-};
+use crate::update::action::QueryContext;
 use crate::update::browse::query::preview_effect_for_current_table;
-use crate::update::dispatch_result::DispatchResult;
-use crate::update::helpers::reject_pending_mysql_connection_probe;
-use crate::update::input::command::action_for_command;
+use crate::update::helpers::fetch_metadata_effects;
+use crate::update::input::keymap::{KeyContext, LineCommand, parse_command};
+use crate::update::reducer::quit;
+use crate::update::target_routing::open_modal;
 
 use super::write;
 
-pub(in crate::update) fn reduce_execution(
+pub(in crate::update) fn query_completed(
     state: &mut AppState,
-    action: &Action,
+    run_id: u64,
+    result: Arc<QueryResult>,
+    context: QueryContext,
     now: Instant,
-) -> DispatchResult {
-    match action {
-        Action::QueryCompleted {
-            run_id,
-            result,
-            context,
-        } => {
-            if !state.query.is_current_run(*run_id) {
-                return DispatchResult::handled();
-            }
-            if let QueryCompletionContext::Preview { generation, .. } = context
-                && *generation != state.session.selection_generation()
-            {
-                return DispatchResult::handled();
-            }
+) -> Vec<Effect> {
+    if !state.query.is_current_run(run_id) {
+        return vec![];
+    }
+    if let QueryContext::Preview { generation, .. } = context
+        && generation != state.session.selection_generation()
+    {
+        return vec![];
+    }
 
-            if let QueryCompletionContext::Preview {
-                generation,
-                target_page,
-            } = context
-                && result.source == QuerySource::Preview
-                && state.session.selected_table_key().is_some()
-                && !state.session.is_table_detail_terminal(*generation)
-            {
-                state.query.mark_idle();
-                state.query.defer_preview(
-                    Arc::clone(result),
-                    *generation,
-                    Some(*target_page),
-                    true,
-                );
-                return DispatchResult::handled();
-            }
+    state.query.mark_idle();
 
-            state.query.mark_idle();
-
-            match (result.source, result.is_error()) {
-                // Adhoc errors stay inside the SQL modal; the existing preview
-                // result and its view state are kept untouched.
-                (QuerySource::Adhoc, true) => {
-                    state.sql_modal.finish_adhoc_error(
-                        result
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| "Query failed".to_string()),
-                    );
-                }
-                (QuerySource::Adhoc, false) => {
-                    state.result_interaction.reset_view();
-                    state
-                        .query
-                        .set_result_highlight(now + Duration::from_millis(500));
-                    state.sql_modal.finish_adhoc_success(AdhocSuccessSnapshot {
-                        command_tag: result.command_tag.clone(),
-                        row_count: result.row_count(),
-                        execution_time_ms: result.execution_time_ms,
-                        mysql_diagnostics: result.mysql_diagnostics.clone(),
-                    });
-                    state.query.set_current_result(Arc::clone(result));
-                }
-                // Preview errors arrive as error results and are shown in the
-                // Result pane like any other preview.
-                (QuerySource::Preview, _) => {
-                    let target_page = match context {
-                        QueryCompletionContext::Adhoc => None,
-                        QueryCompletionContext::Preview { target_page, .. } => Some(*target_page),
-                    };
-                    apply_preview_result(state, result, target_page, now, true);
-                }
-            }
-
-            DispatchResult::handled_with(try_adhoc_refresh(state, result, now))
+    match (result.source, result.is_error()) {
+        // Adhoc errors stay inside the SQL modal; the existing preview
+        // result and its view state are kept untouched.
+        (QuerySource::Adhoc, true) => {
+            state.sql_modal.finish_adhoc_error(
+                result
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Query failed".to_string()),
+            );
         }
-        Action::QueryFailed {
-            run_id,
-            error,
-            context,
-        } => {
-            if !state.query.is_current_run(*run_id) {
-                return DispatchResult::handled();
-            }
-
-            let is_preview = matches!(context, QueryFailureContext::Preview { .. });
-            if is_preview && matches!(error, DbOperationError::PreviewSizeExceeded(_)) {
-                state.query.mark_idle();
-                state.messages.set_error(error.user_message());
-                return DispatchResult::handled();
-            }
-
-            if let QueryFailureContext::Preview { generation } = context
-                && *generation == state.session.selection_generation()
-                && state.session.selected_table_key().is_some()
-                && !state.session.is_table_detail_terminal(*generation)
-            {
-                let result = Arc::new(preview_error_result(state, error));
-                state.query.mark_idle();
-                state.query.defer_preview(result, *generation, None, false);
-                return DispatchResult::handled();
-            }
-
-            if !matches!(
-                context,
-                QueryFailureContext::Preview { generation }
-                    if *generation != state.session.selection_generation()
-            ) {
-                state.query.mark_idle();
-                if is_preview {
-                    let result = Arc::new(preview_error_result(state, error));
-                    state.result_interaction.reset_view();
-                    state
-                        .query
-                        .set_post_delete_selection(PostDeleteRowSelection::Keep);
-                    state.query.clear_delete_refresh_target();
-                    state.query.set_current_result(result);
-                } else {
-                    let user_message = error.user_message();
-                    state.messages.set_error(user_message.clone());
-                    state.sql_modal.finish_adhoc_error(user_message);
-                }
-            }
-            let refresh_scope = error
-                .post_change_refresh_scope()
-                .unwrap_or(RefreshScope::None);
-            let effects = if is_preview {
-                vec![]
-            } else {
-                refresh_effects_for_scope(state, refresh_scope, now)
+        (QuerySource::Adhoc, false) => {
+            state.result_interaction.reset_view();
+            state
+                .query
+                .set_result_highlight(now + Duration::from_millis(500));
+            state.sql_modal.finish_adhoc_success(AdhocSuccessSnapshot {
+                command_tag: result.command_tag.clone(),
+                row_count: result.row_count(),
+                execution_time_ms: result.execution_time_ms,
+                mysql_diagnostics: result.mysql_diagnostics.clone(),
+            });
+            state.query.set_current_result(Arc::clone(&result));
+        }
+        // Preview errors arrive as error results and are shown in the
+        // Result pane like any other preview.
+        (QuerySource::Preview, _) => {
+            let target_page = match context {
+                QueryContext::Adhoc => None,
+                QueryContext::Preview { target_page, .. } => Some(target_page),
             };
-            DispatchResult::handled_with(effects)
+            apply_preview_result(state, &result, target_page, now);
         }
+    }
 
-        Action::RevealPendingPreview { generation } => {
-            if !state.session.is_table_detail_terminal(*generation) {
-                return DispatchResult::handled();
-            }
+    try_adhoc_refresh(state, &result, now)
+}
 
-            let Some(pending) = state.query.take_pending_preview(*generation) else {
-                return DispatchResult::handled();
-            };
-            let PendingPreview {
-                result,
-                generation: _,
-                target_page,
-                highlight,
-            } = pending;
-            if result.is_error() && !highlight {
-                state.query.clear_delete_refresh_target();
-            }
-            apply_preview_result(state, &result, target_page, now, highlight);
-            DispatchResult::handled()
+pub(in crate::update) fn query_failed(
+    state: &mut AppState,
+    run_id: u64,
+    error: DbOperationError,
+    context: QueryContext,
+    now: Instant,
+) -> Vec<Effect> {
+    if !state.query.is_current_run(run_id) {
+        return vec![];
+    }
+
+    let is_preview = matches!(context, QueryContext::Preview { .. });
+    if is_preview && matches!(error, DbOperationError::PreviewSizeExceeded(_)) {
+        state.query.mark_idle();
+        state.messages.set_error(error.user_message());
+        return vec![];
+    }
+
+    if !matches!(
+        context,
+        QueryContext::Preview { generation, .. }
+            if generation != state.session.selection_generation()
+    ) {
+        state.query.mark_idle();
+        if is_preview {
+            let result = Arc::new(preview_error_result(state, &error));
+            state.result_interaction.reset_view();
+            state
+                .query
+                .set_post_delete_selection(PostDeleteRowSelection::Keep);
+            state.query.clear_delete_refresh_target();
+            state.query.set_current_result(result);
+        } else {
+            let user_message = error.user_message();
+            state.messages.set_error(user_message.clone());
+            state.sql_modal.finish_adhoc_error(user_message);
         }
+    }
+    let refresh_scope = error
+        .post_change_refresh_scope()
+        .unwrap_or(RefreshScope::None);
+    if is_preview {
+        vec![]
+    } else {
+        refresh_effects_for_scope(state, refresh_scope, now)
+    }
+}
 
-        Action::CommandLineSubmit => {
-            let follow_up = action_for_command(state.command_line_input.content());
-            state.modal.pop_mode();
-            state.command_line_input.clear();
+pub(in crate::update) fn command_line_submit(state: &mut AppState, now: Instant) -> Vec<Effect> {
+    let command = parse_command(state.command_line_input.content());
+    let context = KeyContext::from_state(state);
+    state.modal.pop_mode();
+    state.command_line_input.clear();
 
-            DispatchResult::handled_with(match follow_up {
-                Action::Quit => {
-                    state.session.cancel_connection_save_and_disconnect();
-                    state.session.clear_mysql_connection_probe();
-                    state.should_quit = true;
-                    vec![Effect::CancelTrackedTasks]
-                }
-                Action::ToggleModal(ModalKind::Help) => {
-                    state.ui.help_mut().open(HelpOrigin::CommandLine);
-                    state.modal.push_mode(InputMode::Help);
-                    vec![]
-                }
-                Action::OpenModal(
-                    modal @ (ModalKind::SqlModal
-                    | ModalKind::ErTablePicker
-                    | ModalKind::Settings
-                    | ModalKind::CommandPalette),
-                ) => {
-                    vec![Effect::DispatchActions(vec![Action::OpenModal(modal)])]
-                }
-                Action::SubmitCellEditWrite => {
-                    write::reduce_write(state, &Action::SubmitCellEditWrite, now)
-                        .into_effects()
-                        .unwrap_or_default()
-                }
-                _ => vec![],
-            })
+    match command {
+        Some(LineCommand::Quit) => quit(state),
+        Some(LineCommand::Help) => {
+            state.ui.help_mut().open(context);
+            state.modal.push_mode(InputMode::Help);
+            vec![]
         }
-
-        Action::ExecutePreview(TableTarget {
-            schema,
-            table,
-            generation,
-        }) => {
-            if reject_pending_mysql_connection_probe(state) {
-                return DispatchResult::handled();
-            }
-            if state.session.dsn().is_none() {
-                return DispatchResult::handled();
-            }
-
-            state.query.pagination.reset_for_table(schema, table);
-
-            // Keep the generation captured at selection time, not the current
-            // one: the selection may have been cleared between dispatch and
-            // now, and such a completion must fail the stale check.
-            match preview_effect_for_current_table(state, now, 0, *generation) {
-                Some(effect) => DispatchResult::handled_with(vec![effect]),
-                None => DispatchResult::handled(),
-            }
-        }
-
-        _ => DispatchResult::pass(),
+        Some(LineCommand::Open(kind)) => open_modal(state, kind, now),
+        Some(LineCommand::Write) => write::submit_cell_edit_write(state),
+        None => vec![],
     }
 }
 
@@ -246,7 +148,7 @@ pub(super) fn refresh_effects_for_scope(
     if refresh_scope == RefreshScope::None {
         return vec![];
     }
-    let Some(dsn) = state.session.dsn().map(String::from) else {
+    let Some(endpoint) = state.session.endpoint().cloned() else {
         return vec![];
     };
 
@@ -258,9 +160,9 @@ pub(super) fn refresh_effects_for_scope(
         state.session.set_table_detail_raw(None);
         let run_id = state.session.begin_metadata_refresh();
 
-        effects.push(Effect::CancelMetadataTasks);
-        effects.push(Effect::ClearCompletionEngineCache);
-        effects.push(Effect::FetchMetadata { dsn, run_id });
+        state.table_detail_cache.clear();
+
+        effects.extend(fetch_metadata_effects(endpoint, run_id));
     } else if !state.query.pagination.table().is_empty() {
         let page = state.query.pagination.current_page();
         let generation = state.session.selection_generation();
@@ -293,16 +195,13 @@ fn apply_preview_result(
     result: &Arc<QueryResult>,
     target_page: Option<usize>,
     now: Instant,
-    highlight: bool,
 ) {
     let preserved_result_col = state.result_interaction.selection().cell();
     let preserved_horizontal_offset = state.result_interaction.horizontal_offset();
     state.result_interaction.reset_view();
-    if highlight {
-        state
-            .query
-            .set_result_highlight(now + Duration::from_millis(500));
-    }
+    state
+        .query
+        .set_result_highlight(now + Duration::from_millis(500));
 
     let should_apply_result = match target_page {
         Some(page)
@@ -361,184 +260,18 @@ fn apply_preview_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cmd::completion_engine::CompletionEngine;
-    use crate::cmd::runner::EffectRunner;
-    use crate::cmd::test_fixtures;
+
+    use crate::domain::TableSignatureSnapshot;
     use crate::domain::{ConnectionId, DatabaseMetadata, DatabaseType};
     use crate::model::er_state::ErStatus;
-    use crate::ports::outbound::connection_store::MockConnectionStore;
-    use crate::ports::outbound::metadata::MockMetadataProvider;
-    use crate::ports::outbound::query_executor::MockQueryExecutor;
-    use crate::ports::outbound::{DbOperationError, RenderOutput, RenderResult, Renderer};
-    use crate::services::AppServices;
-    use crate::update::action::SmartErRefreshResult;
-    use crate::update::browse::metadata::dispatch_metadata;
-    use crate::update::browse::query::dispatch_query;
+
+    use crate::ports::outbound::DbOperationError;
+    use crate::test_support::endpoint;
+    use crate::update::action::Action;
+    use crate::update::action::SmartErRefreshSnapshot;
     use crate::update::browse::query::tests::*;
-    use crate::update::er::dispatch_er;
-    use crate::update::reducer::reduce;
+    use crate::update::reducer::{reduce, route};
     use crate::update::test_fixtures as update_test_fixtures;
-    use tokio::sync::mpsc;
-
-    #[derive(Debug, PartialEq)]
-    struct RenderFrame {
-        inspector_terminal: bool,
-        result_visible: bool,
-    }
-
-    struct RecordingRenderer {
-        frames: Vec<RenderFrame>,
-    }
-
-    impl Renderer for RecordingRenderer {
-        fn draw(
-            &mut self,
-            state: &AppState,
-            _services: &AppServices,
-            _now: Instant,
-        ) -> RenderResult<RenderOutput> {
-            self.frames.push(RenderFrame {
-                inspector_terminal: state
-                    .session
-                    .is_table_detail_terminal(state.session.selection_generation()),
-                result_visible: state.query.current_result().is_some(),
-            });
-            Ok(RenderOutput::default())
-        }
-    }
-
-    fn append_runtime_render(state: &AppState, effects: &mut Vec<Effect>) {
-        if state.render_dirty {
-            effects.push(Effect::Render);
-        }
-    }
-
-    async fn run_effects_and_clear_dirty<T: Renderer>(
-        runner: &EffectRunner,
-        effects: Vec<Effect>,
-        renderer: &mut T,
-        state: &mut AppState,
-        completion_engine: &std::cell::RefCell<CompletionEngine>,
-    ) -> Vec<Action> {
-        let pending = runner
-            .execute_effects(
-                effects,
-                renderer,
-                state,
-                completion_engine,
-                &AppServices::stub(),
-            )
-            .await
-            .unwrap();
-        state.clear_dirty();
-        pending
-    }
-
-    async fn render_frames_after_inspector_terminal(inspector_failed: bool) -> Vec<RenderFrame> {
-        let (mut state, generation, detail_run_id) =
-            state_with_selected_table(DatabaseType::PostgreSQL);
-        let (tx, _rx) = mpsc::channel(8);
-        let runner = test_fixtures::make_runner(
-            Arc::new(MockMetadataProvider::new()),
-            Arc::new(MockQueryExecutor::new()),
-            Arc::new(MockConnectionStore::new()),
-            tx,
-        );
-        let completion_engine = std::cell::RefCell::new(CompletionEngine::new());
-        let mut renderer = RecordingRenderer { frames: vec![] };
-        let query_action =
-            query_completed_action(&mut state, preview_result(1), generation, Some(0));
-        let mut query_effects = reduce(
-            &mut state,
-            query_action,
-            Instant::now(),
-            &AppServices::stub(),
-        );
-        append_runtime_render(&state, &mut query_effects);
-        assert!(
-            run_effects_and_clear_dirty(
-                &runner,
-                query_effects,
-                &mut renderer,
-                &mut state,
-                &completion_engine,
-            )
-            .await
-            .is_empty()
-        );
-        assert_eq!(
-            renderer.frames,
-            [RenderFrame {
-                inspector_terminal: false,
-                result_visible: false,
-            }]
-        );
-        renderer.frames.clear();
-
-        let inspector_action = if inspector_failed {
-            Action::TableDetailLoaded {
-                dsn: active_dsn(&state),
-                run_id: detail_run_id,
-                outcome: Err(DbOperationError::QueryFailed(
-                    "inspector failed".to_string(),
-                )),
-                generation,
-            }
-        } else {
-            Action::TableDetailLoaded {
-                dsn: active_dsn(&state),
-                run_id: detail_run_id,
-                outcome: Ok(Box::new(users_table_detail())),
-                generation,
-            }
-        };
-        let mut effects = reduce(
-            &mut state,
-            inspector_action,
-            Instant::now(),
-            &AppServices::stub(),
-        );
-        append_runtime_render(&state, &mut effects);
-        let pending = run_effects_and_clear_dirty(
-            &runner,
-            effects,
-            &mut renderer,
-            &mut state,
-            &completion_engine,
-        )
-        .await;
-        assert_eq!(
-            renderer.frames,
-            [RenderFrame {
-                inspector_terminal: true,
-                result_visible: false,
-            }]
-        );
-
-        let mut next_effects = Vec::new();
-        for action in pending {
-            next_effects.extend(reduce(
-                &mut state,
-                action,
-                Instant::now(),
-                &AppServices::stub(),
-            ));
-        }
-        append_runtime_render(&state, &mut next_effects);
-        assert!(
-            run_effects_and_clear_dirty(
-                &runner,
-                next_effects,
-                &mut renderer,
-                &mut state,
-                &completion_engine,
-            )
-            .await
-            .is_empty()
-        );
-
-        renderer.frames
-    }
 
     fn query_failed_action(
         state: &mut AppState,
@@ -547,13 +280,16 @@ mod tests {
         source: QuerySource,
     ) -> Action {
         let run_id = begin_query_run(state);
-        Action::QueryFailed {
+        Action::QueryCompleted {
             run_id,
-            error,
             context: match source {
-                QuerySource::Adhoc => QueryFailureContext::Adhoc,
-                QuerySource::Preview => QueryFailureContext::Preview { generation },
+                QuerySource::Adhoc => QueryContext::Adhoc,
+                QuerySource::Preview => QueryContext::Preview {
+                    generation,
+                    target_page: 0,
+                },
             },
+            outcome: Err(error),
         }
     }
 
@@ -564,11 +300,10 @@ mod tests {
             DatabaseType::MySQL => "mysql://localhost/test",
             DatabaseType::SQLite => "sqlite:///tmp/test.db",
         };
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &ConnectionId::new(),
             "test",
-            database_type,
-            dsn,
+            &endpoint::for_engine(database_type, dsn),
         );
         let generation = state
             .session
@@ -590,12 +325,10 @@ mod tests {
             let _ = state.session.begin_mysql_connection_probe(
                 &probe_id,
                 "mysql",
-                "mysql://localhost/app",
-                Some("app"),
+                &endpoint::mysql("mysql://localhost/app", Some("app")),
             );
 
-            let effects =
-                dispatch_query(&mut state, &Action::CommandLineSubmit, Instant::now()).unwrap();
+            let effects = route(&mut state, Action::CommandLineSubmit, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(state.should_quit);
@@ -613,7 +346,7 @@ mod tests {
                 .command_line_input
                 .set_content("unknown_cmd".to_string());
 
-            dispatch_query(&mut state, &Action::CommandLineSubmit, Instant::now());
+            route(&mut state, Action::CommandLineSubmit, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::CellEdit);
             assert!(!state.should_quit);
@@ -621,6 +354,9 @@ mod tests {
 
         #[test]
         fn submit_write_enters_confirm_dialog_without_action_redispatch() {
+            use crate::ports::inbound::{InputEvent, Key, KeyCombo};
+            use crate::update::{input::handle_event, reducer::reduce};
+
             let mut state = create_test_state();
             state.query.set_current_result(editable_preview_result());
             state
@@ -634,11 +370,12 @@ mod tests {
             state
                 .result_interaction
                 .replace_cell_edit_draft("Bob".to_string());
-            state.modal.push_mode(InputMode::CommandLine);
-            state.command_line_input.set_content("write".to_string());
-
-            let effects =
-                dispatch_query(&mut state, &Action::CommandLineSubmit, Instant::now()).unwrap();
+            for key in [Key::Char(':'), Key::Char('w')] {
+                let action = handle_event(InputEvent::Key(KeyCombo::plain(key)), &state);
+                reduce(&mut state, action, Instant::now());
+            }
+            let action = handle_event(InputEvent::Key(KeyCombo::plain(Key::Enter)), &state);
+            let effects = reduce(&mut state, action, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
@@ -646,100 +383,36 @@ mod tests {
         }
 
         #[test]
-        fn submit_erd_dispatches_open_er_table_picker() {
-            let mut state = create_test_state();
+        fn submit_erd_is_ignored_when_engine_lacks_er_diagrams() {
+            let mut state = AppState::new("test".to_string());
+            update_test_fixtures::activate_sqlite_connection(&mut state, "sqlite:///tmp/test.db");
             state.modal.push_mode(InputMode::CommandLine);
             state.command_line_input.set_content("erd".to_string());
 
-            let effects =
-                dispatch_query(&mut state, &Action::CommandLineSubmit, Instant::now()).unwrap();
+            let effects = route(&mut state, Action::CommandLineSubmit, Instant::now());
 
+            assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
-            assert!(state.command_line_input.content().is_empty());
-            assert_eq!(effects.len(), 1);
-            match &effects[0] {
-                Effect::DispatchActions(actions) => {
-                    assert!(matches!(
-                        actions[0],
-                        Action::OpenModal(ModalKind::ErTablePicker)
-                    ));
-                }
-                other => panic!("expected DispatchActions, got {other:?}"),
-            }
+            assert!(!state.ui.pending_er_picker());
+            assert!(state.messages.last_success().is_none());
         }
 
         #[test]
-        fn submit_settings_dispatches_open_settings() {
+        fn submit_settings_opens_settings() {
             let mut state = create_test_state();
             state.modal.push_mode(InputMode::CommandLine);
             state.command_line_input.set_content("settings".to_string());
 
-            let effects =
-                dispatch_query(&mut state, &Action::CommandLineSubmit, Instant::now()).unwrap();
+            let effects = route(&mut state, Action::CommandLineSubmit, Instant::now());
 
-            assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(state.command_line_input.content().is_empty());
-            assert_eq!(effects.len(), 1);
-            match &effects[0] {
-                Effect::DispatchActions(actions) => {
-                    assert!(matches!(actions[0], Action::OpenModal(ModalKind::Settings)));
-                }
-                other => panic!("expected DispatchActions, got {other:?}"),
-            }
-        }
-
-        #[test]
-        fn submit_palette_dispatches_open_command_palette() {
-            let mut state = create_test_state();
-            state.modal.push_mode(InputMode::CommandLine);
-            state.command_line_input.set_content("palette".to_string());
-
-            let effects =
-                dispatch_query(&mut state, &Action::CommandLineSubmit, Instant::now()).unwrap();
-
-            assert_eq!(state.input_mode(), InputMode::Normal);
-            assert!(state.command_line_input.content().is_empty());
-            assert_eq!(effects.len(), 1);
-            match &effects[0] {
-                Effect::DispatchActions(actions) => {
-                    assert!(matches!(
-                        actions[0],
-                        Action::OpenModal(ModalKind::CommandPalette)
-                    ));
-                }
-                other => panic!("expected DispatchActions, got {other:?}"),
-            }
+            assert_eq!(state.input_mode(), InputMode::Settings);
+            assert!(effects.is_empty());
         }
     }
 
-    mod execute_preview {
+    mod preview_after_delete {
         use super::*;
-
-        #[test]
-        fn resets_pagination() {
-            let mut state = create_test_state();
-            state
-                .query
-                .pagination
-                .reset_for_table("old_schema", "old_table");
-            state.query.pagination.set_page_result(5, true);
-            let now = Instant::now();
-
-            dispatch_query(
-                &mut state,
-                &Action::ExecutePreview(TableTarget {
-                    schema: "public".to_string(),
-                    table: "users".to_string(),
-                    generation: 1,
-                }),
-                now,
-            );
-
-            assert_eq!(state.query.pagination.current_page(), 0);
-            assert!(!state.query.pagination.reached_end());
-            assert_eq!(state.query.pagination.schema(), "public");
-            assert_eq!(state.query.pagination.table(), "users");
-        }
 
         #[test]
         fn delete_success_then_adhoc_then_preview_completion_clears_selection() {
@@ -748,12 +421,7 @@ mod tests {
             state.sql_modal.editor.set_content("SELECT 1".to_string());
             let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::SqlModalSubmit,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::SqlModalSubmit, now);
 
             assert!(matches!(effects.as_slice(), [Effect::ExecuteAdhoc { .. }]));
             assert_eq!(
@@ -763,32 +431,6 @@ mod tests {
             update_test_fixtures::complete_table_preview(&mut state, now);
             assert!(state.result_interaction.selection().row().is_none());
             assert!(state.result_interaction.selection().cell().is_none());
-        }
-
-        #[test]
-        fn pending_probe_blocks_preview_on_old_connection() {
-            let mut state = create_test_state();
-            let _ = state.session.begin_mysql_connection_probe(
-                &ConnectionId::new(),
-                "target",
-                "mysql://target",
-                Some("app"),
-            );
-
-            let preview_effects = dispatch_query(
-                &mut state,
-                &Action::ExecutePreview(TableTarget {
-                    schema: "public".to_string(),
-                    table: "users".to_string(),
-                    generation: 1,
-                }),
-                Instant::now(),
-            )
-            .into_effects()
-            .expect("preview should be handled");
-
-            assert!(preview_effects.is_empty());
-            assert!(!state.query.is_running());
         }
     }
 
@@ -803,24 +445,10 @@ mod tests {
             let now = Instant::now();
             let action = query_completed_action(&mut state, result, 1, Some(2));
 
-            dispatch_query(&mut state, &action, now);
+            route(&mut state, action, now);
 
             assert_eq!(state.query.pagination.current_page(), 2);
             assert!(state.query.pagination.reached_end());
-        }
-
-        #[test]
-        fn does_not_set_reached_end_for_full_page() {
-            let mut state = create_test_state();
-            state.session.set_selection_generation(1);
-            let result = preview_result(PREVIEW_PAGE_SIZE);
-            let now = Instant::now();
-            let action = query_completed_action(&mut state, result, 1, Some(0));
-
-            dispatch_query(&mut state, &action, now);
-
-            assert_eq!(state.query.pagination.current_page(), 0);
-            assert!(!state.query.pagination.reached_end());
         }
 
         #[test]
@@ -829,7 +457,7 @@ mod tests {
             state.session.set_selection_generation(1);
             let action = query_completed_action(&mut state, preview_result(0), 1, Some(0));
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert_eq!(state.query.pagination.current_page(), 0);
             assert!(state.query.pagination.reached_end());
@@ -842,38 +470,14 @@ mod tests {
             state.session.set_selection_generation(1);
             let first_page = preview_result(PREVIEW_PAGE_SIZE);
             let first_action = query_completed_action(&mut state, first_page, 1, Some(0));
-            dispatch_query(&mut state, &first_action, Instant::now());
+            route(&mut state, first_action, Instant::now());
 
             let next_action = query_completed_action(&mut state, preview_result(1), 1, Some(1));
-            dispatch_query(&mut state, &next_action, Instant::now());
+            route(&mut state, next_action, Instant::now());
 
             assert_eq!(state.query.pagination.current_page(), 1);
             assert!(state.query.pagination.reached_end());
             assert_eq!(state.query.visible_result().unwrap().data_row_count(), 1);
-        }
-
-        #[test]
-        fn preserves_last_page_when_forward_preview_is_empty() {
-            let mut state = create_test_state();
-            state.session.set_selection_generation(1);
-            let last_page = preview_result(PREVIEW_PAGE_SIZE);
-            let first_action =
-                query_completed_action(&mut state, Arc::clone(&last_page), 1, Some(0));
-            dispatch_query(&mut state, &first_action, Instant::now());
-
-            let empty_action = query_completed_action(&mut state, preview_result(0), 1, Some(1));
-            dispatch_query(&mut state, &empty_action, Instant::now());
-
-            assert_eq!(state.query.pagination.current_page(), 0);
-            assert!(state.query.pagination.reached_end());
-            assert!(Arc::ptr_eq(
-                state.query.current_result().unwrap(),
-                &last_page
-            ));
-            assert_eq!(
-                state.query.visible_result().unwrap().data_row_count(),
-                PREVIEW_PAGE_SIZE
-            );
         }
 
         #[test]
@@ -890,18 +494,23 @@ mod tests {
                         1,
                         Some(page),
                     );
-                    dispatch_query(&mut state, &action, Instant::now());
+                    route(&mut state, action, Instant::now());
                     assert!(!state.query.pagination.reached_end());
                     assert!(state.query.pagination.can_next());
                 }
 
+                let last_page = Arc::clone(state.query.current_result().unwrap());
                 let empty_action =
                     query_completed_action(&mut state, preview_result(0), 1, Some(page_count));
-                dispatch_query(&mut state, &empty_action, Instant::now());
+                route(&mut state, empty_action, Instant::now());
 
                 assert_eq!(state.query.pagination.current_page(), page_count - 1);
                 assert!(state.query.pagination.reached_end());
                 assert!(!state.query.pagination.can_next());
+                assert!(Arc::ptr_eq(
+                    state.query.current_result().unwrap(),
+                    &last_page
+                ));
                 assert_eq!(
                     state.query.visible_result().unwrap().data_row_count(),
                     PREVIEW_PAGE_SIZE
@@ -917,176 +526,9 @@ mod tests {
             let now = Instant::now();
             let action = query_completed_action(&mut state, result, 0, None);
 
-            dispatch_query(&mut state, &action, now);
+            route(&mut state, action, now);
 
             assert_eq!(state.query.pagination.current_page(), 3);
-        }
-
-        #[rstest::rstest]
-        #[case(DatabaseType::PostgreSQL)]
-        #[case(DatabaseType::MySQL)]
-        #[case(DatabaseType::SQLite)]
-        fn inspector_terminal_state_precedes_preview_for_all_engines(
-            #[case] database_type: DatabaseType,
-        ) {
-            let (mut state, generation, detail_run_id) = state_with_selected_table(database_type);
-            let now = Instant::now();
-            let dsn = active_dsn(&state);
-
-            let inspector_effects = dispatch_metadata(
-                &mut state,
-                &Action::TableDetailLoaded {
-                    dsn,
-                    run_id: detail_run_id,
-                    outcome: Ok(Box::new(users_table_detail())),
-                    generation,
-                },
-                now,
-            )
-            .unwrap();
-
-            assert!(inspector_effects.is_empty());
-            assert!(state.session.is_table_detail_terminal(generation));
-            assert!(state.query.current_result().is_none());
-
-            let query_action =
-                query_completed_action(&mut state, preview_result(1), generation, Some(0));
-            dispatch_query(&mut state, &query_action, now);
-
-            assert!(state.query.current_result().is_some());
-            assert!(!state.query.has_pending_preview(generation));
-        }
-
-        #[tokio::test]
-        async fn preview_reveal_follows_inspector_render_for_success_and_failure() {
-            for inspector_failed in [false, true] {
-                assert_eq!(
-                    render_frames_after_inspector_terminal(inspector_failed).await,
-                    [
-                        RenderFrame {
-                            inspector_terminal: true,
-                            result_visible: false,
-                        },
-                        RenderFrame {
-                            inspector_terminal: true,
-                            result_visible: true,
-                        },
-                    ]
-                );
-            }
-        }
-
-        #[test]
-        fn later_adhoc_run_drops_pending_preview_before_inspector_finishes() {
-            let (mut state, generation, detail_run_id) =
-                state_with_selected_table(DatabaseType::PostgreSQL);
-            let preview_action =
-                query_completed_action(&mut state, preview_result(1), generation, Some(0));
-
-            dispatch_query(&mut state, &preview_action, Instant::now());
-            assert!(state.query.has_pending_preview(generation));
-
-            let adhoc_action = query_completed_action(&mut state, adhoc_result(), 0, None);
-            dispatch_query(&mut state, &adhoc_action, Instant::now());
-
-            assert_eq!(
-                state.query.current_result().map(|result| result.source),
-                Some(QuerySource::Adhoc)
-            );
-            assert!(!state.query.has_pending_preview(generation));
-
-            let effects = dispatch_metadata(
-                &mut state,
-                &Action::TableDetailLoaded {
-                    dsn: "postgres://localhost/test".to_string(),
-                    run_id: detail_run_id,
-                    outcome: Ok(Box::new(users_table_detail())),
-                    generation,
-                },
-                Instant::now(),
-            )
-            .unwrap();
-
-            assert!(effects.is_empty());
-            assert_eq!(
-                state.query.current_result().map(|result| result.source),
-                Some(QuerySource::Adhoc)
-            );
-        }
-
-        #[test]
-        fn stale_selection_drops_old_pending_preview_before_new_one_is_released() {
-            let (mut state, old_generation, old_detail_run_id) =
-                state_with_selected_table(DatabaseType::PostgreSQL);
-            let old_query_action =
-                query_completed_action(&mut state, preview_result(1), old_generation, Some(0));
-            dispatch_query(&mut state, &old_query_action, Instant::now());
-            assert!(state.query.has_pending_preview(old_generation));
-
-            let new_generation = state
-                .session
-                .select_table("public", "orders", &mut state.query);
-            let new_detail_run_id = state.session.begin_table_detail_run();
-
-            assert_ne!(old_generation, new_generation);
-            assert!(!state.query.has_pending_preview(old_generation));
-            assert!(state.query.current_result().is_none());
-
-            dispatch_query(&mut state, &old_query_action, Instant::now());
-            assert!(state.query.current_result().is_none());
-
-            let stale_inspector_effects = dispatch_metadata(
-                &mut state,
-                &Action::TableDetailLoaded {
-                    dsn: "postgres://localhost/test".to_string(),
-                    run_id: old_detail_run_id,
-                    outcome: Ok(Box::new(users_table_detail())),
-                    generation: old_generation,
-                },
-                Instant::now(),
-            )
-            .unwrap();
-            assert!(stale_inspector_effects.is_empty());
-            assert!(!state.session.is_table_detail_terminal(new_generation));
-
-            let new_query_action =
-                query_completed_action(&mut state, preview_result(1), new_generation, Some(0));
-            dispatch_query(&mut state, &new_query_action, Instant::now());
-            assert!(state.query.current_result().is_none());
-            assert!(state.query.has_pending_preview(new_generation));
-
-            dispatch_query(
-                &mut state,
-                &Action::RevealPendingPreview {
-                    generation: old_generation,
-                },
-                Instant::now(),
-            );
-            assert!(state.query.current_result().is_none());
-            assert!(state.query.has_pending_preview(new_generation));
-
-            let effects = dispatch_metadata(
-                &mut state,
-                &Action::TableDetailLoaded {
-                    dsn: "postgres://localhost/test".to_string(),
-                    run_id: new_detail_run_id,
-                    outcome: Ok(Box::new(users_table_detail())),
-                    generation: new_generation,
-                },
-                Instant::now(),
-            )
-            .unwrap();
-            assert!(matches!(effects.as_slice(), [Effect::DispatchActions(_)]));
-
-            dispatch_query(
-                &mut state,
-                &Action::RevealPendingPreview {
-                    generation: new_generation,
-                },
-                Instant::now(),
-            );
-            assert!(state.query.current_result().is_some());
-            assert!(!state.query.has_pending_preview(new_generation));
         }
 
         #[test]
@@ -1100,7 +542,7 @@ mod tests {
             let result = adhoc_result();
             let action = query_completed_action(&mut state, result, 0, None);
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert!(state.query.current_result().is_some());
             assert_eq!(
@@ -1115,7 +557,7 @@ mod tests {
 
         #[test]
         fn adhoc_error_preserves_current_result_and_view_state() {
-            let mut state = create_test_state();
+            let mut state = state_with_table("public", "users");
             state.query.set_current_result(preview_result(5));
             state.result_interaction.set_scroll_offset(20);
             state.result_interaction.set_horizontal_offset(5);
@@ -1123,8 +565,9 @@ mod tests {
             let result = adhoc_error_result();
             let action = query_completed_action(&mut state, result, 0, None);
 
-            dispatch_query(&mut state, &action, Instant::now());
+            let effects = route(&mut state, action, Instant::now());
 
+            assert!(effects.is_empty());
             assert_eq!(
                 state.query.current_result().unwrap().source,
                 QuerySource::Preview,
@@ -1163,7 +606,7 @@ mod tests {
             state.query.set_current_result(Arc::clone(&result));
             let action = query_completed_action(&mut state, result, 0, Some(0));
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert_eq!(state.result_interaction.selection().row(), Some(1));
             assert_eq!(state.result_interaction.selection().cell(), Some(2));
@@ -1180,7 +623,7 @@ mod tests {
             state.result_interaction.stage_row(0);
             let action = query_completed_action(&mut state, preview_result(1), 0, Some(0));
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert_eq!(state.result_interaction.selection().row(), None);
             assert!(state.result_interaction.staged_delete_rows().is_empty());
@@ -1192,12 +635,12 @@ mod tests {
             let old_run_id = begin_query_run(&mut state);
             let _ = begin_query_run(&mut state);
 
-            dispatch_query(
+            route(
                 &mut state,
-                &Action::QueryCompleted {
+                Action::QueryCompleted {
                     run_id: old_run_id,
-                    result: adhoc_result(),
-                    context: QueryCompletionContext::Adhoc,
+                    context: QueryContext::Adhoc,
+                    outcome: Ok(adhoc_result()),
                 },
                 Instant::now(),
             );
@@ -1212,21 +655,20 @@ mod tests {
             let stale_run_id = begin_query_run(&mut state);
 
             state.session.reset(&mut state.query);
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "postgres",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/test",
+                &endpoint::postgres("postgres://localhost/test"),
             );
             let current_run_id = begin_query_run(&mut state);
 
             let action = Action::QueryCompleted {
                 run_id: stale_run_id,
-                result: adhoc_result(),
-                context: QueryCompletionContext::Adhoc,
+                context: QueryContext::Adhoc,
+                outcome: Ok(adhoc_result()),
             };
             assert!(!format!("{action:?}").contains("dsn:"));
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert!(stale_run_id < current_run_id);
             assert!(state.query.current_result().is_none());
@@ -1241,12 +683,12 @@ mod tests {
                 .session
                 .select_table("public", "users", &mut state.query);
 
-            dispatch_query(
+            route(
                 &mut state,
-                &Action::QueryCompleted {
+                Action::QueryCompleted {
                     run_id: stale_run_id,
-                    result: adhoc_result(),
-                    context: QueryCompletionContext::Adhoc,
+                    context: QueryContext::Adhoc,
+                    outcome: Ok(adhoc_result()),
                 },
                 Instant::now(),
             );
@@ -1275,7 +717,7 @@ mod tests {
                 QuerySource::Preview,
             );
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert_eq!(
                 state.result_interaction.selection().mode(),
@@ -1296,7 +738,7 @@ mod tests {
                 QuerySource::Preview,
             );
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             let result = state.query.current_result().expect("result");
             assert!(result.is_error());
@@ -1312,6 +754,27 @@ mod tests {
         }
 
         #[test]
+        fn size_failure_from_previous_table_preserves_current_preview_run() {
+            let (mut state, generation, _) = state_with_selected_table(DatabaseType::MySQL);
+            let failure = query_failed_action(
+                &mut state,
+                DbOperationError::PreviewSizeExceeded("field exceeded".into()),
+                generation,
+                QuerySource::Preview,
+            );
+            let _ = state
+                .session
+                .select_table("public", "orders", &mut state.query);
+            let current_run = begin_query_run(&mut state);
+
+            let effects = route(&mut state, failure, Instant::now());
+
+            assert!(effects.is_empty());
+            assert!(state.messages.last_error().is_none());
+            assert!(state.query.is_current_run(current_run));
+        }
+
+        #[test]
         fn preview_size_failure_keeps_the_current_result_and_sets_an_error_message() {
             let mut state = state_with_table("public", "users");
             let current_result = preview_result(1);
@@ -1324,7 +787,7 @@ mod tests {
                 QuerySource::Preview,
             );
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert!(
                 state
@@ -1338,62 +801,6 @@ mod tests {
                     "Preview exceeded its byte budget: field exceeded. Reduce the preview value size and retry."
                 )
             );
-        }
-
-        #[test]
-        fn preview_failure_waits_for_inspector_then_releases_error_result() {
-            let (mut state, generation, detail_run_id) =
-                state_with_selected_table(DatabaseType::PostgreSQL);
-            state.query.set_delete_refresh_target(1, None, 1);
-            let query_action = query_failed_action(
-                &mut state,
-                DbOperationError::PermissionDenied("forbidden".to_string()),
-                generation,
-                QuerySource::Preview,
-            );
-
-            dispatch_query(&mut state, &query_action, Instant::now());
-
-            assert!(state.query.current_result().is_none());
-            assert!(state.query.has_pending_preview(generation));
-
-            let effects = dispatch_metadata(
-                &mut state,
-                &Action::TableDetailLoaded {
-                    dsn: "postgres://localhost/test".to_string(),
-                    run_id: detail_run_id,
-                    outcome: Err(DbOperationError::QueryFailed(
-                        "inspector failed".to_string(),
-                    )),
-                    generation,
-                },
-                Instant::now(),
-            )
-            .unwrap();
-
-            assert!(state.session.is_table_detail_terminal(generation));
-            assert!(state.messages.last_error().is_some());
-            assert!(state.query.current_result().is_none());
-            assert!(matches!(
-                effects.as_slice(),
-                [Effect::DispatchActions(actions)]
-                    if matches!(
-                        actions.as_slice(),
-                        [Action::RevealPendingPreview { generation: action_generation }]
-                            if *action_generation == generation
-                    )
-            ));
-
-            dispatch_query(
-                &mut state,
-                &Action::RevealPendingPreview { generation },
-                Instant::now(),
-            );
-
-            let result = state.query.current_result().expect("released result");
-            assert!(result.is_error());
-            assert!(state.query.pending_delete_refresh_target().is_none());
-            assert!(!state.query.has_pending_preview(generation));
         }
 
         #[test]
@@ -1411,7 +818,7 @@ mod tests {
                 QuerySource::Adhoc,
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert!(effects.iter().any(|effect| matches!(
                 effect,
@@ -1421,6 +828,29 @@ mod tests {
                 state.sql_modal.status(),
                 SqlModalStatus::Error(message) if message.contains("later statement failed")
             ));
+        }
+
+        #[test]
+        fn adhoc_timeout_after_data_change_refreshes_preview() {
+            let mut state = state_with_table("public", "users");
+            let action = query_failed_action(
+                &mut state,
+                DbOperationError::QueryFailedAfterChange {
+                    source: Arc::new(DbOperationError::Timeout(
+                        "mysql query exceeded the execution timeout".to_string(),
+                    )),
+                    refresh_scope: RefreshScope::Data,
+                },
+                0,
+                QuerySource::Adhoc,
+            );
+
+            let effects = route(&mut state, action, Instant::now());
+
+            assert!(effects.iter().any(|effect| matches!(
+                effect,
+                Effect::ExecutePreview { table, .. } if table == "users"
+            )));
         }
 
         #[test]
@@ -1438,7 +868,7 @@ mod tests {
                 QuerySource::Adhoc,
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert!(matches!(effects[0], Effect::CancelMetadataTasks));
             assert!(
@@ -1468,7 +898,7 @@ mod tests {
                 QuerySource::Preview,
             );
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert!(matches!(
                 state.sql_modal.status(),
@@ -1485,6 +915,32 @@ mod tests {
         use crate::domain::CommandTag;
 
         #[test]
+        fn dml_refresh_waits_for_loading_detail_in_the_same_task() {
+            let (mut state, generation, stale_detail_run_id) =
+                state_with_selected_table(DatabaseType::PostgreSQL);
+            let action = query_completed_action(
+                &mut state,
+                adhoc_result_with_tag(CommandTag::Update(1)),
+                0,
+                None,
+            );
+
+            let effects = route(&mut state, action, Instant::now());
+
+            assert!(matches!(
+                effects.as_slice(),
+                [Effect::LoadTable {
+                    generation: load_generation,
+                    detail_run_id,
+                    table,
+                    ..
+                }] if *load_generation == generation
+                    && *detail_run_id != stale_detail_run_id
+                    && table == "users"
+            ));
+        }
+
+        #[test]
         fn dml_without_table_selected_emits_no_effects() {
             let mut state = create_test_state();
             let action = query_completed_action(
@@ -1494,39 +950,9 @@ mod tests {
                 None,
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert!(effects.is_empty());
-        }
-
-        #[test]
-        fn ddl_emits_cache_invalidate_and_fetch_metadata() {
-            let mut state = state_with_table("public", "users");
-            let action = query_completed_action(
-                &mut state,
-                adhoc_result_with_tag(CommandTag::Create("TABLE".to_string())),
-                0,
-                None,
-            );
-
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
-
-            assert!(matches!(effects[0], Effect::CancelMetadataTasks));
-            assert!(
-                effects
-                    .iter()
-                    .any(|e| matches!(e, Effect::ClearCompletionEngineCache))
-            );
-            assert!(
-                effects
-                    .iter()
-                    .any(|e| matches!(e, Effect::FetchMetadata { .. }))
-            );
-            assert!(
-                !effects
-                    .iter()
-                    .any(|e| matches!(e, Effect::ExecutePreview { .. }))
-            );
         }
 
         #[test]
@@ -1537,11 +963,10 @@ mod tests {
                 (DatabaseType::SQLite, "sqlite:///tmp/test.db"),
             ] {
                 let mut state = AppState::new("test_project".to_string());
-                state.session.activate_connection_with_dsn(
+                state.session.activate_connection(
                     &ConnectionId::new(),
                     "test",
-                    database_type,
-                    dsn,
+                    &endpoint::for_engine(database_type, dsn),
                 );
                 state.query.pagination.reset_for_table("public", "users");
                 let er_run_id = state.er_preparation.start_waiting_run();
@@ -1552,37 +977,41 @@ mod tests {
                     None,
                 );
 
-                let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+                let effects = route(&mut state, action, Instant::now());
 
                 assert!(!state.er_preparation.is_current_run(er_run_id));
                 assert!(effects.iter().any(|effect| matches!(
                     effect,
-                    Effect::FetchMetadata { dsn: effect_dsn, .. } if effect_dsn == dsn
+                    Effect::FetchMetadata { endpoint, .. }
+                        if endpoint == &endpoint::for_engine(database_type, dsn)
                 )));
             }
         }
 
-        #[test]
-        fn ddl_resets_prefetch_state_and_clears_table_detail() {
+        #[rstest::rstest]
+        #[case::drop(CommandTag::Drop("TABLE".to_string()))]
+        #[case::alter(CommandTag::Alter("TABLE".to_string()))]
+        fn ddl_reloads_metadata_and_clears_stale_table_detail(#[case] command_tag: CommandTag) {
             let mut state = state_with_table("public", "users");
-            let _ = state.table_prefetch.begin_er_prefetch();
-            state
+            let _ = state.table_prefetch.begin(Vec::<String>::new(), true);
+            let _ = state
                 .table_prefetch
-                .queue_table_prefetch("public.users".to_string());
+                .begin(vec!["public.users".to_string()], true);
             state
                 .session
                 .set_table_detail_raw(Some(users_table_detail()));
-            let action = query_completed_action(
-                &mut state,
-                adhoc_result_with_tag(CommandTag::Drop("TABLE".to_string())),
-                0,
-                None,
+            let action =
+                query_completed_action(&mut state, adhoc_result_with_tag(command_tag), 0, None);
+
+            let effects = route(&mut state, action, Instant::now());
+
+            assert!(
+                effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::FetchMetadata { .. }))
             );
-
-            dispatch_query(&mut state, &action, Instant::now());
-
             assert!(state.table_prefetch.active_prefetch_run_id().is_none());
-            assert!(!state.table_prefetch.has_pending_prefetch());
+            assert!(state.table_prefetch.is_complete());
             assert!(state.session.table_detail().is_none());
         }
 
@@ -1599,23 +1028,21 @@ mod tests {
                 None,
             );
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
-            let dsn = active_dsn(&state);
-            let effects = dispatch_er(
+            let endpoint = active_endpoint(&state);
+            let effects = route(
                 &mut state,
-                &Action::SmartErRefreshCompleted(SmartErRefreshResult {
-                    dsn,
+                Action::SmartErRefreshFetched {
+                    endpoint,
                     run_id: old_er_run_id,
-                    new_metadata: Arc::new(DatabaseMetadata::new("new".to_string())),
-                    stale_tables: vec![],
-                    removed_tables: vec![],
-                    missing_in_cache: vec![],
-                    new_signatures: std::collections::HashMap::new(),
-                }),
+                    outcome: Ok(SmartErRefreshSnapshot {
+                        new_metadata: Arc::new(DatabaseMetadata::new("new".to_string())),
+                        signature_snapshot: Arc::new(TableSignatureSnapshot { signatures: vec![] }),
+                    }),
+                },
                 Instant::now(),
-            )
-            .unwrap();
+            );
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -1635,7 +1062,7 @@ mod tests {
                 let action =
                     query_completed_action(&mut state, adhoc_result_with_tag(tag), 0, None);
 
-                let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+                let effects = route(&mut state, action, Instant::now());
 
                 assert!(effects.is_empty());
             }
@@ -1651,17 +1078,7 @@ mod tests {
                 None,
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
-
-            assert!(effects.is_empty());
-        }
-
-        #[test]
-        fn adhoc_error_emits_no_effects() {
-            let mut state = state_with_table("public", "users");
-            let action = query_completed_action(&mut state, adhoc_error_result(), 0, None);
-
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert!(effects.is_empty());
         }
@@ -1678,7 +1095,7 @@ mod tests {
             ));
             let action = query_completed_action(&mut state, result, 0, None);
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert!(effects.is_empty());
         }
@@ -1695,37 +1112,38 @@ mod tests {
                 metadata.table_summaries = tables
                     .into_iter()
                     .map(|(schema, name)| {
-                        TableSummary::new(schema.to_string(), name.to_string(), None, false)
+                        TableSummary::new(schema.to_string(), name.to_string(), None)
                     })
                     .collect();
                 metadata
             })
         }
 
-        #[test]
-        fn dml_then_preview_updates_current_result() {
+        #[rstest::rstest]
+        #[case::update(CommandTag::Update(3), 5)]
+        #[case::truncate(CommandTag::Truncate, 0)]
+        fn data_change_then_preview_updates_current_result(
+            #[case] command_tag: CommandTag,
+            #[case] preview_rows: usize,
+        ) {
             let mut state = state_with_table("public", "users");
-            let action = query_completed_action(
-                &mut state,
-                adhoc_result_with_tag(CommandTag::Update(3)),
-                0,
-                None,
-            );
+            let action =
+                query_completed_action(&mut state, adhoc_result_with_tag(command_tag), 0, None);
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert_eq!(effects.len(), 1);
             assert!(
                 matches!(&effects[0], Effect::ExecutePreview { table, .. } if table == "users")
             );
 
-            let new_preview = preview_result(5);
+            let new_preview = preview_result(preview_rows);
             let action = query_completed_action(&mut state, Arc::clone(&new_preview), 0, Some(0));
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             let stored = state.query.current_result().unwrap();
             assert_eq!(stored.source, QuerySource::Preview);
-            assert_eq!(stored.row_count(), 5);
+            assert_eq!(stored.row_count(), preview_rows);
         }
 
         #[test]
@@ -1737,31 +1155,38 @@ mod tests {
                 0,
                 None,
             );
+            update_test_fixtures::seed_table_detail_cache(&mut state, "public.cached");
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
+            assert!(matches!(effects[0], Effect::CancelMetadataTasks));
+            assert!(!state.table_detail_cache.contains("public.cached"));
             assert!(state.table_prefetch.active_prefetch_run_id().is_none());
             assert!(
                 effects
                     .iter()
                     .any(|e| matches!(e, Effect::FetchMetadata { .. }))
             );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::ExecutePreview { .. }))
+            );
 
             let metadata = make_metadata(vec![("public", "orders"), ("public", "users")]);
             let run_id = state.session.begin_metadata_refresh();
             let action = Action::MetadataLoaded {
                 run_id,
-                metadata,
-                effective_user: None,
+                outcome: Ok(metadata),
             };
-            let meta_effects = dispatch_metadata(&mut state, &action, Instant::now()).unwrap();
+            let meta_effects = route(&mut state, action, Instant::now());
 
             assert_eq!(state.ui.explorer_selected(), 1);
             assert_eq!(state.query.pagination.table(), "users");
             assert!(
                 meta_effects
                     .iter()
-                    .any(|e| matches!(e, Effect::ExecutePreview { table, .. } if table == "users"))
+                    .any(|e| matches!(e, Effect::LoadTable { table, .. } if table == "users"))
             );
         }
 
@@ -1776,7 +1201,7 @@ mod tests {
                 None,
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert!(
                 effects
@@ -1788,10 +1213,9 @@ mod tests {
             let run_id = state.session.begin_metadata_refresh();
             let action = Action::MetadataLoaded {
                 run_id,
-                metadata,
-                effective_user: None,
+                outcome: Ok(metadata),
             };
-            dispatch_metadata(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert!(state.query.pagination.table().is_empty());
             assert!(state.query.current_result().is_none());
@@ -1809,7 +1233,7 @@ mod tests {
                 None,
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert!(
                 !effects
@@ -1832,7 +1256,7 @@ mod tests {
                 None,
             );
 
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             let saved_tag = match state.sql_modal.status() {
                 SqlModalStatus::Success(snapshot) => snapshot.command_tag.clone(),
@@ -1841,7 +1265,7 @@ mod tests {
             assert!(matches!(saved_tag, Some(CommandTag::Alter(_))));
 
             let action = query_completed_action(&mut state, preview_result(5), 0, Some(0));
-            dispatch_query(&mut state, &action, Instant::now());
+            route(&mut state, action, Instant::now());
 
             let tag_after = match state.sql_modal.status() {
                 SqlModalStatus::Success(snapshot) => snapshot.command_tag.clone(),

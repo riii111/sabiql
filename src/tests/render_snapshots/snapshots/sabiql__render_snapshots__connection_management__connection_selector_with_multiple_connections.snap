@@ -2,10 +2,10 @@
 source: src/tests/render_snapshots/connection_management.rs
 expression: output
 ---
-test_project ▸ - ▸ -                                                                                                                 not loaded | localhost:5432/test
-┌ [1] Explorer ─────────────────────────┐[Info] [Cols] [Idx] [FK] [RLS] [Trig] [DDL]                                                                                 
-│ Press 'r' to load metadata            │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                       ││(select a table)                                                                                                          │
+⌂ test_project ▸ - ▸ -                                                                                                               not loaded | localhost:5432/test
+┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   RLS   Triggers   DDL                                                             
+│                                       │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
@@ -13,9 +13,9 @@ test_project ▸ - ▸ -                                                        
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 │                                ╭ Select Connection ──────────────────────────────────────────────────────────────────────────────╮                                │
-│                                │> ● Production                                                                                   │                                │
-│                                │    Staging                                                                                      │                                │
-│                                │    Local Dev                                                                                    │                                │
+│                                │▸ ● Pg Production                                                                                │                                │
+│                                │    Pg Staging                                                                                   │                                │
+│                                │    Pg Local Dev                                                                                 │                                │
 │                                │                                                                                                 │                                │
 │                                │                                                                                                 │                                │
 │                                │                                                                                                 │                                │
@@ -26,7 +26,7 @@ test_project ▸ - ▸ -                                                        
 │                                │                                                                                                 │                                │
 │                                │                                                                                                 │                                │
 │                                │                                                                                                 │                                │
-│                                │                                                                                                 │────────────────────────────────┘
+│      Press 'r' to load metadata│                                                                                                 │────────────────────────────────┘
 │                                │                                                                                                 │────────────────────────────────┐
 │                                │                                                                                                 │                                │
 │                                │                                                                                                 │                                │

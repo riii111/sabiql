@@ -6,6 +6,8 @@ use crate::app::ports::outbound::DbOperationError;
 use crate::domain::{DatabaseDiagnostic, QueryValue};
 
 use super::diagnostics::parse_mysql_cli_diagnostics;
+#[cfg(any(unix, test))]
+use super::error::has_complete_mysql_cli_error;
 use super::error::{
     classify_mysql_query_failure_with_packet_limit, has_mysql_cli_error, trace_mysql_error,
     write_mysql_transcript_line,
@@ -129,10 +131,15 @@ pub(super) fn take_mysql_pty_resultset_frame_with_diagnostics_and_preview_budget
     preview_byte_budget: bool,
 ) -> Result<Option<MySqlResultsetFrameWithDiagnostics>, DbOperationError> {
     let resultset_start = scanner.frame_start(buffer).unwrap_or(buffer.len());
-    if has_mysql_cli_error(&buffer[..resultset_start]) {
-        trace_mysql_error(&buffer[..resultset_start]);
+    let error_output = &buffer[..resultset_start];
+    if has_mysql_cli_error(error_output) {
+        // MySQL writes the error header and message separately, so wait for the line ending.
+        if !has_complete_mysql_cli_error(error_output) {
+            return Ok(None);
+        }
+        trace_mysql_error(error_output);
         return Err(classify_mysql_query_failure_with_packet_limit(
-            &buffer[..resultset_start],
+            error_output,
             client_packet_limit_bytes,
         ));
     }
@@ -412,15 +419,6 @@ impl MySqlField {
         };
         (self.name, value)
     }
-
-    pub(super) fn finish_raw(self) -> (String, String) {
-        let value = if self.is_null {
-            String::new()
-        } else {
-            self.value
-        };
-        (self.name, value)
-    }
 }
 
 pub(super) fn parse_mysql_field(
@@ -432,7 +430,11 @@ pub(super) fn parse_mysql_field(
         let attribute = attribute.map_err(|error| {
             DbOperationError::QueryFailed(format!("invalid MySQL XML field: {error}"))
         })?;
-        let value = attribute.unescape_value().map_err(|error| {
+        // Preserve whitespace in column names when decoding XML entities.
+        let decoded = std::str::from_utf8(&attribute.value).map_err(|error| {
+            DbOperationError::QueryFailed(format!("invalid MySQL XML field: {error}"))
+        })?;
+        let value = unescape(decoded).map_err(|error| {
             DbOperationError::QueryFailed(format!("invalid MySQL XML field: {error}"))
         })?;
         match attribute.key.as_ref() {
@@ -474,7 +476,7 @@ mod tests {
   <field name="null" xsi:nil="true"/>
   <field name="empty"></field>
   <field name="text-null">NULL</field>
-  <field name="special">tab&#9;line&#10;slash\unicode 日本語</field>
+  <field name="special &amp; tab	name">tab&#9;line&#10;slash\unicode 日本語</field>
   <field name="json">{"a":[1,true]}</field>
   <field name="binary-looking">0x41</field>
 </row>
@@ -488,7 +490,7 @@ mod tests {
                 "null",
                 "empty",
                 "text-null",
-                "special",
+                "special & tab\tname",
                 "json",
                 "binary-looking"
             ]

@@ -1,26 +1,7 @@
 use std::process::Command;
 
-use sabiql_domain::{QueryResult, Table, TableKindInfo, TableStorageAttributes};
-
-#[must_use]
-pub(super) fn minimal_table(schema: impl Into<String>, name: impl Into<String>) -> Table {
-    Table {
-        schema: schema.into(),
-        name: name.into(),
-        owner: None,
-        columns: Vec::new(),
-        primary_key: None,
-        foreign_keys: Vec::new(),
-        indexes: Vec::new(),
-        rls: None,
-        triggers: Vec::new(),
-        row_count_estimate: None,
-        comment: None,
-        source_ddl: None,
-        storage_attributes: TableStorageAttributes::default(),
-        kind_info: TableKindInfo::default(),
-    }
-}
+use sabiql_domain::QueryResult;
+use sabiql_domain::connection::SqliteConnectionConfig;
 
 #[must_use]
 pub(super) fn display_row(result: &QueryResult, row: usize) -> Vec<String> {
@@ -30,7 +11,7 @@ pub(super) fn display_row(result: &QueryResult, row: usize) -> Vec<String> {
 }
 
 #[must_use]
-pub(super) fn make_sqlite_db(sql: &str) -> (tempfile::TempDir, String) {
+pub(super) fn make_sqlite_db(sql: &str) -> (tempfile::TempDir, SqliteConnectionConfig) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("app.db");
     let output = Command::new("sqlite3")
@@ -50,7 +31,10 @@ pub(super) fn make_sqlite_db(sql: &str) -> (tempfile::TempDir, String) {
         sqlite_setup_context(sql),
         String::from_utf8_lossy(&output.stderr)
     );
-    (dir, format!("sqlite://{}", path.display()))
+    (
+        dir,
+        SqliteConnectionConfig::new(path.to_str().unwrap()).unwrap(),
+    )
 }
 
 fn sqlite_setup_context(sql: &str) -> String {

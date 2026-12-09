@@ -7,37 +7,31 @@ use crate::model::shared::input_mode::InputMode;
 use crate::policy::write::write_guardrails::{
     GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
 };
-use crate::services::AppServices;
-use crate::update::action::{Action, QueryCompletionContext, TableTarget};
-use crate::update::reducer::reduce;
+use crate::test_support::endpoint;
+use crate::test_support::table::minimal as minimal_table;
+use crate::update::action::WriteOutcome;
+use crate::update::action::{Action, ConnectionTarget, QueryContext};
+use crate::update::connection::lifecycle;
+use crate::update::reducer::{reduce, route};
 use std::sync::Arc;
 use std::time::Instant;
 
-pub fn activate_postgres_connection(state: &mut AppState, dsn: &str) {
-    state.session.activate_connection_with_dsn(
-        &ConnectionId::new(),
-        "postgres",
-        DatabaseType::PostgreSQL,
-        dsn,
-    );
+pub fn activate_postgres_connection(state: &mut AppState, label: &str) {
+    state
+        .session
+        .activate_connection(&ConnectionId::new(), "postgres", &endpoint::postgres(label));
 }
 
-pub fn activate_sqlite_connection(state: &mut AppState, dsn: &str) {
-    state.session.activate_connection_with_dsn(
-        &ConnectionId::new(),
-        "sqlite",
-        DatabaseType::SQLite,
-        dsn,
-    );
+pub fn activate_sqlite_connection(state: &mut AppState, path: &str) {
+    state
+        .session
+        .activate_connection(&ConnectionId::new(), "sqlite", &endpoint::sqlite(path));
 }
 
-pub fn activate_mysql_connection(state: &mut AppState, dsn: &str) {
-    state.session.activate_connection_with_dsn(
-        &ConnectionId::new(),
-        "mysql",
-        DatabaseType::MySQL,
-        dsn,
-    );
+pub fn activate_mysql_connection(state: &mut AppState, label: &str) {
+    state
+        .session
+        .activate_connection(&ConnectionId::new(), "mysql", &endpoint::mysql(label, None));
 }
 
 pub fn state_after_delete_success() -> AppState {
@@ -71,25 +65,21 @@ pub fn state_after_delete_success() -> AppState {
     );
 
     let now = Instant::now();
-    let effects = reduce(
-        &mut state,
-        Action::ConfirmDialogConfirm,
-        now,
-        &AppServices::stub(),
-    );
+    let effects = reduce(&mut state, Action::ConfirmDialogConfirm, now);
     let run_id = match effects.as_slice() {
         [Effect::ExecuteWrite { run_id, .. }] => *run_id,
         other => panic!("expected ExecuteWrite, got {other:?}"),
     };
     let effects = reduce(
         &mut state,
-        Action::ExecuteWriteSucceeded {
+        Action::WriteExecuted {
             run_id,
-            affected_rows: 1,
-            diagnostics: Vec::new(),
+            outcome: Ok(WriteOutcome {
+                affected_rows: 1,
+                diagnostics: Vec::new(),
+            }),
         },
         now,
-        &AppServices::stub(),
     );
 
     assert!(matches!(
@@ -105,62 +95,55 @@ pub fn state_after_delete_success() -> AppState {
 
 pub fn complete_table_preview(state: &mut AppState, now: Instant) {
     let generation = state.session.selection_generation();
-    let effects = reduce(
-        state,
-        Action::ExecutePreview(TableTarget {
-            schema: "public".to_string(),
-            table: "users".to_string(),
-            generation,
-        }),
-        now,
-        &AppServices::stub(),
-    );
-    let run_id = match effects.as_slice() {
-        [Effect::ExecutePreview { run_id, .. }] => *run_id,
-        other => panic!("expected ExecutePreview, got {other:?}"),
-    };
+    state.query.pagination.reset_for_table("public", "users");
+    let run_id = state.query.begin_running(now);
     reduce(
         state,
         Action::QueryCompleted {
             run_id,
-            result: Arc::new(QueryResult::success(
+            context: QueryContext::Preview {
+                generation,
+                target_page: 0,
+            },
+            outcome: Ok(Arc::new(QueryResult::success(
                 "SELECT * FROM users".to_string(),
                 vec!["id".to_string()],
                 vec![vec!["1".to_string()]],
                 1,
                 QuerySource::Preview,
-            )),
-            context: QueryCompletionContext::Preview {
-                generation,
-                target_page: 0,
-            },
+            ))),
         },
         now,
-        &AppServices::stub(),
     );
 }
 
 pub fn assert_connection_save_fetch_effects(effects: &[Effect], database_type: DatabaseType) {
     match database_type {
         DatabaseType::SQLite => {
-            assert_eq!(effects.len(), 3);
+            assert_eq!(effects.len(), 2);
             assert!(matches!(effects[0], Effect::CancelTrackedTasks));
-            assert!(matches!(effects[1], Effect::ClearCompletionEngineCache));
-            assert!(matches!(effects[2], Effect::FetchMetadata { .. }));
+            assert!(matches!(effects[1], Effect::FetchMetadata { .. }));
         }
-        DatabaseType::PostgreSQL => {
-            assert_eq!(effects.len(), 3);
-            assert!(matches!(effects[0], Effect::CancelTrackedTasks));
-            assert!(matches!(effects[1], Effect::ClearCompletionEngineCache));
-            assert!(matches!(
-                &effects[2],
-                Effect::DispatchActions(actions)
-                    if matches!(actions.as_slice(), [Action::MetadataLoaded { .. }])
-            ));
-        }
+        DatabaseType::PostgreSQL => assert!(matches!(effects, [Effect::CancelTrackedTasks])),
         DatabaseType::MySQL => {
-            assert_eq!(effects.len(), 1);
-            assert!(matches!(effects[0], Effect::ClearCompletionEngineCache));
+            assert!(effects.is_empty());
         }
     }
+}
+
+pub fn seed_table_detail_cache(state: &mut AppState, qualified_name: &str) {
+    let (schema, name) = qualified_name
+        .split_once('.')
+        .expect("qualified name should contain a schema");
+    state
+        .table_detail_cache
+        .insert(qualified_name.to_string(), minimal_table(schema, name));
+}
+
+pub fn edit_text(state: &mut AppState, action: &Action, now: Instant) -> Vec<Effect> {
+    route(state, action.clone(), now)
+}
+
+pub fn switch_connection(state: &mut AppState, target: ConnectionTarget) -> Vec<Effect> {
+    lifecycle::switch_connection(state, target)
 }

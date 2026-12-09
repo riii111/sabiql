@@ -2,14 +2,13 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::cmd::effect::Effect;
-use crate::domain::{DatabaseType, QuerySource, QueryValue, mysql_sql::mysql_export_plan};
+use crate::domain::QuerySource;
 use crate::model::app_state::AppState;
-use crate::model::shared::confirm_dialog::{ConfirmIntent, CsvExportCacheSnapshot};
+use crate::model::shared::confirm_dialog::ConfirmIntent;
 use crate::model::shared::input_mode::InputMode;
-use crate::policy::sql::sqlite_export::{SqliteExportPlan, sqlite_export_plan};
-use crate::update::action::Action;
+use crate::ports::outbound::DbOperationError;
+use crate::update::action::CsvExport;
 use crate::update::browse::query::preview_effect_for_current_table;
-use crate::update::dispatch_result::DispatchResult;
 use crate::update::helpers::reject_pending_mysql_connection_probe;
 
 const LARGE_EXPORT_THRESHOLD: usize = 100_000;
@@ -33,225 +32,116 @@ fn csv_export_file_name(state: &AppState, source: QuerySource) -> String {
     }
 }
 
-fn dispatch_cached_csv_export(
-    state: &mut AppState,
-    dsn: String,
-    run_id: u64,
-    file_name: String,
-    columns: Vec<String>,
-    values: Vec<Vec<QueryValue>>,
-    row_count: usize,
-) -> DispatchResult {
-    let needs_confirm = row_count > LARGE_EXPORT_THRESHOLD;
-    if needs_confirm {
-        let msg = format!("Export {row_count} rows to CSV? This may take a while.");
+pub(in crate::update) fn request_csv_export(state: &mut AppState, now: Instant) -> Vec<Effect> {
+    if reject_pending_mysql_connection_probe(state) {
+        return vec![];
+    }
+    if !state.can_request_csv_export() {
+        return vec![];
+    }
+    let Some(result) = state.query.current_result().cloned() else {
+        return vec![];
+    };
+    let Some(endpoint) = state.session.endpoint().cloned() else {
+        return vec![];
+    };
+
+    let file_name = csv_export_file_name(state, result.source);
+    let row_count = result.data_row_count();
+    let run_id = state.query.begin_non_preview_running(now);
+
+    if row_count > LARGE_EXPORT_THRESHOLD {
         state.confirm_dialog.open(
             "Confirm CSV Export",
-            msg,
+            format!("Export {row_count} rows to CSV? This may take a while."),
             ConfirmIntent::CsvExportCached {
-                dsn,
+                endpoint,
                 run_id,
                 file_name,
-                row_count: Some(row_count),
-                snapshot: CsvExportCacheSnapshot { columns, values },
+                result,
             },
         );
         state.modal.push_mode(InputMode::ConfirmDialog);
-        DispatchResult::handled()
+        vec![]
     } else {
-        DispatchResult::handled_with(vec![Effect::ExportCsvFromCache {
-            dsn,
+        vec![Effect::ExportCsvFromCache {
             run_id,
             file_name,
-            columns,
-            values,
-            row_count: Some(row_count),
-        }])
+            result,
+        }]
     }
 }
 
-fn dispatch_rerunnable_csv_export(
+pub(in crate::update) fn csv_exported(
     state: &mut AppState,
-    dsn: String,
     run_id: u64,
-    export_query: String,
-    file_name: String,
-) -> DispatchResult {
-    state.confirm_dialog.open(
-        "Confirm CSV Export",
-        "Row count unknown. Export to CSV?",
-        ConfirmIntent::CsvExportRerunnable {
-            dsn,
-            run_id,
-            export_query,
-            file_name,
-        },
-    );
-    state.modal.push_mode(InputMode::ConfirmDialog);
-    DispatchResult::handled()
+    outcome: Result<CsvExport, DbOperationError>,
+    now: Instant,
+) -> Vec<Effect> {
+    if !state.query.is_current_run(run_id) {
+        return vec![];
+    }
+
+    state.query.mark_idle();
+    let CsvExport { path, row_count } = match outcome {
+        Ok(export) => export,
+        Err(error) => {
+            state.messages.set_error(error.user_message());
+            return vec![];
+        }
+    };
+    let export_message = format!("Exported {row_count} rows → {path}");
+    state.messages.set_success_at(export_message.clone(), now);
+    let folder = Path::new(&path)
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    vec![Effect::OpenFolder {
+        path: folder,
+        revision: state.messages.revision(),
+        export_message,
+    }]
 }
 
-pub(in crate::update) fn reduce_pagination(
-    state: &mut AppState,
-    action: &Action,
-    now: Instant,
-) -> DispatchResult {
-    match action {
-        Action::RequestCsvExport => {
-            if reject_pending_mysql_connection_probe(state) {
-                return DispatchResult::handled();
-            }
-            if !state.can_request_csv_export() {
-                return DispatchResult::handled();
-            }
-            let Some(result) = state.query.visible_result() else {
-                return DispatchResult::handled();
-            };
-            let Some(dsn) = state.session.dsn().map(String::from) else {
-                return DispatchResult::handled();
-            };
-
-            let file_name = csv_export_file_name(state, result.source);
-            let row_count = result.row_count();
-
-            if state.session.active_database_type() == Some(DatabaseType::SQLite) {
-                match sqlite_export_plan(result.source, &result.query, &result.columns, row_count) {
-                    SqliteExportPlan::NotExportable { reason } => {
-                        state.messages.set_error(reason);
-                        return DispatchResult::handled();
-                    }
-                    SqliteExportPlan::RerunnableQuery { query } => {
-                        let run_id = state.query.begin_non_preview_running(now);
-                        return dispatch_rerunnable_csv_export(
-                            state, dsn, run_id, query, file_name,
-                        );
-                    }
-                    SqliteExportPlan::CachedResult { row_count } => {
-                        let columns = result.columns.clone();
-                        let values = result.values().to_vec();
-                        let run_id = state.query.begin_non_preview_running(now);
-                        return dispatch_cached_csv_export(
-                            state, dsn, run_id, file_name, columns, values, row_count,
-                        );
-                    }
-                }
-            }
-
-            if state.session.active_database_type() == Some(DatabaseType::MySQL) {
-                if result.source == QuerySource::Preview {
-                    let columns = result.columns.clone();
-                    let values = result.values().to_vec();
-                    let run_id = state.query.begin_non_preview_running(now);
-                    return dispatch_cached_csv_export(
-                        state, dsn, run_id, file_name, columns, values, row_count,
-                    );
-                }
-
-                if mysql_export_plan(&result.query).is_none() {
-                    return DispatchResult::handled();
-                }
-                let export_query = result.query.clone();
-                let run_id = state.query.begin_non_preview_running(now);
-                return dispatch_rerunnable_csv_export(state, dsn, run_id, export_query, file_name);
-            }
-
-            let export_query = result.query.clone();
-            let run_id = state.query.begin_non_preview_running(now);
-            dispatch_rerunnable_csv_export(state, dsn, run_id, export_query, file_name)
+pub(in crate::update) fn result_next_page(state: &mut AppState, now: Instant) -> Vec<Effect> {
+    if reject_pending_mysql_connection_probe(state) {
+        return vec![];
+    }
+    if state.query.is_running() || !state.query.can_paginate_visible_result() {
+        return vec![];
+    }
+    if !state.query.pagination.can_next() {
+        return vec![];
+    }
+    let next_page = state.query.pagination.next_page();
+    let generation = state.session.selection_generation();
+    match preview_effect_for_current_table(state, now, next_page, generation) {
+        Some(effect) => {
+            state.result_interaction.reset_view();
+            vec![effect]
         }
+        None => vec![],
+    }
+}
 
-        Action::CsvExportSucceeded {
-            run_id,
-            path,
-            row_count,
-        } => {
-            if !state.query.is_current_run(*run_id) {
-                return DispatchResult::handled();
-            }
-
-            state.query.mark_idle();
-            let msg = match row_count {
-                Some(n) => format!("Exported {n} rows → {path}"),
-                None => format!("Exported → {path}"),
-            };
-            state.messages.set_success_at(msg.clone(), now);
-            let folder = Path::new(path)
-                .parent()
-                .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-            DispatchResult::handled_with(vec![Effect::OpenFolder {
-                path: folder,
-                message_revision: state.messages.revision(),
-                export_message: msg,
-            }])
+pub(in crate::update) fn result_prev_page(state: &mut AppState, now: Instant) -> Vec<Effect> {
+    if reject_pending_mysql_connection_probe(state) {
+        return vec![];
+    }
+    if state.query.is_running() || !state.query.can_paginate_visible_result() {
+        return vec![];
+    }
+    if !state.query.pagination.can_prev() {
+        return vec![];
+    }
+    let prev_page = state.query.pagination.prev_page();
+    let generation = state.session.selection_generation();
+    match preview_effect_for_current_table(state, now, prev_page, generation) {
+        Some(effect) => {
+            state.result_interaction.reset_view();
+            state.query.pagination.clear_reached_end();
+            vec![effect]
         }
-
-        Action::CsvExportFailed { run_id, error } => {
-            if !state.query.is_current_run(*run_id) {
-                return DispatchResult::handled();
-            }
-
-            state.query.mark_idle();
-            state.messages.set_error(error.user_message());
-            DispatchResult::handled()
-        }
-
-        Action::OpenFolderFailed {
-            message_revision,
-            export_message,
-            error,
-        } => {
-            state.messages.keep_success_with_detail(
-                *message_revision,
-                format!("{export_message}; folder could not be opened: {error}"),
-            );
-
-            DispatchResult::handled()
-        }
-
-        Action::ResultNextPage => {
-            if reject_pending_mysql_connection_probe(state) {
-                return DispatchResult::handled();
-            }
-            if state.query.is_running() || !state.query.can_paginate_visible_result() {
-                return DispatchResult::handled();
-            }
-            if !state.query.pagination.can_next() {
-                return DispatchResult::handled();
-            }
-            let next_page = state.query.pagination.next_page();
-            let generation = state.session.selection_generation();
-            match preview_effect_for_current_table(state, now, next_page, generation) {
-                Some(effect) => {
-                    state.result_interaction.reset_view();
-                    DispatchResult::handled_with(vec![effect])
-                }
-                None => DispatchResult::handled(),
-            }
-        }
-
-        Action::ResultPrevPage => {
-            if reject_pending_mysql_connection_probe(state) {
-                return DispatchResult::handled();
-            }
-            if state.query.is_running() || !state.query.can_paginate_visible_result() {
-                return DispatchResult::handled();
-            }
-            if !state.query.pagination.can_prev() {
-                return DispatchResult::handled();
-            }
-            let prev_page = state.query.pagination.prev_page();
-            let generation = state.session.selection_generation();
-            match preview_effect_for_current_table(state, now, prev_page, generation) {
-                Some(effect) => {
-                    state.result_interaction.reset_view();
-                    state.query.pagination.clear_reached_end();
-                    DispatchResult::handled_with(vec![effect])
-                }
-                None => DispatchResult::handled(),
-            }
-        }
-
-        _ => DispatchResult::pass(),
+        None => vec![],
     }
 }
 
@@ -260,27 +150,31 @@ mod tests {
     use super::*;
     use crate::domain::{QueryResult, QuerySource};
     use crate::ports::outbound::DbOperationError;
-    use crate::services::AppServices;
+    use crate::update::action::Action;
     use crate::update::test_fixtures;
     use std::sync::Arc;
 
     use crate::model::browse::query_execution::{PREVIEW_PAGE_SIZE, PostDeleteRowSelection};
-    use crate::update::browse::query::dispatch_query;
     use crate::update::browse::query::tests::*;
-    use crate::update::reducer::reduce;
+    use crate::update::reducer::{reduce, route};
 
-    fn csv_succeeded_action(state: &mut AppState, path: &str, row_count: Option<usize>) -> Action {
+    fn csv_succeeded_action(state: &mut AppState, path: &str, row_count: usize) -> Action {
         let run_id = begin_query_run(state);
-        Action::CsvExportSucceeded {
+        Action::CsvExported {
             run_id,
-            path: path.to_string(),
-            row_count,
+            outcome: Ok(CsvExport {
+                path: path.to_string(),
+                row_count,
+            }),
         }
     }
 
     fn csv_failed_action(state: &mut AppState, error: DbOperationError) -> Action {
         let run_id = begin_query_run(state);
-        Action::CsvExportFailed { run_id, error }
+        Action::CsvExported {
+            run_id,
+            outcome: Err(error),
+        }
     }
 
     fn preview_result_with_two_columns(row_count: usize) -> Arc<QueryResult> {
@@ -306,9 +200,11 @@ mod tests {
                 .query
                 .set_current_result(preview_result(PREVIEW_PAGE_SIZE));
             state.query.pagination.reset_for_table("public", "users");
+            state.result_interaction.activate_cell(3, 1);
+            state.result_interaction.stage_row(3);
             let now = Instant::now();
 
-            let effects = dispatch_query(&mut state, &Action::ResultNextPage, now).unwrap();
+            let effects = route(&mut state, Action::ResultNextPage, now);
 
             assert_eq!(effects.len(), 1);
             match &effects[0] {
@@ -322,6 +218,9 @@ mod tests {
                 }
                 other => panic!("expected ExecutePreview, got {other:?}"),
             }
+            assert!(state.result_interaction.selection().row().is_none());
+            assert!(state.result_interaction.selection().cell().is_none());
+            assert!(state.result_interaction.staged_delete_rows().is_empty());
         }
 
         #[test]
@@ -330,7 +229,7 @@ mod tests {
             state.query.set_current_result(adhoc_result());
             let now = Instant::now();
 
-            let effects = dispatch_query(&mut state, &Action::ResultNextPage, now).unwrap();
+            let effects = route(&mut state, Action::ResultNextPage, now);
 
             assert!(effects.is_empty());
         }
@@ -344,13 +243,13 @@ mod tests {
             let _ = state.query.begin_running(Instant::now());
             let now = Instant::now();
 
-            let effects = dispatch_query(&mut state, &Action::ResultNextPage, now).unwrap();
+            let effects = route(&mut state, Action::ResultNextPage, now);
 
             assert!(effects.is_empty());
         }
 
         #[test]
-        fn preserves_view_state_when_next_page_noops() {
+        fn next_on_last_page_preserves_selection_and_staged_rows() {
             let mut state = create_test_state();
             state
                 .query
@@ -359,30 +258,12 @@ mod tests {
             state.result_interaction.activate_cell(2, 1);
             state.result_interaction.stage_row(2);
 
-            let effects =
-                dispatch_query(&mut state, &Action::ResultNextPage, Instant::now()).unwrap();
+            let effects = route(&mut state, Action::ResultNextPage, Instant::now());
 
+            assert!(effects.is_empty());
             assert_eq!(state.result_interaction.selection().row(), Some(2));
             assert_eq!(state.result_interaction.selection().cell(), Some(1));
             assert!(state.result_interaction.staged_delete_rows().contains(&2));
-            assert!(effects.is_empty());
-        }
-
-        #[test]
-        fn transition_resets_view_state() {
-            let mut state = create_test_state();
-            state
-                .query
-                .set_current_result(preview_result(PREVIEW_PAGE_SIZE));
-            state.query.pagination.reset_for_table("public", "users");
-            state.result_interaction.activate_cell(3, 1);
-            state.result_interaction.stage_row(3);
-
-            dispatch_query(&mut state, &Action::ResultNextPage, Instant::now());
-
-            assert!(state.result_interaction.selection().row().is_none());
-            assert!(state.result_interaction.selection().cell().is_none());
-            assert!(state.result_interaction.staged_delete_rows().is_empty());
         }
 
         #[test]
@@ -393,8 +274,7 @@ mod tests {
                 .set_current_result(preview_result(PREVIEW_PAGE_SIZE));
             state.query.pagination.reset_for_table("public", "users");
 
-            let next_effects =
-                dispatch_query(&mut state, &Action::ResultNextPage, Instant::now()).unwrap();
+            let next_effects = route(&mut state, Action::ResultNextPage, Instant::now());
             assert!(matches!(
                 next_effects.first(),
                 Some(Effect::ExecutePreview { target_page: 1, .. })
@@ -402,16 +282,15 @@ mod tests {
 
             let next_result =
                 query_completed_action(&mut state, preview_result(PREVIEW_PAGE_SIZE), 0, Some(1));
-            dispatch_query(&mut state, &next_result, Instant::now());
+            route(&mut state, next_result, Instant::now());
 
             let empty_next_result =
                 query_completed_action(&mut state, preview_result(0), 0, Some(2));
-            dispatch_query(&mut state, &empty_next_result, Instant::now());
+            route(&mut state, empty_next_result, Instant::now());
             assert_eq!(state.query.pagination.current_page(), 1);
             assert!(state.query.pagination.reached_end());
 
-            let prev_effects =
-                dispatch_query(&mut state, &Action::ResultPrevPage, Instant::now()).unwrap();
+            let prev_effects = route(&mut state, Action::ResultPrevPage, Instant::now());
             assert!(matches!(
                 prev_effects.first(),
                 Some(Effect::ExecutePreview { target_page: 0, .. })
@@ -420,10 +299,9 @@ mod tests {
 
             let prev_result =
                 query_completed_action(&mut state, preview_result(PREVIEW_PAGE_SIZE), 0, Some(0));
-            dispatch_query(&mut state, &prev_result, Instant::now());
+            route(&mut state, prev_result, Instant::now());
 
-            let next_effects =
-                dispatch_query(&mut state, &Action::ResultNextPage, Instant::now()).unwrap();
+            let next_effects = route(&mut state, Action::ResultNextPage, Instant::now());
             assert!(matches!(
                 next_effects.first(),
                 Some(Effect::ExecutePreview { target_page: 1, .. })
@@ -444,7 +322,7 @@ mod tests {
             state.query.pagination.set_page_result(2, false);
             let now = Instant::now();
 
-            let effects = dispatch_query(&mut state, &Action::ResultPrevPage, now).unwrap();
+            let effects = route(&mut state, Action::ResultPrevPage, now);
 
             assert_eq!(effects.len(), 1);
             match &effects[0] {
@@ -461,46 +339,82 @@ mod tests {
         }
 
         #[test]
-        fn preserves_view_state_when_prev_page_noops() {
+        fn prev_on_first_page_preserves_selection_and_staged_rows() {
             let mut state = create_test_state();
             state
                 .query
                 .set_current_result(preview_result_with_two_columns(PREVIEW_PAGE_SIZE));
+            state.query.pagination.set_page_result(0, false);
             state.result_interaction.activate_cell(1, 1);
             state.result_interaction.stage_row(1);
 
-            let effects =
-                dispatch_query(&mut state, &Action::ResultPrevPage, Instant::now()).unwrap();
+            let effects = route(&mut state, Action::ResultPrevPage, Instant::now());
 
+            assert!(effects.is_empty());
             assert_eq!(state.result_interaction.selection().row(), Some(1));
             assert_eq!(state.result_interaction.selection().cell(), Some(1));
             assert!(state.result_interaction.staged_delete_rows().contains(&1));
-            assert!(effects.is_empty());
         }
     }
 
     mod csv_export {
         use super::*;
-        use crate::domain::QueryResult;
+        use crate::domain::QueryValue;
         use rstest::rstest;
 
+        fn activate_postgres(state: &mut AppState) {
+            test_fixtures::activate_postgres_connection(state, "postgres://localhost/test");
+        }
+
+        fn activate_sqlite(state: &mut AppState) {
+            test_fixtures::activate_sqlite_connection(state, "sqlite:///tmp/test.db");
+        }
+
+        fn activate_mysql(state: &mut AppState) {
+            test_fixtures::activate_mysql_connection(state, "mysql://localhost/test");
+        }
+
+        fn request_csv_export(state: &mut AppState) -> Vec<Effect> {
+            route(state, Action::RequestCsvExport, Instant::now())
+        }
+
+        fn typed_result(source: QuerySource, values: Vec<Vec<QueryValue>>) -> Arc<QueryResult> {
+            Arc::new(QueryResult::success_with_values(
+                "SELECT payload, text_value, nullable FROM users".to_string(),
+                vec![
+                    "payload".to_string(),
+                    "text_value".to_string(),
+                    "nullable".to_string(),
+                ],
+                values,
+                1,
+                source,
+            ))
+        }
+
+        fn rows_of_null(row_count: usize) -> Arc<QueryResult> {
+            Arc::new(QueryResult::success_with_values(
+                "SELECT id FROM users".to_string(),
+                vec!["id".to_string()],
+                vec![vec![QueryValue::Null]; row_count],
+                1,
+                QuerySource::Adhoc,
+            ))
+        }
+
         #[test]
-        fn delete_success_then_csv_export_confirmation_then_preview_completion_clears_selection() {
+        fn delete_success_then_csv_export_then_preview_completion_clears_selection() {
             let mut state = test_fixtures::state_after_delete_success();
             state.query.set_current_result(preview_result(10));
             state.query.pagination.reset_for_table("public", "users");
 
             let now = Instant::now();
-            let effects = reduce(
-                &mut state,
-                Action::RequestCsvExport,
-                now,
-                &AppServices::stub(),
-            );
+            let effects = reduce(&mut state, Action::RequestCsvExport, now);
 
-            assert!(effects.is_empty());
-            assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
-            assert!(state.confirm_dialog.message().contains("unknown"));
+            assert!(matches!(
+                effects.as_slice(),
+                [Effect::ExportCsvFromCache { .. }]
+            ));
             assert_eq!(
                 state.query.post_delete_row_selection(),
                 PostDeleteRowSelection::Keep
@@ -510,34 +424,75 @@ mod tests {
             assert!(state.result_interaction.selection().cell().is_none());
         }
 
-        #[test]
-        fn request_with_adhoc_result_uses_original_query() {
-            let mut state = create_test_state();
-            state.query.set_current_result(adhoc_result());
+        #[rstest]
+        #[case::postgres(activate_postgres as fn(&mut AppState))]
+        #[case::sqlite(activate_sqlite as fn(&mut AppState))]
+        #[case::mysql(activate_mysql as fn(&mut AppState))]
+        fn adhoc_result_is_exported_as_displayed_without_confirmation(
+            #[case] activate: fn(&mut AppState),
+        ) {
+            let mut state = AppState::new("test_project".to_string());
+            activate(&mut state);
+            let values = vec![
+                vec![
+                    QueryValue::Blob(vec![0x00, 0xFF, 0xA1]),
+                    QueryValue::text("0x00FFA1"),
+                    QueryValue::Null,
+                ],
+                vec![
+                    QueryValue::text("a\0bc"),
+                    QueryValue::text(" trailing "),
+                    QueryValue::text("2"),
+                ],
+            ];
+            let displayed = typed_result(QuerySource::Adhoc, values.clone());
+            state.query.set_current_result(Arc::clone(&displayed));
 
-            let effects =
-                dispatch_query(&mut state, &Action::RequestCsvExport, Instant::now()).unwrap();
+            let effects = request_csv_export(&mut state);
 
-            assert!(effects.is_empty());
-            assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
-            assert!(state.confirm_dialog.message().contains("unknown"));
-            let Some(ConfirmIntent::CsvExportRerunnable {
-                export_query,
-                file_name,
-                ..
-            }) = state.confirm_dialog.intent()
+            let [
+                Effect::ExportCsvFromCache {
+                    file_name, result, ..
+                },
+            ] = effects.as_slice()
             else {
-                panic!("expected rerunnable CSV export confirmation");
+                panic!("expected one CSV export effect, got {effects:?}");
             };
-            assert_eq!(export_query, "SELECT 1");
             assert_eq!(file_name, "adhoc");
+            assert!(Arc::ptr_eq(result, &displayed));
+            assert_eq!(result.values(), values.as_slice());
+            assert_ne!(state.input_mode(), InputMode::ConfirmDialog);
+            assert!(state.query.is_running());
+        }
+
+        #[test]
+        fn preview_page_is_exported_with_table_derived_file_name() {
+            let mut state = create_test_state();
+            state
+                .query
+                .pagination
+                .reset_for_table("public", "user logs");
+            state.query.set_current_result(preview_result(3));
+
+            let effects = request_csv_export(&mut state);
+
+            let [
+                Effect::ExportCsvFromCache {
+                    file_name, result, ..
+                },
+            ] = effects.as_slice()
+            else {
+                panic!("expected one CSV export effect, got {effects:?}");
+            };
+            assert_eq!(file_name, "user_logs");
+            assert_eq!(result.data_row_count(), 3);
         }
 
         #[rstest]
         #[case::insert("INSERT INTO users(name) VALUES ('a') RETURNING id")]
         #[case::update("UPDATE users SET name = 'b' WHERE id = 1 RETURNING id")]
         #[case::delete("DELETE FROM users WHERE id = 1 RETURNING id")]
-        fn request_with_mutating_returning_result_is_noop(#[case] query: &str) {
+        fn tabular_result_of_executed_dml_is_exported(#[case] query: &str) {
             let mut state = create_test_state();
             state
                 .query
@@ -549,11 +504,62 @@ mod tests {
                     QuerySource::Adhoc,
                 )));
 
-            let effects =
-                dispatch_query(&mut state, &Action::RequestCsvExport, Instant::now()).unwrap();
+            let effects = request_csv_export(&mut state);
+
+            assert!(matches!(
+                effects.as_slice(),
+                [Effect::ExportCsvFromCache { .. }]
+            ));
+        }
+
+        #[rstest]
+        #[case::postgres(activate_postgres as fn(&mut AppState))]
+        #[case::sqlite(activate_sqlite as fn(&mut AppState))]
+        #[case::mysql(activate_mysql as fn(&mut AppState))]
+        fn zero_row_result_exports_header_only(#[case] activate: fn(&mut AppState)) {
+            let mut state = AppState::new("test_project".to_string());
+            activate(&mut state);
+            state
+                .query
+                .set_current_result(Arc::new(QueryResult::success(
+                    "SELECT id, name FROM users WHERE false".to_string(),
+                    vec!["id".to_string(), "name".to_string()],
+                    vec![],
+                    1,
+                    QuerySource::Adhoc,
+                )));
+
+            let effects = request_csv_export(&mut state);
+
+            let [Effect::ExportCsvFromCache { result, .. }] = effects.as_slice() else {
+                panic!("expected one CSV export effect, got {effects:?}");
+            };
+            assert_eq!(result.columns, ["id", "name"]);
+            assert!(result.values().is_empty());
+        }
+
+        #[rstest]
+        #[case::postgres(activate_postgres as fn(&mut AppState))]
+        #[case::sqlite(activate_sqlite as fn(&mut AppState))]
+        #[case::mysql(activate_mysql as fn(&mut AppState))]
+        fn result_without_columns_is_not_exported(#[case] activate: fn(&mut AppState)) {
+            let mut state = AppState::new("test_project".to_string());
+            activate(&mut state);
+            state
+                .query
+                .set_current_result(Arc::new(QueryResult::success(
+                    "UPDATE users SET name = 'b'".to_string(),
+                    vec![],
+                    vec![],
+                    1,
+                    QuerySource::Adhoc,
+                )));
+
+            let effects = request_csv_export(&mut state);
 
             assert!(effects.is_empty());
             assert!(!state.query.is_running());
+            assert_ne!(state.input_mode(), InputMode::ConfirmDialog);
         }
 
         #[test]
@@ -561,156 +567,75 @@ mod tests {
             let mut state = create_test_state();
             state.query.clear_current_result();
 
-            let effects =
-                dispatch_query(&mut state, &Action::RequestCsvExport, Instant::now()).unwrap();
+            let effects = request_csv_export(&mut state);
 
             assert!(effects.is_empty());
+            assert!(!state.query.is_running());
         }
 
-        #[rstest::rstest]
-        #[case(false)]
-        #[case(true)]
-        fn rerunnable_export_always_confirms_regardless_of_result_size(#[case] large: bool) {
+        #[test]
+        fn request_with_error_result_is_noop() {
             let mut state = create_test_state();
-            if large {
-                let result = QueryResult::success(
-                    "SELECT 1".to_string(),
-                    vec!["value".to_string()],
-                    vec![vec!["1".to_string()]],
-                    0,
-                    QuerySource::Adhoc,
-                )
-                .with_row_count(200_000);
-                state.query.set_current_result(Arc::new(result));
-            } else {
-                state.query.set_current_result(adhoc_result());
-            }
+            state.query.set_current_result(Arc::new(QueryResult::error(
+                "SELECT 1".to_string(),
+                "error".to_string(),
+                10,
+                QuerySource::Adhoc,
+            )));
 
-            let effects =
-                dispatch_query(&mut state, &Action::RequestCsvExport, Instant::now()).unwrap();
+            let effects = request_csv_export(&mut state);
+
+            assert!(effects.is_empty());
+            assert!(!state.query.is_running());
+        }
+
+        #[test]
+        fn row_count_at_threshold_exports_without_confirmation() {
+            let mut state = create_test_state();
+            state
+                .query
+                .set_current_result(rows_of_null(LARGE_EXPORT_THRESHOLD));
+
+            let effects = request_csv_export(&mut state);
+
+            assert!(matches!(
+                effects.as_slice(),
+                [Effect::ExportCsvFromCache { .. }]
+            ));
+            assert_ne!(state.input_mode(), InputMode::ConfirmDialog);
+        }
+
+        #[test]
+        fn row_count_above_threshold_confirms_with_exact_count_and_keeps_displayed_result() {
+            let mut state = create_test_state();
+            let displayed = rows_of_null(LARGE_EXPORT_THRESHOLD + 1);
+            state.query.set_current_result(Arc::clone(&displayed));
+
+            let effects = request_csv_export(&mut state);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
-            assert!(state.confirm_dialog.message().contains("unknown"));
+            assert!(state.confirm_dialog.message().contains("100001"));
+            let Some(ConfirmIntent::CsvExportCached { result, .. }) = state.confirm_dialog.intent()
+            else {
+                panic!("expected CSV export confirmation");
+            };
+            assert!(Arc::ptr_eq(result, &displayed));
         }
 
         #[test]
         fn export_succeeded_sets_success_message() {
             let mut state = create_test_state();
-            let action = csv_succeeded_action(&mut state, "/tmp/export.csv", Some(42));
+            let action = csv_succeeded_action(&mut state, "/tmp/export.csv", 42);
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert_eq!(effects.len(), 1);
             assert!(matches!(&effects[0], Effect::OpenFolder { .. }));
-            assert!(
-                state
-                    .messages
-                    .last_success
-                    .as_deref()
-                    .unwrap()
-                    .contains("42")
-            );
-            assert!(
-                state
-                    .messages
-                    .last_success
-                    .as_deref()
-                    .unwrap()
-                    .contains("/tmp/export.csv")
-            );
-        }
-
-        fn folder_failure(effects: Vec<Effect>) -> Action {
-            let Effect::OpenFolder {
-                path,
-                message_revision,
-                export_message,
-            } = effects.into_iter().next().unwrap()
-            else {
-                panic!("expected folder opener");
-            };
-            assert_eq!(path, PathBuf::from("/tmp"));
-            Action::OpenFolderFailed {
-                message_revision,
-                export_message,
-                error: Arc::new(std::io::Error::other("opener unavailable")),
-            }
-        }
-
-        #[test]
-        fn folder_failure_keeps_saved_path_and_idle_after_success_expires() {
-            let mut state = create_test_state();
-            let now = Instant::now();
-            let action = csv_succeeded_action(&mut state, "/tmp/export.csv", Some(42));
-            let failure = folder_failure(dispatch_query(&mut state, &action, now).unwrap());
-            let later = now + std::time::Duration::from_secs(10);
-            state.messages.clear_expired_at(later);
-
-            let effects = dispatch_query(&mut state, &failure, later).unwrap();
-
-            assert!(effects.is_empty());
-            assert!(!state.query.is_running());
-            assert!(state.messages.last_error().is_none());
             assert_eq!(
-                state.messages.last_success(),
-                Some(
-                    "Exported 42 rows → /tmp/export.csv; folder could not be opened: opener unavailable"
-                )
-            );
-            assert!(state.messages.expires_at().is_none());
-        }
-
-        #[test]
-        fn old_folder_failure_preserves_new_export_to_same_path() {
-            let mut state = create_test_state();
-            let now = Instant::now();
-            let action = csv_succeeded_action(&mut state, "/tmp/export.csv", Some(42));
-            let failure = folder_failure(dispatch_query(&mut state, &action, now).unwrap());
-            let action = csv_succeeded_action(&mut state, "/tmp/export.csv", Some(42));
-            dispatch_query(&mut state, &action, now).unwrap();
-
-            dispatch_query(&mut state, &failure, now).unwrap();
-
-            assert_eq!(
-                state.messages.last_success(),
+                state.messages.last_success.as_deref(),
                 Some("Exported 42 rows → /tmp/export.csv")
             );
-            assert!(state.messages.last_error().is_none());
-            assert!(!state.query.is_running());
-        }
-
-        #[test]
-        fn old_folder_failure_preserves_unrelated_success() {
-            let mut state = create_test_state();
-            let now = Instant::now();
-            let action = csv_succeeded_action(&mut state, "/tmp/export.csv", None);
-            let failure = folder_failure(dispatch_query(&mut state, &action, now).unwrap());
-            state.messages.set_success_at("Copied".to_string(), now);
-
-            dispatch_query(&mut state, &failure, now).unwrap();
-
-            assert_eq!(state.messages.last_success(), Some("Copied"));
-        }
-
-        #[test]
-        fn old_folder_failure_preserves_new_export_error() {
-            let mut state = create_test_state();
-            let now = Instant::now();
-            let action = csv_succeeded_action(&mut state, "/tmp/export.csv", None);
-            let failure = folder_failure(dispatch_query(&mut state, &action, now).unwrap());
-            let action = csv_failed_action(
-                &mut state,
-                DbOperationError::QueryFailed("export failed".to_string()),
-            );
-            assert!(dispatch_query(&mut state, &action, now).unwrap().is_empty());
-            let error = state.messages.last_error().unwrap().to_string();
-
-            dispatch_query(&mut state, &failure, now).unwrap();
-
-            assert_eq!(state.messages.last_error(), Some(error.as_str()));
-            assert!(state.messages.last_success().is_none());
-            assert!(!state.query.is_running());
         }
 
         #[test]
@@ -722,16 +647,17 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/other");
             let current_run_id = begin_query_run(&mut state);
 
-            let effects = dispatch_query(
+            let effects = route(
                 &mut state,
-                &Action::CsvExportSucceeded {
+                Action::CsvExported {
                     run_id: stale_run_id,
-                    path: "/tmp/stale-export.csv".to_string(),
-                    row_count: Some(1),
+                    outcome: Ok(CsvExport {
+                        path: "/tmp/stale-export.csv".to_string(),
+                        row_count: 1,
+                    }),
                 },
                 Instant::now(),
-            )
-            .unwrap();
+            );
 
             assert!(stale_run_id < current_run_id);
             assert!(effects.is_empty());
@@ -747,7 +673,7 @@ mod tests {
                 DbOperationError::QueryFailed("psql error".to_string()),
             );
 
-            let effects = dispatch_query(&mut state, &action, Instant::now()).unwrap();
+            let effects = route(&mut state, action, Instant::now());
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -765,217 +691,19 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/other");
             let current_run_id = begin_query_run(&mut state);
 
-            let effects = dispatch_query(
+            let effects = route(
                 &mut state,
-                &Action::CsvExportFailed {
+                Action::CsvExported {
                     run_id: stale_run_id,
-                    error: DbOperationError::QueryFailed("stale export".to_string()),
+                    outcome: Err(DbOperationError::QueryFailed("stale export".to_string())),
                 },
                 Instant::now(),
-            )
-            .unwrap();
+            );
 
             assert!(stale_run_id < current_run_id);
             assert!(effects.is_empty());
             assert!(state.query.is_running());
             assert!(state.messages.last_error.is_none());
-        }
-
-        #[test]
-        fn request_with_error_result_is_noop() {
-            let mut state = create_test_state();
-            state.query.set_current_result(Arc::new(QueryResult::error(
-                "SELECT 1".to_string(),
-                "error".to_string(),
-                10,
-                QuerySource::Adhoc,
-            )));
-
-            let effects =
-                dispatch_query(&mut state, &Action::RequestCsvExport, Instant::now()).unwrap();
-
-            assert!(effects.is_empty());
-        }
-
-        mod sqlite {
-            use super::*;
-
-            fn sqlite_state() -> AppState {
-                let mut state = AppState::new("test_project".to_string());
-                test_fixtures::activate_sqlite_connection(&mut state, "sqlite:///tmp/test.db");
-                state
-            }
-
-            #[test]
-            fn write_only_query_shows_not_exportable_error() {
-                let mut state = sqlite_state();
-                state
-                    .query
-                    .set_current_result(Arc::new(QueryResult::success(
-                        "INSERT INTO users(id) VALUES (1)".to_string(),
-                        vec![],
-                        vec![],
-                        1,
-                        QuerySource::Adhoc,
-                    )));
-
-                let effects =
-                    dispatch_query(&mut state, &Action::RequestCsvExport, Instant::now()).unwrap();
-
-                assert!(effects.is_empty());
-                assert!(
-                    state
-                        .messages
-                        .last_error
-                        .as_deref()
-                        .unwrap()
-                        .contains("Cannot export")
-                );
-            }
-
-            #[test]
-            fn mixed_query_exports_cached_rows_without_count_effect() {
-                let mut state = sqlite_state();
-                state
-                    .query
-                    .set_current_result(Arc::new(QueryResult::success(
-                        "INSERT INTO users(id) VALUES (1); SELECT id FROM users".to_string(),
-                        vec!["id".to_string()],
-                        vec![vec!["1".to_string()]],
-                        1,
-                        QuerySource::Adhoc,
-                    )));
-
-                let effects =
-                    dispatch_query(&mut state, &Action::RequestCsvExport, Instant::now()).unwrap();
-
-                assert_eq!(effects.len(), 1);
-                assert!(matches!(&effects[0], Effect::ExportCsvFromCache { .. }));
-            }
-
-            #[test]
-            fn select_always_asks_for_unknown_row_count() {
-                let mut state = sqlite_state();
-                state
-                    .query
-                    .set_current_result(Arc::new(QueryResult::success(
-                        "SELECT id FROM users".to_string(),
-                        vec!["id".to_string()],
-                        vec![vec!["1".to_string()]],
-                        1,
-                        QuerySource::Adhoc,
-                    )));
-
-                let effects =
-                    dispatch_query(&mut state, &Action::RequestCsvExport, Instant::now()).unwrap();
-
-                assert!(effects.is_empty());
-                assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
-                assert!(state.confirm_dialog.message().contains("unknown"));
-            }
-
-            #[test]
-            fn preview_exports_visible_typed_values_from_cache() {
-                let mut state = sqlite_state();
-                state.query.set_current_result(Arc::new(
-                    QueryResult::success_with_values(
-                        "SELECT CASE WHEN typeof(\"message\") = 'text' THEN hex(\"message\") END AS \"message\" FROM \"logs\"".to_string(),
-                        vec!["message".to_string()],
-                        vec![vec![QueryValue::text("a\0bc")]],
-                        1,
-                        QuerySource::Preview,
-                    ),
-                ));
-
-                let effects =
-                    dispatch_query(&mut state, &Action::RequestCsvExport, Instant::now()).unwrap();
-
-                let Effect::ExportCsvFromCache {
-                    columns, values, ..
-                } = &effects[0]
-                else {
-                    panic!("expected cached CSV export effect");
-                };
-                assert_eq!(columns, &["message"]);
-                assert_eq!(values, &vec![vec![QueryValue::text("a\0bc")]]);
-            }
-        }
-
-        mod mysql {
-            use super::*;
-
-            fn mysql_state(query: &str) -> AppState {
-                let mut state = AppState::new("test_project".to_string());
-                test_fixtures::activate_mysql_connection(&mut state, "mysql://localhost/test");
-                state
-                    .query
-                    .set_current_result(Arc::new(QueryResult::success(
-                        query.to_string(),
-                        vec!["column".to_string()],
-                        vec![vec!["value".to_string()]],
-                        1,
-                        QuerySource::Adhoc,
-                    )));
-                state
-            }
-
-            #[rstest]
-            #[case::select("SELECT 1")]
-            #[case::table("TABLE users")]
-            #[case::show("SHOW TABLES")]
-            #[case::describe("DESCRIBE users")]
-            fn supported_rerunnable_queries_ask_for_unknown_row_count(#[case] query: &str) {
-                let mut state = mysql_state(query);
-
-                let effects =
-                    dispatch_query(&mut state, &Action::RequestCsvExport, Instant::now()).unwrap();
-
-                assert!(effects.is_empty());
-                assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
-                assert!(state.confirm_dialog.message().contains("unknown"));
-            }
-
-            #[test]
-            fn preview_exports_visible_typed_values_from_cache() {
-                let mut state = AppState::new("test_project".to_string());
-                test_fixtures::activate_mysql_connection(&mut state, "mysql://localhost/test");
-                let values = vec![vec![
-                    QueryValue::Blob(vec![0x00, 0xFF, 0xA1]),
-                    QueryValue::text("0x00FFA1"),
-                    QueryValue::Null,
-                    QueryValue::text("text"),
-                ]];
-                state
-                    .query
-                    .set_current_result(Arc::new(QueryResult::success_with_values(
-                        "SELECT payload, text_value, nullable, text FROM users".to_string(),
-                        vec![
-                            "payload".to_string(),
-                            "text_value".to_string(),
-                            "nullable".to_string(),
-                            "text".to_string(),
-                        ],
-                        values.clone(),
-                        1,
-                        QuerySource::Preview,
-                    )));
-
-                let effects =
-                    dispatch_query(&mut state, &Action::RequestCsvExport, Instant::now()).unwrap();
-
-                let Effect::ExportCsvFromCache {
-                    columns,
-                    values: cached_values,
-                    row_count,
-                    ..
-                } = &effects[0]
-                else {
-                    panic!("expected cached CSV export effect");
-                };
-                assert_eq!(columns, &["payload", "text_value", "nullable", "text"]);
-                assert_eq!(cached_values, &values);
-                assert_eq!(*row_count, Some(1));
-            }
         }
     }
 }

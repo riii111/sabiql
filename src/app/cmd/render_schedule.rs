@@ -9,34 +9,15 @@ const SPINNER_INTERVAL: Duration = Duration::from_millis(150);
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 
 pub fn next_animation_deadline(state: &AppState, now: Instant) -> Option<Instant> {
-    let mut earliest: Option<Instant> = None;
-
-    if has_active_spinner(state) {
-        earliest = min_instant(earliest, Some(now + SPINNER_INTERVAL));
-    }
-
-    if let Some(expires_at) = state.messages.expires_at() {
-        earliest = min_instant(earliest, Some(expires_at));
-    }
-
-    if let Some(highlight_until) = state.query.result_highlight_until() {
-        earliest = min_instant(earliest, Some(highlight_until));
-    }
-
-    earliest = min_instant(
-        earliest,
-        state.connection_error.copied_feedback_expires_at(),
-    );
-
-    if let Some(debounce_until) = state.sql_modal.completion_debounce() {
-        earliest = min_instant(earliest, Some(debounce_until));
-    }
-
-    if let Some(flash) = state.result_interaction.yank_flash() {
-        earliest = min_instant(earliest, Some(flash.until));
-    }
-
-    earliest = min_instant(earliest, state.flash_timers.earliest_deadline());
+    let mut earliest = [
+        has_active_spinner(state).then(|| now + SPINNER_INTERVAL),
+        state.transient_feedback_deadline(),
+        state.sql_modal.completion_debounce(),
+        state.motion.next_frame(now),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
 
     // Cursor blink is the slowest; skip if faster timers are active
     if has_blinking_cursor(state) && earliest.is_none() {
@@ -61,16 +42,10 @@ fn has_blinking_cursor(state: &AppState) -> bool {
     )
 }
 
-fn min_instant(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        _ => a.or(b),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     fn create_test_state() -> AppState {
         AppState::new("test".to_string())
@@ -168,24 +143,38 @@ mod tests {
             assert_eq!(deadline, Some(highlight_until));
         }
 
-        #[rstest::rstest]
-        #[case(InputMode::SqlModal, true)]
-        #[case(InputMode::TablePicker, true)]
-        #[case(InputMode::CommandLine, true)]
-        #[case(InputMode::ConnectionSetup, true)]
-        #[case(InputMode::Help, false)]
-        fn cursor_modes_control_animation_deadline(#[case] mode: InputMode, #[case] blinks: bool) {
+        #[rstest]
+        #[case(InputMode::SqlModal)]
+        #[case(InputMode::TablePicker)]
+        #[case(InputMode::CommandLine)]
+        #[case(InputMode::CellEdit)]
+        #[case(InputMode::ConnectionSetup)]
+        fn editing_modes_schedule_cursor_blink(#[case] mode: InputMode) {
             let mut state = create_test_state();
             state.modal.set_mode(mode);
             let now = Instant::now();
 
-            let deadline = next_animation_deadline(&state, now);
+            assert_eq!(
+                next_animation_deadline(&state, now),
+                Some(now + CURSOR_BLINK_INTERVAL)
+            );
+        }
 
-            if blinks {
-                assert_eq!(deadline, Some(now + CURSOR_BLINK_INTERVAL));
-            } else {
-                assert!(deadline.is_none());
-            }
+        #[test]
+        fn help_mode_does_not_schedule_cursor_blink() {
+            let mut state = create_test_state();
+            state.modal.set_mode(InputMode::Help);
+
+            assert_eq!(next_animation_deadline(&state, Instant::now()), None);
+        }
+
+        #[test]
+        fn er_rendering_does_not_schedule_spinner() {
+            let mut state = create_test_state();
+            let _ = state.er_preparation.start_waiting_run();
+            state.er_preparation.mark_rendering();
+
+            assert_eq!(next_animation_deadline(&state, Instant::now()), None);
         }
 
         #[test]
@@ -241,6 +230,37 @@ mod tests {
         }
 
         #[test]
+        fn active_motion_schedules_its_next_frame() {
+            let mut state = create_test_state();
+            let now = Instant::now();
+            state.motion.enable();
+            state.motion.begin_modal_close(now);
+            state.messages.set_success_at(
+                "message".to_string(),
+                (now + Duration::from_secs(2))
+                    .checked_sub(MESSAGE_TIMEOUT)
+                    .unwrap(),
+            );
+
+            let motion_frame = state.motion.next_frame(now);
+
+            assert!(motion_frame.is_some());
+            assert_eq!(next_animation_deadline(&state, now), motion_frame);
+        }
+
+        #[test]
+        fn earlier_timer_takes_priority_over_motion_frame() {
+            let mut state = create_test_state();
+            let now = Instant::now();
+            let highlight_until = now + Duration::from_millis(1);
+            state.motion.enable();
+            state.motion.begin_modal_close(now);
+            state.query.set_result_highlight(highlight_until);
+
+            assert_eq!(next_animation_deadline(&state, now), Some(highlight_until));
+        }
+
+        #[test]
         fn completion_debounce_returns_expiration() {
             let mut state = create_test_state();
             let now = Instant::now();
@@ -250,18 +270,6 @@ mod tests {
             let deadline = next_animation_deadline(&state, now);
 
             assert_eq!(deadline, Some(debounce_until));
-        }
-    }
-
-    mod has_active_spinner_tests {
-        use super::*;
-
-        #[test]
-        fn er_rendering_returns_false() {
-            let mut state = create_test_state();
-            state.er_preparation.mark_rendering();
-
-            assert!(!has_active_spinner(&state));
         }
     }
 }

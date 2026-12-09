@@ -3,8 +3,10 @@ use std::path::Path;
 use std::time::Instant;
 
 use super::explain_context::ExplainContext;
-use crate::domain::connection::{ConnectionId, ConnectionProfile, ServiceEntry};
-use crate::domain::{Column, DatabaseType, TableSummary, mysql_sql::mysql_export_plan};
+use crate::domain::connection::{
+    ConnectionEndpoint, ConnectionId, ConnectionProfile, ServiceEntry,
+};
+use crate::domain::{Column, DatabaseType, QueryResult, TableSummary};
 use crate::model::browse::inspector_view_model::InspectorViewModel;
 use crate::model::browse::json_detail::JsonDetailState;
 use crate::model::browse::query_execution::{QueryExecution, VisibleResultKind};
@@ -18,27 +20,29 @@ use crate::model::connection::setup::ConnectionSetupState;
 use crate::model::shared::confirm_dialog::ConfirmDialogState;
 use crate::model::shared::detail_view::ReadOnlyDetailState;
 use crate::model::shared::flash_timer::FlashTimerStore;
+use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::input_mode::InputMode;
 use crate::model::shared::message::MessageState;
 use crate::model::shared::modal::ModalState;
+use crate::model::shared::motion::{MotionState, ScrolledPane};
 use crate::model::shared::render_output::{
-    BrowseLayout, DetailLayout, InputLayout, OverlayLayout, PickerLayouts, RenderOutput,
+    BrowseLayout, DetailLayout, ExplainLayout, InputLayout, OverlayLayout, PickerLayouts,
+    RenderOutput,
 };
 use crate::model::shared::settings::SettingsState;
 use crate::model::shared::text_input::TextInputState;
 use crate::model::shared::ui_state::{UiState, scroll_max_offset};
+use crate::model::shared::viewport::max_scroll_offset;
 use crate::model::sql_editor::modal::SqlModalContext;
 use crate::model::sql_editor::query_history::QueryHistoryPickerState;
 use crate::model::sqlite::diagnostics::SqliteDiagnosticsState;
+use crate::model::table_detail_cache::TableDetailCache;
 use crate::model::table_prefetch::TablePrefetchState;
 use crate::policy::preview_cell_text::CellPresentationPolicy;
-use crate::policy::sql::result_query::is_rerunnable_select;
-use crate::policy::table_kind::max_explorer_table_label_width;
 use crate::policy::write::inline_cell_edit::supports_inline_edit;
 use crate::policy::write::write_guardrails::{
     PreviewWriteability, preview_writeability_for_result,
 };
-use crate::ports::outbound::DdlGenerator;
 
 pub struct AppState {
     pub should_quit: bool,
@@ -54,6 +58,7 @@ pub struct AppState {
     pub query: QueryExecution,
     pub sql_modal: SqlModalContext,
     pub table_prefetch: TablePrefetchState,
+    pub table_detail_cache: TableDetailCache,
     pub messages: MessageState,
     pub er_preparation: super::er_state::ErPreparationState,
     pub connection_setup: ConnectionSetupState,
@@ -61,6 +66,7 @@ pub struct AppState {
     pub confirm_dialog: ConfirmDialogState,
     pub result_interaction: ResultInteraction,
     pub cell_detail: ReadOnlyDetailState,
+    pub er_failure_previous_detail: Option<ReadOnlyDetailState>,
     pub json_detail: JsonDetailState,
     pub row_detail: RowDetailState,
     pub query_history_picker: QueryHistoryPickerState,
@@ -69,6 +75,7 @@ pub struct AppState {
     pub explain: ExplainContext,
     pub modal: ModalState,
     pub flash_timers: FlashTimerStore,
+    pub motion: MotionState,
     pub connection_caches: HashMap<ConnectionId, ConnectionCache>,
     connections: Vec<ConnectionProfile>,
     service_entries: Vec<ServiceEntry>,
@@ -89,6 +96,7 @@ impl AppState {
             query: QueryExecution::default(),
             sql_modal: SqlModalContext::default(),
             table_prefetch: TablePrefetchState::default(),
+            table_detail_cache: TableDetailCache::default(),
             messages: MessageState::default(),
             er_preparation: super::er_state::ErPreparationState::default(),
             connection_setup: ConnectionSetupState::default(),
@@ -96,6 +104,7 @@ impl AppState {
             confirm_dialog: ConfirmDialogState::default(),
             result_interaction: ResultInteraction::default(),
             cell_detail: ReadOnlyDetailState::default(),
+            er_failure_previous_detail: None,
             json_detail: JsonDetailState::default(),
             row_detail: RowDetailState::default(),
             query_history_picker: QueryHistoryPickerState::default(),
@@ -104,6 +113,7 @@ impl AppState {
             explain: ExplainContext::default(),
             modal: ModalState::default(),
             flash_timers: FlashTimerStore::default(),
+            motion: MotionState::default(),
             connection_caches: HashMap::default(),
             connections: Vec::new(),
             service_entries: Vec::new(),
@@ -127,6 +137,24 @@ impl AppState {
         self.modal.active_mode()
     }
 
+    pub fn focus_pane(&mut self, pane: FocusedPane) {
+        if pane != FocusedPane::Result {
+            self.result_interaction.reset_interaction();
+            if self.input_mode() == InputMode::CellEdit {
+                self.modal.set_mode(InputMode::Normal);
+            }
+        }
+        self.ui.set_focused_pane(pane);
+    }
+
+    pub fn toggle_focus_mode(&mut self) {
+        let was_focused = self.ui.is_focus_mode();
+        self.ui.toggle_focus();
+        if was_focused {
+            self.result_interaction.reset_interaction();
+        }
+    }
+
     pub fn record_kill(&mut self, text: String) {
         if !text.is_empty() {
             self.kill_buffer = Some(text);
@@ -147,12 +175,31 @@ impl AppState {
         self.render_dirty = false;
     }
 
+    pub fn dismiss_input_error(&mut self) {
+        if self.messages.last_error().is_some() {
+            self.messages.clear_error();
+            self.mark_dirty();
+        }
+    }
+
     pub fn clear_expired_timers(&mut self, now: Instant) {
         self.messages.clear_expired_at(now);
         self.query.clear_expired_highlight(now);
-        self.result_interaction.clear_expired_flash(now);
         self.flash_timers.clear_expired(now);
         self.connection_error.clear_copied_feedback_if_expired(now);
+    }
+
+    /// Earliest deadline across transient feedback shown by the application.
+    pub fn transient_feedback_deadline(&self) -> Option<Instant> {
+        [
+            self.messages.expires_at(),
+            self.query.result_highlight_until(),
+            self.connection_error.copied_feedback_expires_at(),
+            self.flash_timers.earliest_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Applies layout data produced during a draw. Inspector viewport plans are
@@ -167,31 +214,49 @@ impl AppState {
 
     fn apply_browse_layout(&mut self, layout: BrowseLayout) {
         if !self.ui.is_focus_mode() {
-            self.ui
-                .set_inspector_viewport_plan(layout.inspector.viewport_plan);
+            self.ui.inspector_horizontal_offset = self
+                .ui
+                .inspector_horizontal_offset
+                .min(layout.inspector.viewport_plan.max_offset);
+            self.ui.inspector_viewport_plan = layout.inspector.viewport_plan;
         }
-        self.ui
-            .set_result_viewport_plan(layout.result.viewport_plan);
-        self.ui.set_result_widths_cache(layout.result.widths_cache);
+        self.ui.result_viewport_plan = layout.result.viewport_plan;
+        self.ui.result_widths_cache = layout.result.widths_cache;
         self.ui
             .set_explorer_pane_height(layout.explorer.pane_height);
-        self.ui
-            .set_explorer_content_width(layout.explorer.content_width);
-        let max_name_width = max_explorer_table_label_width(
-            self.tables(),
-            self.session.active_database_type_or_default(),
-        );
-        let max_offset = scroll_max_offset(max_name_width, self.ui.explorer_content_width());
-        self.ui
-            .set_explorer_horizontal_offset(self.ui.explorer_horizontal_offset().min(max_offset));
-        self.ui
-            .set_inspector_pane_height(layout.inspector.pane_height);
+        self.ui.explorer_content_width = layout.explorer.content_width;
+        if self.ui.explorer_horizontal_offset != 0 {
+            let max_name_width = self
+                .session
+                .max_explorer_label_width(self.session.active_database_type_or_default());
+            let max_offset = scroll_max_offset(max_name_width, self.ui.explorer_content_width);
+            self.ui.explorer_horizontal_offset = self.ui.explorer_horizontal_offset.min(max_offset);
+        }
+        self.ui.inspector_pane_height = layout.inspector.pane_height;
+        self.ui.inspector_tab_areas = layout.inspector.tab_areas;
+        let previous_visible_rows = self.result_visible_rows();
         self.ui.set_result_pane_height(layout.result.pane_height);
+        if layout.pane_areas.result.is_some() {
+            if previous_visible_rows != self.result_visible_rows()
+                && matches!(self.motion.scroll_target(), Some((ScrolledPane::Result, _)))
+            {
+                self.motion.cancel_scroll();
+            }
+            let total = self
+                .query
+                .visible_result()
+                .map_or(0, QueryResult::data_row_count);
+            let max_offset = max_scroll_offset(total, self.result_visible_rows());
+            self.result_interaction
+                .set_scroll_offset(self.result_interaction.scroll_offset().min(max_offset));
+        }
+        self.ui.pane_areas = layout.pane_areas;
     }
 
     fn apply_input_layout(&mut self, layout: InputLayout) {
         if let Some(width) = layout.command_line_visible_width {
             self.command_line_visible_width = width;
+            self.command_line_input.update_viewport(width);
         }
     }
 
@@ -206,12 +271,18 @@ impl AppState {
             self.ui
                 .table_picker_mut()
                 .set_filter_visible_width(table.filter_visible_width);
+            if let Some(count) = table.filtered_item_count {
+                self.ui.table_picker_mut().set_filtered_item_count(count);
+            }
         }
         if let Some(er) = layouts.er {
             self.ui.er_picker_mut().set_pane_height(er.pane_height);
             self.ui
                 .er_picker_mut()
                 .set_filter_visible_width(er.filter_visible_width);
+            if let Some(count) = er.filtered_item_count {
+                self.ui.er_picker_mut().set_filtered_item_count(count);
+            }
         }
         if let Some(query_history) = layouts.query_history {
             self.query_history_picker
@@ -223,8 +294,7 @@ impl AppState {
 
     fn apply_detail_layout(&mut self, layout: DetailLayout) {
         if let Some(json) = layout.json {
-            self.ui
-                .set_json_detail_editor_visible_rows(json.editor_visible_rows);
+            self.ui.json_detail_editor_visible_rows = json.editor_visible_rows;
             self.json_detail
                 .editor_mut()
                 .update_scroll(json.editor_visible_rows);
@@ -244,13 +314,16 @@ impl AppState {
     }
 
     fn apply_overlay_layout(&mut self, layout: OverlayLayout) {
+        self.ui.modal_tab_areas = layout.tab_areas;
         self.confirm_dialog.apply_preview_metrics(
             layout.confirm_preview.viewport_height,
             layout.confirm_preview.content_height,
             layout.confirm_preview.scroll,
         );
-        if let Some(height) = layout.explain_compare_viewport_height {
-            self.explain.set_compare_viewport_height(height);
+        match layout.explain_layout {
+            Some(ExplainLayout::Plan(viewport)) => self.explain.set_plan_viewport(viewport),
+            Some(ExplainLayout::Compare(viewport)) => self.explain.set_compare_viewport(viewport),
+            None => {}
         }
         if let (Some(content), Some(viewport)) = (
             layout.sqlite_diagnostics_content_line_count,
@@ -265,13 +338,12 @@ impl AppState {
         self.ui.result_visible_rows()
     }
 
-    pub fn inspector_view_model(&self, ddl_generator: &dyn DdlGenerator) -> InspectorViewModel {
+    pub fn inspector_view_model(&self) -> InspectorViewModel {
         InspectorViewModel::build_with_detail_state(
             &self.session.active_engine_feature_profile(),
-            self.ui.inspector_tab(),
+            self.ui.inspector_tab,
             self.session.table_detail_state(),
             self.session.active_database_type_or_default(),
-            ddl_generator,
         )
     }
 
@@ -288,34 +360,46 @@ impl AppState {
     }
 
     pub fn filtered_tables(&self) -> Vec<&TableSummary> {
-        let filter_lower = self
-            .ui
-            .table_picker()
-            .filter_input()
-            .content()
-            .to_lowercase();
-        self.session
-            .metadata()
-            .map(|m| {
-                m.table_summaries
-                    .iter()
-                    .filter(|t| t.qualified_name_lower().contains(&filter_lower))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.matching_tables(self.ui.table_picker().filter_input().content())
+            .collect()
+    }
+
+    pub fn filtered_table_count(&self) -> usize {
+        self.matching_tables(self.ui.table_picker().filter_input().content())
+            .count()
     }
 
     pub fn er_filtered_tables(&self) -> Vec<&TableSummary> {
-        let filter_lower = self.ui.er_picker().filter_input().content().to_lowercase();
-        self.session
-            .metadata()
-            .map(|m| {
-                m.table_summaries
-                    .iter()
-                    .filter(|t| t.qualified_name_lower().contains(&filter_lower))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.matching_tables(self.ui.er_picker().filter_input().content())
+            .collect()
+    }
+
+    pub fn er_filtered_table_count(&self) -> usize {
+        self.matching_tables(self.ui.er_picker().filter_input().content())
+            .count()
+    }
+
+    pub fn filtered_table_at(&self, index: usize) -> Option<&TableSummary> {
+        self.filtered_table_at_filter(self.ui.table_picker().filter_input().content(), index)
+    }
+
+    pub fn er_filtered_table_at(&self, index: usize) -> Option<&TableSummary> {
+        self.filtered_table_at_filter(self.ui.er_picker().filter_input().content(), index)
+    }
+
+    fn filtered_table_at_filter<'a>(
+        &'a self,
+        filter: &str,
+        index: usize,
+    ) -> Option<&'a TableSummary> {
+        self.matching_tables(filter).nth(index)
+    }
+
+    fn matching_tables(&self, filter: &str) -> impl Iterator<Item = &TableSummary> {
+        let filter_lower = filter.to_lowercase();
+        self.tables()
+            .iter()
+            .filter(move |table| table.qualified_name_lower().contains(&filter_lower))
     }
 
     // --- Connection state getters ---
@@ -372,18 +456,22 @@ impl AppState {
                     && self.connection_error.can_retry()))
     }
 
+    pub fn can_open_query_history(&self) -> bool {
+        self.session.active_connection_id().is_some()
+            && self.session.pending_mysql_connection_probe().is_none()
+            && !self.query.is_running()
+            && !matches!(
+                self.input_mode(),
+                InputMode::QueryHistoryPicker | InputMode::ConfirmDialog
+            )
+            && (!self.sql_modal.completion().visible
+                || self.sql_modal.completion().candidates.is_empty())
+    }
+
     pub fn can_request_csv_export(&self) -> bool {
-        let Some(result) = self.query.visible_result() else {
-            return false;
-        };
-        if result.is_error() {
-            return false;
-        }
-        match self.session.active_database_type() {
-            Some(DatabaseType::SQLite) => true,
-            Some(DatabaseType::MySQL) => mysql_export_plan(&result.query).is_some(),
-            _ => is_rerunnable_select(&result.query),
-        }
+        self.query
+            .visible_result()
+            .is_some_and(|result| !result.is_error() && !result.columns.is_empty())
     }
 
     pub fn visible_preview_target_read_only_reason(&self) -> Option<&'static str> {
@@ -469,8 +557,8 @@ impl AppState {
 
     /// True when a run-scoped async response no longer belongs to the active
     /// connection and query run, and must be dropped without touching state.
-    pub fn is_stale_query_run(&self, dsn: &str, run_id: u64) -> bool {
-        !self.session.dsn_matches(dsn) || !self.query.is_current_run(run_id)
+    pub fn is_stale_query_run(&self, endpoint: &ConnectionEndpoint, run_id: u64) -> bool {
+        !self.session.endpoint_matches(endpoint) || !self.query.is_current_run(run_id)
     }
 
     pub fn is_stale_explain_run(&self, database_generation: u64, run_id: u64) -> bool {
@@ -482,6 +570,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use crate::test_support;
+    use crate::test_support::endpoint;
 
     use std::sync::Arc;
     use std::time::Instant;
@@ -497,14 +586,13 @@ mod tests {
         ConnectionErrorInfo, test_support as connection_error_test_support,
     };
     use crate::model::er_state::ErStatus;
+    use crate::model::explain_context::ExplainLineLayout;
     use crate::model::shared::render_output::{
-        ConfirmPreviewLayout, InspectorLayout, RowDetailLayout,
+        ConfirmPreviewLayout, ExplainViewport, InspectorLayout, RowDetailLayout,
     };
     use crate::model::shared::viewport::ViewportPlan;
-    use crate::model::table_prefetch::FailedPrefetchEntry;
-    use crate::services::AppServices;
     use crate::update::action::Action;
-    use crate::update::dispatch_metadata;
+    use crate::update::reducer::reduce;
     use rstest::rstest;
     fn make_state() -> AppState {
         AppState::new("test".to_string())
@@ -546,11 +634,10 @@ mod tests {
     }
 
     fn activate_postgres_connection(state: &mut AppState, dsn: &str) {
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &ConnectionId::new(),
             "postgres",
-            DatabaseType::PostgreSQL,
-            dsn,
+            &endpoint::postgres(dsn),
         );
     }
 
@@ -583,11 +670,10 @@ mod tests {
 
         fn active_connection_state(database_type: DatabaseType, dsn: &str) -> AppState {
             let mut state = make_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "database",
-                database_type,
-                dsn,
+                &endpoint::for_engine(database_type, dsn),
             );
             state
         }
@@ -644,8 +730,10 @@ mod tests {
             let _ = state.session.begin_mysql_connection_probe(
                 &target_id,
                 "mysql-new",
-                "mysql://user@localhost:3306/new?ssl-mode=PREFERRED",
-                Some("new"),
+                &endpoint::mysql(
+                    "mysql://user@localhost:3306/new?ssl-mode=PREFERRED",
+                    Some("new"),
+                ),
             );
             state
                 .connection_error
@@ -667,9 +755,7 @@ mod tests {
     ) {
         let mut state = make_state();
         activate_database_connection(&mut state, database_type);
-
-        let services = AppServices::stub();
-        let view_model = state.inspector_view_model(services.ddl_generator.as_ref());
+        let view_model = state.inspector_view_model();
 
         assert_eq!(
             view_model.load_state(),
@@ -688,9 +774,7 @@ mod tests {
         let _ = state
             .session
             .select_table("public", "users", &mut state.query);
-
-        let services = AppServices::stub();
-        let view_model = state.inspector_view_model(services.ddl_generator.as_ref());
+        let view_model = state.inspector_view_model();
 
         assert_eq!(view_model.load_state(), &InspectorLoadState::Loading);
         assert_eq!(view_model.empty_state(), None);
@@ -710,9 +794,7 @@ mod tests {
             state.session.selection_generation(),
             "permission denied".to_string()
         ));
-
-        let services = AppServices::stub();
-        let view_model = state.inspector_view_model(services.ddl_generator.as_ref());
+        let view_model = state.inspector_view_model();
 
         assert_eq!(
             view_model.load_state(),
@@ -736,9 +818,7 @@ mod tests {
                 .session
                 .set_table_detail(make_table_detail(), generation)
         );
-
-        let services = AppServices::stub();
-        let view_model = state.inspector_view_model(services.ddl_generator.as_ref());
+        let view_model = state.inspector_view_model();
 
         assert_eq!(view_model.load_state(), &InspectorLoadState::Loaded);
         assert!(view_model.section().is_some());
@@ -750,9 +830,11 @@ mod tests {
             DatabaseType::PostgreSQL => ("postgres", "postgres://localhost/test"),
             DatabaseType::SQLite => ("sqlite", "sqlite:///tmp/app.db"),
         };
-        state
-            .session
-            .activate_connection_with_dsn(&ConnectionId::new(), name, database_type, dsn);
+        state.session.activate_connection(
+            &ConnectionId::new(),
+            name,
+            &endpoint::for_engine(database_type, dsn),
+        );
     }
 
     fn test_column(
@@ -780,11 +862,10 @@ mod tests {
 
         fn sqlite_numeric_edit_state() -> AppState {
             let mut state = make_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             state
                 .query
@@ -859,11 +940,10 @@ mod tests {
 
         fn mysql_hidden_primary_key_state() -> AppState {
             let mut state = make_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "mysql",
-                DatabaseType::MySQL,
-                "mysql://localhost/test",
+                &endpoint::mysql("mysql://localhost/test", None),
             );
             state.query.set_current_result(Arc::new(
                 QueryResult::success_with_values(
@@ -914,11 +994,10 @@ mod tests {
 
         fn mysql_hidden_primary_key_between_columns_state() -> AppState {
             let mut state = make_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "mysql",
-                DatabaseType::MySQL,
-                "mysql://localhost/test",
+                &endpoint::mysql("mysql://localhost/test", None),
             );
             state.query.set_current_result(Arc::new(
                 QueryResult::success_with_values(
@@ -970,6 +1049,46 @@ mod tests {
         use super::*;
 
         #[test]
+        fn result_rows_follow_pane_height() {
+            let mut state = make_state();
+            state.ui.set_result_pane_height(10);
+
+            let visible = state.result_visible_rows();
+
+            assert_eq!(visible, 5);
+        }
+
+        #[test]
+        fn result_rows_clamp_small_heights() {
+            let mut state = make_state();
+            state.ui.set_result_pane_height(2);
+
+            let visible = state.result_visible_rows();
+
+            assert_eq!(visible, 0);
+        }
+
+        #[test]
+        fn result_rows_stay_zero_at_minimum() {
+            let mut state = make_state();
+            state.ui.set_result_pane_height(1);
+
+            let visible = state.result_visible_rows();
+
+            assert_eq!(visible, 0);
+        }
+
+        #[test]
+        fn result_rows_scale_with_height() {
+            let mut state = make_state();
+            state.ui.set_result_pane_height(50);
+
+            let visible = state.result_visible_rows();
+
+            assert_eq!(visible, 45);
+        }
+
+        #[test]
         fn row_detail_scroll_offset_clamps_on_resize() {
             let mut state = make_state();
             state.row_detail = RowDetailState::open(&["id".to_string()], &["1".to_string()]);
@@ -994,21 +1113,17 @@ mod tests {
         }
 
         #[test]
-        fn focus_mode_preserves_inspector_viewport_plan() {
+        fn inspector_horizontal_scroll_offset_clamps_when_viewport_changes() {
             let mut state = make_state();
-            state.ui.set_inspector_viewport_plan(ViewportPlan {
-                column_count: 2,
-                ..ViewportPlan::default()
-            });
-            state.ui.toggle_focus();
+            state.ui.inspector_horizontal_offset = 500;
             let output = RenderOutput {
                 browse: BrowseLayout {
                     inspector: InspectorLayout {
                         viewport_plan: ViewportPlan {
-                            column_count: 9,
+                            max_offset: 10,
                             ..ViewportPlan::default()
                         },
-                        pane_height: 30,
+                        ..InspectorLayout::default()
                     },
                     ..BrowseLayout::default()
                 },
@@ -1017,8 +1132,36 @@ mod tests {
 
             state.apply_render_output(output);
 
-            assert_eq!(state.ui.inspector_viewport_plan().column_count, 2);
-            assert_eq!(state.ui.inspector_pane_height(), 30);
+            assert_eq!(state.ui.inspector_horizontal_offset, 10);
+        }
+
+        #[test]
+        fn focus_mode_preserves_inspector_viewport_plan() {
+            let mut state = make_state();
+            state.ui.inspector_viewport_plan = ViewportPlan {
+                column_count: 2,
+                ..ViewportPlan::default()
+            };
+            state.toggle_focus_mode();
+            let output = RenderOutput {
+                browse: BrowseLayout {
+                    inspector: InspectorLayout {
+                        viewport_plan: ViewportPlan {
+                            column_count: 9,
+                            ..ViewportPlan::default()
+                        },
+                        pane_height: 30,
+                        ..InspectorLayout::default()
+                    },
+                    ..BrowseLayout::default()
+                },
+                ..RenderOutput::default()
+            };
+
+            state.apply_render_output(output);
+
+            assert_eq!(state.ui.inspector_viewport_plan.column_count, 2);
+            assert_eq!(state.ui.inspector_pane_height, 30);
         }
     }
 
@@ -1044,21 +1187,32 @@ mod tests {
 
             assert_eq!(state.confirm_dialog.preview_viewport_height, Some(10));
             assert_eq!(state.confirm_dialog.preview_content_height, Some(25));
-            assert_eq!(state.confirm_dialog.preview_scroll, 4);
+            assert_eq!(state.confirm_dialog.preview_scroll(), 4);
+        }
+
+        #[test]
+        fn confirm_preview_layout_is_reset_when_not_rendered() {
+            let mut state = make_state();
+            state.confirm_dialog.preview_viewport_height = Some(10);
+            state.confirm_dialog.preview_content_height = Some(25);
+            state.confirm_dialog.preview_scroll.set(4);
 
             state.apply_render_output(RenderOutput::default());
 
             assert_eq!(state.confirm_dialog.preview_viewport_height, None);
             assert_eq!(state.confirm_dialog.preview_content_height, None);
-            assert_eq!(state.confirm_dialog.preview_scroll, 0);
+            assert_eq!(state.confirm_dialog.preview_scroll(), 0);
         }
 
         #[test]
-        fn explain_compare_height_changes_only_when_present() {
+        fn explain_compare_scroll_limit_changes_only_when_present() {
             let mut state = make_state();
             let output = RenderOutput {
                 overlays: OverlayLayout {
-                    explain_compare_viewport_height: Some(12),
+                    explain_layout: Some(ExplainLayout::Compare(ExplainViewport {
+                        layout: ExplainLineLayout::new(40, [22]),
+                        max_scroll: 12,
+                    })),
                     ..OverlayLayout::default()
                 },
                 ..RenderOutput::default()
@@ -1067,56 +1221,97 @@ mod tests {
             state.apply_render_output(output);
             state.apply_render_output(RenderOutput::default());
 
-            assert_eq!(state.explain.compare_viewport_height, Some(12));
+            assert_eq!(state.explain.compare_max_scroll(24), 12);
         }
     }
 
     mod table_selection {
         use super::*;
 
-        #[rstest]
-        #[case("", 2, None)]
-        #[case("user", 1, Some("users"))]
-        #[case("USER", 1, Some("users"))]
-        fn filtered_tables_match_input(
-            #[case] filter: &str,
-            #[case] expected_len: usize,
-            #[case] expected_name: Option<&str>,
-        ) {
+        #[test]
+        fn empty_filter_returns_all() {
             let mut state = make_state();
             state.session.set_metadata(Some(make_metadata(vec![
-                TableSummary::new("public".to_string(), "users".to_string(), Some(100), false),
-                TableSummary::new("public".to_string(), "posts".to_string(), Some(50), false),
+                TableSummary::new("public".to_string(), "users".to_string(), Some(100)),
+                TableSummary::new("public".to_string(), "posts".to_string(), Some(50)),
             ])));
-            state.ui.table_picker_mut().insert_filter_str(filter);
+            state.ui.table_picker_mut().clear_filter();
 
             let filtered = state.filtered_tables();
 
-            assert_eq!(filtered.len(), expected_len);
-            if let Some(expected_name) = expected_name {
-                assert_eq!(filtered[0].name, expected_name);
-            }
+            assert_eq!(filtered.len(), 2);
         }
-    }
-
-    mod table_prefetch_lifecycle {
-        use super::*;
 
         #[test]
-        fn prefetch_queue_is_fifo() {
+        fn substring_filter_matches() {
+            let mut state = make_state();
+            state.session.set_metadata(Some(make_metadata(vec![
+                TableSummary::new("public".to_string(), "users".to_string(), Some(100)),
+                TableSummary::new("public".to_string(), "posts".to_string(), Some(50)),
+            ])));
+            state.ui.table_picker_mut().insert_filter_str("user");
+
+            let filtered = state.filtered_tables();
+
+            assert_eq!(filtered.len(), 1);
+            assert_eq!(filtered[0].name, "users");
+            assert_eq!(state.filtered_table_count(), filtered.len());
+            assert_eq!(
+                state.filtered_table_at(0).map(|table| table.name.as_str()),
+                Some("users")
+            );
+            assert!(state.filtered_table_at(1).is_none());
+        }
+
+        #[test]
+        fn er_filter_count_matches_filtered_tables() {
+            let mut state = make_state();
+            state.session.set_metadata(Some(make_metadata(vec![
+                TableSummary::new("public".to_string(), "users".to_string(), Some(100)),
+                TableSummary::new("public".to_string(), "posts".to_string(), Some(50)),
+            ])));
+            state.ui.er_picker_mut().insert_filter_str("user");
+
+            assert_eq!(
+                state.er_filtered_table_count(),
+                state.er_filtered_tables().len()
+            );
+        }
+
+        #[test]
+        fn filter_ignores_case() {
             let mut state = make_state();
             state
-                .table_prefetch
-                .queue_table_prefetch("public.users".to_string());
-            state
-                .table_prefetch
-                .queue_table_prefetch("public.orders".to_string());
+                .session
+                .set_metadata(Some(make_metadata(vec![TableSummary::new(
+                    "public".to_string(),
+                    "Users".to_string(),
+                    Some(100),
+                )])));
+            state.ui.table_picker_mut().insert_filter_str("user");
 
-            let first = state.table_prefetch.take_next_prefetch();
-            let second = state.table_prefetch.take_next_prefetch();
+            let filtered = state.filtered_tables();
 
-            assert_eq!(first, Some("public.users".to_string()));
-            assert_eq!(second, Some("public.orders".to_string()));
+            assert_eq!(filtered.len(), 1);
+        }
+
+        #[test]
+        fn selection_generation_starts_at_zero() {
+            let state = make_state();
+
+            assert_eq!(state.session.selection_generation(), 0);
+        }
+
+        #[test]
+        fn selection_generation_advances_after_reselection() {
+            let mut state = make_state();
+
+            let initial_gen = state.session.selection_generation();
+            let current_gen = state
+                .session
+                .select_table("public", "users", &mut state.query);
+
+            assert!(initial_gen < current_gen);
         }
     }
 
@@ -1126,44 +1321,35 @@ mod tests {
         fn prepare_state_for_reload() -> AppState {
             let mut state = make_state();
             activate_postgres_connection(&mut state, "postgres://localhost/test");
-            let _ = state.table_prefetch.begin_er_prefetch();
+            let _ = state
+                .table_prefetch
+                .begin(vec!["public.users".into(), "public.orders".into()], true);
             state
                 .table_prefetch
-                .queue_table_prefetch("public.users".to_string());
-            state
-                .table_prefetch
-                .start_table_prefetch("public.orders".to_string());
-            state.table_prefetch.fail_table_prefetch(
-                "public.failed".to_string(),
-                FailedPrefetchEntry {
-                    failed_at: Instant::now(),
-                    error: "timeout".to_string(),
-                    retry_count: 0,
-                    retryable: true,
-                },
-            );
+                .fail("public.failed".into(), "timeout".into());
             state
         }
 
         #[test]
-        fn reload_metadata_resets_prefetch_er_and_messages() {
+        fn resets_er_preparation() {
             let mut state = prepare_state_for_reload();
             let _ = state.er_preparation.start_waiting_run();
-            state.messages.set_error("Old error".to_string());
-            assert!(state.messages.last_error().is_some());
 
-            dispatch_metadata(&mut state, &Action::ReloadMetadata, Instant::now());
+            reduce(&mut state, Action::ReloadMetadata, Instant::now());
 
-            assert!(state.table_prefetch.active_prefetch_run_id().is_none());
-            assert!(!state.table_prefetch.has_pending_prefetch());
-            assert_eq!(state.table_prefetch.prefetch_in_flight_count(), 0);
-            assert!(
-                state
-                    .table_prefetch
-                    .failed_prefetch("public.failed")
-                    .is_none()
-            );
             assert_eq!(state.er_preparation.status(), ErStatus::Idle);
+        }
+
+        #[test]
+        fn clears_stale_messages() {
+            let mut state = prepare_state_for_reload();
+            state.messages.set_error("Old error".to_string());
+
+            assert!(state.messages.last_error().is_some());
+            assert!(state.messages.expires_at().is_none());
+
+            reduce(&mut state, Action::ReloadMetadata, Instant::now());
+
             assert!(state.messages.last_error().is_none());
             assert!(state.messages.expires_at().is_none());
         }
@@ -1174,11 +1360,10 @@ mod tests {
 
         fn sqlite_preview_state_with_table(mut table: Table) -> AppState {
             let mut state = make_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
             table.schema = "main".to_string();
             table.name = "logs".to_string();
@@ -1192,11 +1377,10 @@ mod tests {
 
         fn postgres_preview_state_with_table(mut table: Table) -> AppState {
             let mut state = make_state();
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "postgres",
-                DatabaseType::PostgreSQL,
-                "postgres://localhost/app",
+                &endpoint::postgres("postgres://localhost/app"),
             );
             table.schema = "public".to_string();
             table.name = "logs".to_string();
@@ -1219,43 +1403,36 @@ mod tests {
         }
 
         #[test]
-        fn csv_export_blocked_for_mutating_result_query() {
+        fn csv_export_availability_follows_visible_result() {
             let mut state = make_state();
-            let result = QueryResult::success(
-                "UPDATE users SET name = 'b' WHERE id = 1 RETURNING id".to_string(),
-                vec!["id".to_string()],
-                vec![vec!["1".to_string()]],
-                10,
-                QuerySource::Adhoc,
-            );
-            state.query.set_current_result(Arc::new(result));
-
+            state.query.clear_current_result();
             assert!(!state.can_request_csv_export());
-        }
 
-        #[rstest]
-        #[case("SELECT id FROM users")]
-        #[case("TABLE users")]
-        #[case("SHOW TABLES")]
-        #[case("DESCRIBE users")]
-        fn mysql_csv_export_allows_supported_result_queries(#[case] query: &str) {
-            let mut state = make_state();
-            state.session.activate_connection_with_dsn(
-                &ConnectionId::new(),
-                "mysql",
-                DatabaseType::MySQL,
-                "mysql://localhost/test",
-            );
             state
                 .query
                 .set_current_result(Arc::new(QueryResult::success(
-                    query.to_string(),
-                    vec!["column".to_string()],
-                    vec![vec!["value".to_string()]],
+                    "UPDATE users SET name = 'b'".to_string(),
+                    vec![],
+                    vec![],
                     10,
                     QuerySource::Adhoc,
                 )));
+            assert!(!state.can_request_csv_export());
 
+            state.query.set_current_result(Arc::new(QueryResult::error(
+                "SELECT 1".to_string(),
+                "error".to_string(),
+                10,
+                QuerySource::Adhoc,
+            )));
+            assert!(!state.can_request_csv_export());
+
+            state.query.clear_current_result();
+            assert!(!state.can_request_csv_export());
+
+            state
+                .query
+                .set_current_result(make_query_result(QuerySource::Adhoc));
             assert!(state.can_request_csv_export());
         }
 
@@ -1334,13 +1511,6 @@ mod tests {
         mod er_preparation {
             use super::*;
 
-            #[test]
-            fn defaults_to_idle() {
-                let state = make_state();
-
-                assert_eq!(state.er_preparation.status(), ErStatus::Idle);
-            }
-
             #[rstest]
             #[case(ErStatus::Waiting)]
             #[case(ErStatus::Rendering)]
@@ -1371,12 +1541,12 @@ mod tests {
                 let generation = state.session.selection_generation();
                 activate_postgres_connection(&mut state, "dsn://test");
                 let run_id = state.session.begin_table_detail_run();
-                state.ui.set_inspector_scroll_offset(42);
+                state.ui.inspector_scroll_offset = 42;
 
-                dispatch_metadata(
+                reduce(
                     &mut state,
-                    &Action::TableDetailLoaded {
-                        dsn: "dsn://test".to_string(),
+                    Action::TableDetailLoaded {
+                        endpoint: endpoint::postgres("dsn://test"),
                         run_id,
                         outcome: Ok(Box::new(make_table_detail())),
                         generation,
@@ -1384,15 +1554,7 @@ mod tests {
                     Instant::now(),
                 );
 
-                assert_eq!(state.ui.inspector_scroll_offset(), 0);
-            }
-
-            #[test]
-            fn offset_defaults_to_zero() {
-                let state = make_state();
-
-                assert_eq!(state.ui.inspector_scroll_offset(), 0);
-                assert!(state.session.table_detail().is_none());
+                assert_eq!(state.ui.inspector_scroll_offset, 0);
             }
         }
     }

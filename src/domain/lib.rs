@@ -3,7 +3,9 @@
 pub mod column;
 pub mod command_tag;
 pub mod connection;
+pub mod ddl;
 pub mod diagnostic;
+pub mod dialect;
 pub mod er;
 pub mod explain_plan;
 pub mod foreign_key;
@@ -22,6 +24,9 @@ pub mod table;
 pub mod table_kind;
 pub mod trigger;
 pub mod write_result;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub use column::{Column, ColumnAttributes, ColumnGenerationKind};
 pub use command_tag::CommandTag;
@@ -42,12 +47,12 @@ pub use table::{
     Table, TableSignature, TableSignatureSnapshot, TableStorageAttributes, TableSummary,
 };
 pub use table_kind::{TableKind, TableKindInfo};
-pub use trigger::{Trigger, TriggerCreationContext, TriggerEvent, TriggerTiming};
+pub use trigger::Trigger;
 pub use write_result::WriteExecutionResult;
 
 pub use connection::{
     ConnectionConfig, ConnectionId, ConnectionProfile, ConnectionProfileError, DatabaseType,
     MySqlConnectionConfig, MySqlSslMode, MySqlTransport, PostgresConnectionConfig,
     SqliteConnectionConfig, SqliteConnectionConfigError, SqlitePathError, SslMode,
-    classify_sqlite_metadata_error, classify_sqlite_read_error, sqlite_path_from_dsn,
+    classify_sqlite_metadata_error, classify_sqlite_read_error,
 };

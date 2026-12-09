@@ -1,32 +1,32 @@
+use crate::primitives::atoms::render_empty_state;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState};
 
 use crate::app::model::app_state::AppState;
-use crate::app::model::connection::list::{self, ConnectionListItem};
-use crate::app::update::input::keybindings::connection_selector;
-use crate::domain::connection::ConnectionId;
+use crate::app::model::connection::list::ConnectionListItem;
+use crate::app::update::input::keymap::{HintSurface, KeyContext, connection_selector_hints};
+use crate::domain::connection::{ConnectionId, DatabaseType};
+use crate::primitives::atoms::Icon;
 use crate::primitives::atoms::scroll_indicator::{
     VerticalScrollParams, render_vertical_scroll_indicator_bar,
 };
 use crate::primitives::molecules::{FooterHintBar, render_modal};
+use crate::primitives::utils::text_utils::truncate_to_width_with;
 use crate::theme::ThemePalette;
+use unicode_width::UnicodeWidthStr;
 
 const PREFIX_DISPLAY_WIDTH: usize = 2;
 
 const SERVICE_LABEL_COL_PERCENT: usize = 40;
 
-pub struct ConnectionSelector;
+pub(crate) struct ConnectionSelector;
 
 impl ConnectionSelector {
-    pub fn render(frame: &mut Frame, state: &AppState, theme: &ThemePalette) -> u16 {
-        let is_service_selected = list::is_service_selected(
-            state.connection_list_items(),
-            state.ui.connection_list_selected(),
-        );
-        let hint = Self::build_hints(is_service_selected);
+    pub(crate) fn render(frame: &mut Frame, state: &AppState, theme: &ThemePalette) -> u16 {
+        let hint = connection_selector_hints(HintSurface::Border, &KeyContext::from_state(state));
         let (_outer, inner) = render_modal(
             frame,
             Constraint::Percentage(60),
@@ -37,19 +37,6 @@ impl ConnectionSelector {
         );
 
         render_connection_list(frame, inner, state, theme)
-    }
-
-    fn build_hints(is_service_selected: bool) -> Vec<(&'static str, &'static str)> {
-        use connection_selector as cs;
-
-        let mut hints = vec![cs::CONFIRM.as_hint(), cs::NEW.as_hint()];
-        if !is_service_selected {
-            hints.push(cs::EDIT.as_hint());
-            hints.push(cs::DELETE.as_hint());
-        }
-        hints.push(cs::CLOSE.as_hint());
-
-        hints
     }
 }
 
@@ -88,18 +75,10 @@ fn render_service_item(
     let max_name_len =
         content_width.saturating_sub(PREFIX_DISPLAY_WIDTH + min_gap + source_label.len());
 
-    let name = if display_name.chars().count() > max_name_len {
-        let truncated: String = display_name
-            .chars()
-            .take(max_name_len.saturating_sub(1))
-            .collect();
-        format!("{truncated}…")
-    } else {
-        display_name.to_owned()
-    };
+    let name = truncate_to_width_with(display_name, max_name_len, "…");
 
     let label_col = content_width * SERVICE_LABEL_COL_PERCENT / 100;
-    let name_display_width = PREFIX_DISPLAY_WIDTH + name.chars().count();
+    let name_display_width = PREFIX_DISPLAY_WIDTH + name.width();
     let gap = label_col.saturating_sub(name_display_width).max(min_gap);
     let name_part = format!("{prefix}{name}");
 
@@ -119,7 +98,7 @@ fn render_service_item(
     ListItem::new(line)
 }
 
-pub fn render_connection_list(
+pub(crate) fn render_connection_list(
     frame: &mut Frame,
     area: Rect,
     state: &AppState,
@@ -131,65 +110,72 @@ pub fn render_connection_list(
     let content_width = area.width.saturating_sub(2) as usize;
     let source_label = "from pg_service.conf";
 
-    let items: Vec<ListItem> = if state.connection_list_items().is_empty() {
-        vec![ListItem::new(" No connections")]
-    } else {
-        state
-            .connection_list_items()
-            .iter()
-            .map(|item| match item {
-                ConnectionListItem::Profile(i) => {
-                    let conn = &state.connections()[*i];
-                    render_profile_item(&conn.id, conn.display_name(), active_id, theme)
-                }
-                ConnectionListItem::Service(i) => {
-                    let entry = &state.service_entries()[*i];
-                    render_service_item(
-                        entry.display_name(),
-                        entry.connection_id(),
-                        active_id,
-                        content_width,
-                        source_label,
-                        theme,
-                    )
-                }
-            })
-            .collect()
-    };
+    if state.connection_list_items().is_empty() {
+        render_empty_state(
+            frame,
+            area,
+            "No connections",
+            Style::default().fg(theme.semantic.text.placeholder),
+        );
+        return area.height;
+    }
+    let items: Vec<ListItem> = state
+        .connection_list_items()
+        .iter()
+        .map(|item| match item {
+            ConnectionListItem::Profile(i) => {
+                let conn = &state.connections()[*i];
+                let icon =
+                    Icon::from(conn.database_type()).prefix(state.settings.saved_icon_mode());
+                render_profile_item(
+                    &conn.id,
+                    &format!("{icon}{}", conn.display_name()),
+                    active_id,
+                    theme,
+                )
+            }
+            ConnectionListItem::Service(i) => {
+                let entry = &state.service_entries()[*i];
+                let icon =
+                    Icon::from(DatabaseType::PostgreSQL).prefix(state.settings.saved_icon_mode());
+                render_service_item(
+                    &format!("{icon}{}", entry.display_name()),
+                    entry.connection_id(),
+                    active_id,
+                    content_width,
+                    source_label,
+                    theme,
+                )
+            }
+        })
+        .collect();
 
     let list = List::new(items)
-        .highlight_style(
-            Style::default()
-                .fg(theme.semantic.text.accent)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("> ");
+        .highlight_style(theme.picker_selected_style())
+        .highlight_symbol("▸ ");
 
     let mut list_state = ListState::default()
         .with_selected(Some(state.ui.connection_list_selected()))
         .with_offset(state.ui.connection_list_scroll_offset());
     frame.render_stateful_widget(list, area, &mut list_state);
 
-    if !state.connection_list_items().is_empty() {
-        let total_items = state.connection_list_items().len();
-        let viewport_size = area.height as usize;
+    let total_items = state.connection_list_items().len();
+    let viewport_size = area.height as usize;
 
-        if total_items > viewport_size {
-            let scroll_offset = state.ui.connection_list_scroll_offset();
+    if total_items > viewport_size {
+        let scroll_offset = state.ui.connection_list_scroll_offset();
 
-            render_vertical_scroll_indicator_bar(
-                frame,
-                area,
-                VerticalScrollParams {
-                    position: scroll_offset,
-                    viewport_size,
-                    total_items,
-                    has_horizontal_scrollbar: false,
-                },
-                theme,
-            );
-        }
+        render_vertical_scroll_indicator_bar(
+            frame,
+            area,
+            VerticalScrollParams {
+                position: scroll_offset,
+                viewport_size,
+                total_items,
+                has_horizontal_scrollbar: false,
+            },
+            theme,
+        );
     }
-
     area.height
 }

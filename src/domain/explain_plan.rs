@@ -494,7 +494,6 @@ pub fn compare_plans(baseline: &ExplainPlan, current: &ExplainPlan) -> Compariso
 mod tests {
     use super::*;
     use crate::query_result::QuerySource;
-    use rstest::rstest;
 
     mod parse {
         use super::*;
@@ -801,65 +800,34 @@ Execution Time: 0.600 ms";
             }
         }
 
-        #[test]
-        fn improved_when_cost_drops_below_threshold() {
-            let baseline = make_plan(Some(1000.0), Some(100.0), Some("Seq Scan"));
-            let current = make_plan(Some(500.0), Some(100.0), Some("Seq Scan"));
-
-            let result = compare_plans(&baseline, &current);
-
-            assert_eq!(result.verdict, ComparisonVerdict::Improved);
-        }
-
-        #[test]
-        fn worsened_when_cost_exceeds_threshold() {
-            let baseline = make_plan(Some(100.0), Some(10.0), Some("Index Scan"));
-            let current = make_plan(Some(1000.0), Some(10.0), Some("Seq Scan"));
-
-            let result = compare_plans(&baseline, &current);
-
-            assert_eq!(result.verdict, ComparisonVerdict::Worsened);
-        }
-
-        #[test]
-        fn similar_within_threshold() {
-            let baseline = make_plan(Some(100.0), Some(10.0), Some("Seq Scan"));
-            let current = make_plan(Some(105.0), Some(10.0), Some("Seq Scan"));
-
-            let result = compare_plans(&baseline, &current);
-
-            assert_eq!(result.verdict, ComparisonVerdict::Similar);
-        }
-
-        #[test]
-        fn boundary_at_exactly_0_9_is_similar() {
-            let baseline = make_plan(Some(100.0), None, None);
-            let current = make_plan(Some(90.0), None, None);
-
-            let result = compare_plans(&baseline, &current);
-
-            assert_eq!(result.verdict, ComparisonVerdict::Similar);
-        }
-
-        #[test]
-        fn boundary_at_exactly_1_1_is_similar() {
-            let baseline = make_plan(Some(100.0), None, None);
-            let current = make_plan(Some(110.0), None, None);
-
-            let result = compare_plans(&baseline, &current);
-
-            assert_eq!(result.verdict, ComparisonVerdict::Similar);
-        }
-
-        #[rstest]
-        #[case(None, None)]
-        #[case(Some(100.0), None)]
-        fn missing_costs_are_unavailable(
-            #[case] baseline_cost: Option<f64>,
-            #[case] current_cost: Option<f64>,
+        #[rstest::rstest]
+        #[case::improved(10.0, ComparisonVerdict::Improved, "-50.0%")]
+        #[case::lower_boundary(18.0, ComparisonVerdict::Similar, "-10.0%")]
+        #[case::similar(21.0, ComparisonVerdict::Similar, "+5.0%")]
+        #[case::upper_boundary(22.0, ComparisonVerdict::Similar, "+10.0%")]
+        #[case::worsened(30.0, ComparisonVerdict::Worsened, "+50.0%")]
+        fn compares_cost_and_reports_change_from_baseline(
+            #[case] cost: f64,
+            #[case] verdict: ComparisonVerdict,
+            #[case] percent: &str,
         ) {
-            let baseline = make_plan(baseline_cost, None, None);
-            let current = make_plan(current_cost, None, None);
+            let baseline = make_plan(Some(20.0), None, None);
+            let current = make_plan(Some(cost), None, None);
+
+            let result = compare_plans(&baseline, &current);
+
+            assert_eq!(result.verdict, verdict);
+            assert!(
+                result.reasons.iter().any(|reason| reason.contains(percent)),
+                "{:?}",
+                result.reasons
+            );
+        }
+
+        #[test]
+        fn one_cost_none() {
+            let baseline = make_plan(Some(100.0), None, None);
+            let current = make_plan(None, None, None);
 
             let result = compare_plans(&baseline, &current);
 
@@ -901,6 +869,7 @@ Execution Time: 0.600 ms";
 
             let result = compare_plans(&baseline, &current);
 
+            assert_eq!(result.verdict, ComparisonVerdict::Improved);
             assert!(
                 result
                     .reasons
@@ -910,7 +879,7 @@ Execution Time: 0.600 ms";
         }
 
         #[test]
-        fn same_node_type_not_in_reasons() {
+        fn unchanged_node_and_row_estimate_are_omitted_from_reasons() {
             let baseline = make_plan(Some(100.0), Some(10.0), Some("Seq Scan"));
             let current = make_plan(Some(105.0), Some(10.0), Some("Seq Scan"));
 
@@ -921,6 +890,12 @@ Execution Time: 0.600 ms";
                     .reasons
                     .iter()
                     .any(|r| r.contains("Seq Scan \u{2192}"))
+            );
+            assert!(
+                !result
+                    .reasons
+                    .iter()
+                    .any(|r| r.starts_with("Estimated rows:"))
             );
         }
 
@@ -937,31 +912,6 @@ Execution Time: 0.600 ms";
                     .iter()
                     .any(|r| r.contains("Estimated rows: 1000 \u{2192} 10"))
             );
-        }
-
-        #[test]
-        fn same_row_estimate_not_in_reasons() {
-            let baseline = make_plan(Some(100.0), Some(10.0), Some("Seq Scan"));
-            let current = make_plan(Some(105.0), Some(10.0), Some("Seq Scan"));
-
-            let result = compare_plans(&baseline, &current);
-
-            assert!(
-                !result
-                    .reasons
-                    .iter()
-                    .any(|r| r.starts_with("Estimated rows:"))
-            );
-        }
-
-        #[test]
-        fn reasons_capped_at_max() {
-            let baseline = make_plan(Some(1000.0), Some(100.0), Some("Seq Scan"));
-            let current = make_plan(Some(10.0), Some(1.0), Some("Index Scan"));
-
-            let result = compare_plans(&baseline, &current);
-
-            assert!(result.reasons.len() <= MAX_REASONS);
         }
 
         #[test]

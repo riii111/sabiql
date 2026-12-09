@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -7,14 +9,16 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::theme::ThemePalette;
 
+use crate::app::catalog::{HELP_KEY_DESC_GAP, HELP_KEY_INDENT_WIDTH};
 use crate::app::catalog::{HelpDocument, HelpRow};
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::help::HelpMode;
+use crate::app::model::shared::motion::ScrolledPane;
 use crate::app::model::shared::ui_state::{
     HELP_MODAL_HEIGHT_PERCENT, HELP_MODAL_WIDTH_PERCENT, HELP_MODE_STATUS_HEIGHT,
     HelpViewportLayout, help_viewport_layout_for,
 };
-use crate::app::update::input::keybindings::{HELP_KEY_DESC_GAP, HELP_KEY_INDENT_WIDTH, help};
+use crate::app::update::input::keymap::{HintSurface, KeyContext, help_hints};
 
 use crate::primitives::atoms::scroll_indicator::{
     HorizontalScrollParams, VerticalScrollParams, clamp_scroll_offset,
@@ -23,21 +27,17 @@ use crate::primitives::atoms::scroll_indicator::{
 use crate::primitives::atoms::{CursorKind, set_terminal_cursor, text_cursor_spans_with_kind};
 use crate::primitives::molecules::{FooterHintBar, render_modal};
 
-pub struct HelpOverlay;
+pub(crate) struct HelpOverlay;
 
 const FILTER_LABEL: &str = "Filter: ";
 
 impl HelpOverlay {
-    pub fn render(frame: &mut Frame, state: &AppState, theme: &ThemePalette) {
+    pub(crate) fn render(frame: &mut Frame, state: &AppState, now: Instant, theme: &ThemePalette) {
         let document = HelpDocument::from_state(state);
-        let footer = match state.ui.help().mode() {
-            HelpMode::Viewing => FooterHintBar::new([
-                help::START_FILTER.as_hint(),
-                help::ESC_CLOSE.as_hint(),
-                help::CLOSE.as_hint(),
-            ]),
-            HelpMode::EditingFilter => FooterHintBar::new([help::ESC_VIEWING.as_hint()]),
-        };
+        let footer = FooterHintBar::new(help_hints(
+            HintSurface::Border,
+            &KeyContext::from_state(state),
+        ));
         let (_, inner) = render_modal(
             frame,
             Constraint::Percentage(HELP_MODAL_WIDTH_PERCENT),
@@ -75,7 +75,9 @@ impl HelpOverlay {
         let content_area = Self::content_area(document_area, viewport);
         let viewport_height = content_area.height as usize;
         let scroll_offset = clamp_scroll_offset(
-            state.ui.help().scroll_offset(),
+            state
+                .motion
+                .scroll_offset(ScrolledPane::Help, state.ui.help().scroll_offset(), now),
             viewport_height,
             total_lines,
         );

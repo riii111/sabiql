@@ -275,7 +275,6 @@ fn matches_mysql_numeric_lexeme(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstest::rstest;
 
     #[test]
     fn sql_literal_integer_is_inline_editable() {
@@ -297,10 +296,11 @@ mod tests {
         );
     }
 
-    #[rstest]
-    #[case("42", "42.0")]
-    #[case(".5", "0.5")]
-    fn sql_literal_real_accepts_valid_drafts(#[case] draft: &str, #[case] expected: &str) {
+    #[rstest::rstest]
+    #[case::integer_like("42", "42.0")]
+    #[case::leading_decimal(".5", "0.5")]
+    #[case::negative_leading_decimal("-.5", "-0.5")]
+    fn sqlite_real_draft_preserves_real_literal(#[case] draft: &str, #[case] literal: &str) {
         let value = build_inline_edited_value(
             DatabaseType::SQLite,
             &QueryValue::SqlLiteral("3.14".to_string()),
@@ -308,7 +308,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(value, QueryValue::SqlLiteral(expected.to_string()));
+        assert_eq!(value, QueryValue::SqlLiteral(literal.to_string()));
     }
 
     #[test]
@@ -323,21 +323,28 @@ mod tests {
         assert_eq!(error, InlineCellEditError::IntegerOverflow);
     }
 
-    #[rstest]
-    #[case("1e999", InlineCellEditError::NonFiniteReal)]
-    #[case("NaN", InlineCellEditError::InvalidReal)]
-    fn sql_literal_real_rejects_invalid_input(
-        #[case] draft: &str,
-        #[case] expected: InlineCellEditError,
-    ) {
+    #[test]
+    fn sql_literal_real_rejects_non_finite_input() {
         let error = build_inline_edited_value(
             DatabaseType::SQLite,
             &QueryValue::SqlLiteral("1.0".to_string()),
-            draft,
+            "1e999",
         )
         .unwrap_err();
 
-        assert_eq!(error, expected);
+        assert_eq!(error, InlineCellEditError::NonFiniteReal);
+    }
+
+    #[test]
+    fn sql_literal_real_rejects_non_numeric_input() {
+        let error = build_inline_edited_value(
+            DatabaseType::SQLite,
+            &QueryValue::SqlLiteral("1.0".to_string()),
+            "NaN",
+        )
+        .unwrap_err();
+
+        assert_eq!(error, InlineCellEditError::InvalidReal);
     }
 
     #[test]
@@ -351,22 +358,34 @@ mod tests {
         assert_eq!(error, InlineCellEditError::UnsupportedCellType);
     }
 
-    #[rstest]
-    #[case("18446744073709551615")]
-    #[case("12345678901234567890123456789012345.12345678901234567890")]
-    #[case("1.23e100")]
-    #[case(".5")]
-    #[case("1.")]
-    fn mysql_numeric_literal_preserves_lexemes(#[case] draft: &str) {
-        assert_eq!(
-            build_inline_edited_value(
-                DatabaseType::MySQL,
-                &QueryValue::SqlLiteral("1".to_string()),
-                draft,
-            )
-            .unwrap(),
-            QueryValue::SqlLiteral(draft.to_string())
-        );
+    #[test]
+    fn mysql_numeric_literal_preserves_large_integer_without_f64_conversion() {
+        let original = QueryValue::SqlLiteral("18446744073709551615".to_string());
+        let value =
+            build_inline_edited_value(DatabaseType::MySQL, &original, "18446744073709551615")
+                .unwrap();
+
+        assert_eq!(value, original);
+    }
+
+    #[test]
+    fn mysql_numeric_literal_preserves_decimal_and_exponent_lexemes() {
+        for draft in [
+            "12345678901234567890123456789012345.12345678901234567890",
+            "1.23e100",
+            ".5",
+            "1.",
+        ] {
+            assert_eq!(
+                build_inline_edited_value(
+                    DatabaseType::MySQL,
+                    &QueryValue::SqlLiteral("1".to_string()),
+                    draft,
+                )
+                .unwrap(),
+                QueryValue::SqlLiteral(draft.to_string())
+            );
+        }
     }
 
     #[test]

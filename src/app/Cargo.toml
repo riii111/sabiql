@@ -24,6 +24,7 @@ thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
 unicode-casefold.workspace = true
+unicode-segmentation.workspace = true
 unicode-width.workspace = true
 url.workspace = true
 urlencoding.workspace = true
@@ -33,6 +34,7 @@ uuid.workspace = true
 [dev-dependencies]
 mockall.workspace = true
 rstest.workspace = true
+sabiql-domain = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

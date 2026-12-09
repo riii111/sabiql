@@ -1,16 +1,19 @@
+use crate::app::model::shared::text_input::input_viewport_offset;
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::connection::setup::{
-    CONNECTION_INPUT_VISIBLE_WIDTH, CONNECTION_INPUT_WIDTH, ConnectionField, ConnectionSetupState,
+    CONNECTION_INPUT_VISIBLE_WIDTH, CONNECTION_INPUT_WIDTH, ConnectionDropdown, ConnectionField,
+    ConnectionSetupState,
 };
 use crate::app::policy::mask_password;
-use crate::app::services::AppServices;
-use crate::app::update::input::keybindings::{connection_setup, connection_setup_save};
+use crate::app::update::input::keymap::{HintSurface, KeyContext, connection_setup_hints};
 use crate::domain::connection::{
-    ConnectionId, ConnectionProfile, DatabaseType, MySqlSslMode, MySqlTransport, SslMode,
+    ConnectionEndpoint, ConnectionId, ConnectionProfile, DatabaseType, MySqlSslMode,
+    MySqlTransport, SslMode, build_dsn,
 };
 use crate::primitives::atoms::text_cursor_spans;
 use crate::primitives::molecules::{FooterHintBar, render_modal};
@@ -37,20 +40,15 @@ fn bracketed_input(content: &str, border_style: Style, theme: &ThemePalette) -> 
     ])
 }
 
-pub struct ConnectionSetup;
+pub(crate) struct ConnectionSetup;
 
 impl ConnectionSetup {
-    pub fn render(
-        frame: &mut Frame,
-        state: &AppState,
-        services: &AppServices,
-        theme: &ThemePalette,
-    ) {
+    pub(crate) fn render(frame: &mut Frame, state: &AppState, theme: &ThemePalette) {
         let form_state = &state.connection_setup;
         let visible_fields = form_state.visible_fields();
 
         let modal_width = LABEL_WIDTH + INPUT_WIDTH + ERROR_WIDTH + 8;
-        let preview = preview_text(form_state, services);
+        let preview = preview_text(form_state);
         let preview_width = modal_width.saturating_sub(MODAL_HORIZONTAL_CHROME) as usize;
         let notice_height = if form_state.cleartext_auth_plugin_enabled() {
             3
@@ -64,24 +62,22 @@ impl ConnectionSetup {
             .max(MIN_PREVIEW_LINES as u16) as usize;
         let preview_lines = preview
             .as_deref()
-            .map(|preview| preview_lines(preview, preview_width, max_preview_lines))
-            .unwrap_or_default();
+            .map_or_default(|preview| preview_lines(preview, preview_width, max_preview_lines));
         let modal_height = visible_fields.len() as u16
             + preview_lines.len() as u16
             + MODAL_VERTICAL_CHROME
             + notice_height
             - 1;
 
-        let (title, submit_desc) = if form_state.is_edit_mode() {
-            (" Edit Connection ", "Save")
+        let title = if form_state.is_edit_mode() {
+            " Edit Connection "
         } else {
-            (" New Connection ", "Connect")
+            " New Connection "
         };
-        let submit_hints = Self::submit_hints(state, form_state, submit_desc);
-        let mut footer_hints = vec![connection_setup::TAB_NAV.as_hint()];
-        footer_hints.extend(submit_hints);
-        footer_hints.push(("Esc", "Cancel"));
-        let footer = FooterHintBar::new(footer_hints);
+        let footer = FooterHintBar::new(connection_setup_hints(
+            HintSurface::Border,
+            &KeyContext::from_state(state),
+        ));
 
         let (_, modal_inner) = render_modal(
             frame,
@@ -180,80 +176,58 @@ impl ConnectionSetup {
         let notice_index = field_count + 1 + usize::from(!preview_lines.is_empty());
         frame.render_widget(notice_para, chunks[notice_index]);
 
-        if form_state.database_type_dropdown().is_open()
-            && let Some(field_area) = Self::open_dropdown_field_area(
-                chunks.as_ref(),
-                &visible_fields,
-                ConnectionField::DatabaseType,
-            )
+        if let Some((dropdown, selected_index)) = form_state.open_dropdown()
+            && let Some(field_area) =
+                Self::open_dropdown_field_area(chunks.as_ref(), &visible_fields, dropdown.field())
         {
-            Self::render_dropdown_list(
-                frame,
-                field_area,
-                DatabaseType::all()
-                    .iter()
-                    .map(|database_type| database_type.label()),
-                form_state.database_type_dropdown().selected_index(),
-                theme,
-            );
-        } else if form_state.transport_dropdown().is_open()
-            && let Some(field_area) = Self::open_dropdown_field_area(
-                chunks.as_ref(),
-                visible_fields.as_slice(),
-                ConnectionField::Transport,
-            )
-        {
-            Self::render_dropdown_list(
-                frame,
-                field_area,
-                MySqlTransport::all_variants()
-                    .iter()
-                    .map(|transport| transport.as_str()),
-                form_state.transport_dropdown().selected_index(),
-                theme,
-            );
-        } else if form_state.ssl_dropdown().is_open()
-            && let Some(field_area) = Self::open_dropdown_field_area(
-                chunks.as_ref(),
-                &visible_fields,
-                match form_state.focused_field() {
-                    ConnectionField::CleartextAuth => ConnectionField::CleartextAuth,
-                    ConnectionField::GetServerPublicKey => ConnectionField::GetServerPublicKey,
-                    _ => ConnectionField::SslMode,
-                },
-            )
-        {
-            if form_state.database_type() == DatabaseType::MySQL {
-                if matches!(
-                    form_state.focused_field(),
-                    ConnectionField::CleartextAuth | ConnectionField::GetServerPublicKey
-                ) {
-                    Self::render_dropdown_list(
-                        frame,
-                        field_area,
-                        BOOLEAN_OPTIONS.iter().copied(),
-                        form_state.ssl_dropdown().selected_index(),
-                        theme,
-                    );
-                } else {
+            match dropdown {
+                ConnectionDropdown::DatabaseType => Self::render_dropdown_list(
+                    frame,
+                    field_area,
+                    DatabaseType::all()
+                        .iter()
+                        .map(|database_type| database_type.label()),
+                    selected_index,
+                    theme,
+                ),
+                ConnectionDropdown::Transport => Self::render_dropdown_list(
+                    frame,
+                    field_area,
+                    MySqlTransport::all_variants()
+                        .iter()
+                        .map(|transport| transport.as_str()),
+                    selected_index,
+                    theme,
+                ),
+                ConnectionDropdown::SslMode
+                    if form_state.database_type() == DatabaseType::MySQL =>
+                {
                     Self::render_dropdown_list(
                         frame,
                         field_area,
                         MySqlSslMode::all_variants()
                             .iter()
                             .map(MySqlSslMode::as_str),
-                        form_state.ssl_dropdown().selected_index(),
+                        selected_index,
                         theme,
                     );
                 }
-            } else {
-                Self::render_dropdown_list(
+                ConnectionDropdown::SslMode => Self::render_dropdown_list(
                     frame,
                     field_area,
                     SslMode::all_variants().iter().map(SslMode::as_str),
-                    form_state.ssl_dropdown().selected_index(),
+                    selected_index,
                     theme,
-                );
+                ),
+                ConnectionDropdown::CleartextAuth | ConnectionDropdown::GetServerPublicKey => {
+                    Self::render_dropdown_list(
+                        frame,
+                        field_area,
+                        BOOLEAN_OPTIONS.iter().copied(),
+                        selected_index,
+                        theme,
+                    );
+                }
             }
         }
     }
@@ -270,31 +244,6 @@ impl ConnectionSetup {
             .copied();
         debug_assert!(area.is_some(), "open dropdown field must be visible");
         area
-    }
-
-    fn submit_hints(
-        state: &AppState,
-        form_state: &ConnectionSetupState,
-        submit_desc: &'static str,
-    ) -> Vec<(&'static str, &'static str)> {
-        if matches!(
-            form_state.focused_field(),
-            ConnectionField::DatabaseType
-                | ConnectionField::Transport
-                | ConnectionField::SslMode
-                | ConnectionField::CleartextAuth
-                | ConnectionField::GetServerPublicKey
-        ) {
-            vec![
-                connection_setup::ENTER_DROPDOWN.as_hint(),
-                (connection_setup::SAVE.key_short, submit_desc),
-            ]
-        } else {
-            vec![(
-                connection_setup_save(state.settings.saved_keymap_preset()).key_short,
-                submit_desc,
-            )]
-        }
     }
 
     fn render_text_field(
@@ -325,7 +274,7 @@ impl ConnectionSetup {
         frame.render_widget(label_para, chunks[0]);
 
         let display_value = if mask {
-            "*".repeat(value.chars().count())
+            "*".repeat(value.graphemes(true).count())
         } else {
             value.to_string()
         };
@@ -339,23 +288,33 @@ impl ConnectionSetup {
 
         let input_line = if is_focused {
             let input = state.focused_input().unwrap();
-            let viewport = input.viewport_offset();
-            let cursor = input.cursor();
-            let char_count = display_value.chars().count();
-
-            let effective_width = if cursor >= char_count {
-                content_width.saturating_sub(1)
+            let cursor = if mask {
+                value
+                    .chars()
+                    .take(input.cursor())
+                    .collect::<String>()
+                    .graphemes(true)
+                    .count()
             } else {
-                content_width
+                input.cursor()
             };
-
+            let viewport = input_viewport_offset(
+                &display_value,
+                cursor,
+                if mask { 0 } else { input.viewport_offset() },
+                content_width,
+                true,
+            );
             let cursor_spans = if show_placeholder {
-                focused_placeholder_spans(placeholder, effective_width, theme)
+                focused_placeholder_spans(placeholder, content_width, theme)
             } else {
-                text_cursor_spans(&display_value, cursor, viewport, effective_width, theme)
+                text_cursor_spans(&display_value, cursor, viewport, content_width, theme)
             };
 
-            let used_width: usize = cursor_spans.iter().map(|s| s.content.chars().count()).sum();
+            let used_width: usize = cursor_spans
+                .iter()
+                .map(|s| unicode_width::UnicodeWidthStr::width(s.content.as_ref()))
+                .sum();
             let padding = content_width.saturating_sub(used_width);
 
             let mut spans = vec![
@@ -577,8 +536,10 @@ fn focused_placeholder_spans(
 }
 
 fn preview_profile(state: &ConnectionSetupState) -> Option<ConnectionProfile> {
-    let uses_hidden_tcp_values = state.database_type() == DatabaseType::MySQL
-        && state.mysql_transport() != MySqlTransport::Tcp;
+    let uses_hidden_tcp_values = match state.database_type() {
+        DatabaseType::MySQL => state.mysql_transport() != MySqlTransport::Tcp,
+        DatabaseType::PostgreSQL | DatabaseType::SQLite => false,
+    };
     if !uses_hidden_tcp_values {
         state
             .field_value(ConnectionField::Port)
@@ -591,13 +552,15 @@ fn preview_profile(state: &ConnectionSetupState) -> Option<ConnectionProfile> {
         .ok()
 }
 
-fn preview_text(form_state: &ConnectionSetupState, services: &AppServices) -> Option<String> {
-    if form_state.database_type() == DatabaseType::SQLite {
-        return None;
+fn preview_text(form_state: &ConnectionSetupState) -> Option<String> {
+    match form_state.database_type() {
+        DatabaseType::SQLite => None,
+        DatabaseType::PostgreSQL | DatabaseType::MySQL => {
+            let profile = preview_profile(form_state)?;
+            let endpoint = ConnectionEndpoint::from(&profile.config);
+            Some(mask_password(&build_dsn(&endpoint)))
+        }
     }
-
-    let profile = preview_profile(form_state)?;
-    Some(mask_password(&services.dsn_builder.build_dsn(&profile)))
 }
 
 fn preview_lines(dsn: &str, width: usize, max_lines: usize) -> Vec<String> {
@@ -648,9 +611,9 @@ fn preview_prefix(prefix: &'static str, width: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::model::shared::input_mode::InputMode;
     use crate::app::model::shared::settings::KeymapPreset;
     use crate::domain::connection::ConnectionConfig;
-    use rstest::rstest;
 
     fn focus_field(state: &mut ConnectionSetupState, field: ConnectionField) {
         while state.focused_field() != field {
@@ -658,35 +621,109 @@ mod tests {
         }
     }
 
-    #[rstest]
-    #[case(ConnectionField::SslMode)]
-    #[case(ConnectionField::DatabaseType)]
-    fn submit_hints_toggle_and_save_for_toggle_fields(#[case] field: ConnectionField) {
-        let state = AppState::new("test".to_string());
-        let mut form_state = ConnectionSetupState::default();
-        focus_field(&mut form_state, field);
-
-        assert_eq!(
-            ConnectionSetup::submit_hints(&state, &form_state, "Connect"),
-            vec![("Enter", "Toggle"), ("^S", "Connect")]
-        );
+    #[test]
+    fn masked_wide_password_displays_every_fitting_character() {
+        use crate::theme::DEFAULT_THEME;
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut state = ConnectionSetupState::default();
+        focus_field(&mut state, ConnectionField::Password);
+        let input = state.input_mut(ConnectionField::Password).unwrap();
+        input.set_content("界".repeat(13));
+        input.update_viewport(CONNECTION_INPUT_VISIBLE_WIDTH);
+        let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
+        terminal
+            .draw(|frame| {
+                ConnectionSetup::render_text_field(
+                    frame,
+                    frame.area(),
+                    &state,
+                    ConnectionField::Password,
+                    true,
+                    &DEFAULT_THEME,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let stars = (0..80)
+            .filter(|&x| buffer.cell((x, 0)).unwrap().symbol() == "*")
+            .count();
+        assert_eq!(stars, 13);
     }
 
-    #[rstest]
-    #[case(KeymapPreset::Default, "^S")]
-    #[case(KeymapPreset::Ide, "Enter")]
-    fn submit_hints_use_keymap_save_key_on_text_field(
-        #[case] preset: KeymapPreset,
-        #[case] save_key: &str,
-    ) {
-        let mut state = AppState::new("test".to_string());
-        state.settings.load_keymap_preset(preset);
-        let mut form_state = ConnectionSetupState::default();
-        form_state.focus_next_field();
+    #[test]
+    fn masked_graphemes_follow_cursor_and_deletion() {
+        use crate::app::model::shared::cursor::CursorMove;
+        use crate::theme::DEFAULT_THEME;
+        use ratatui::{Terminal, backend::TestBackend};
 
-        assert_eq!(
-            ConnectionSetup::submit_hints(&state, &form_state, "Connect"),
-            vec![(save_key, "Connect")]
+        fn render(state: &ConnectionSetupState) -> (usize, Vec<u16>) {
+            let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
+            terminal
+                .draw(|frame| {
+                    ConnectionSetup::render_text_field(
+                        frame,
+                        frame.area(),
+                        state,
+                        ConnectionField::Password,
+                        true,
+                        &DEFAULT_THEME,
+                    );
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let stars = (0..80)
+                .filter(|&x| buffer.cell((x, 0)).unwrap().symbol() == "*")
+                .count();
+            let cursor_positions = (0..80)
+                .filter(|&x| buffer.cell((x, 0)).unwrap().bg == DEFAULT_THEME.semantic.cursor.bg)
+                .collect();
+            (stars, cursor_positions)
+        }
+
+        let mut state = ConnectionSetupState::default();
+        focus_field(&mut state, ConnectionField::Password);
+        let input = state.input_mut(ConnectionField::Password).unwrap();
+        input.set_content("👩‍💻e\u{301}x".to_string());
+        input.set_cursor(0);
+        assert_eq!(render(&state), (3, vec![LABEL_WIDTH + 2]));
+        state
+            .focused_input_mut()
+            .unwrap()
+            .move_cursor(CursorMove::Right);
+        assert_eq!(render(&state), (3, vec![LABEL_WIDTH + 3]));
+        state.focused_input_mut().unwrap().delete();
+        assert_eq!(state.focused_input().unwrap().content(), "👩‍💻x");
+        assert_eq!(render(&state), (2, vec![LABEL_WIDTH + 3]));
+    }
+
+    #[test]
+    fn setup_hints_follow_dropdown_and_preset() {
+        let mut state = AppState::new("test".to_string());
+        state.modal.set_mode(InputMode::ConnectionSetup);
+        state.settings.load_keymap_preset(KeymapPreset::Ide);
+        focus_field(&mut state.connection_setup, ConnectionField::SslMode);
+        let hints = connection_setup_hints(HintSurface::Border, &KeyContext::from_state(&state));
+        assert!(
+            hints
+                .iter()
+                .any(|hint| hint.key == "Enter" && hint.short == "Toggle")
+        );
+        assert!(
+            hints
+                .iter()
+                .any(|hint| hint.key == "^S" && hint.short == "Connect")
+        );
+        state.connection_setup.toggle_focused_dropdown();
+        let hints = connection_setup_hints(HintSurface::Border, &KeyContext::from_state(&state));
+        assert!(
+            hints
+                .iter()
+                .any(|hint| hint.key == "Enter" && hint.short == "Select")
+        );
+        assert!(
+            hints
+                .iter()
+                .any(|hint| hint.key == "^S" && hint.short == "Connect")
         );
     }
 
@@ -754,9 +791,8 @@ mod tests {
         }
         form_state.toggle_focused_dropdown();
         for _ in 0..MySqlSslMode::all_variants().len() {
-            if MySqlSslMode::all_variants().get(form_state.ssl_dropdown().selected_index())
-                == Some(&expected_ssl_mode)
-            {
+            let (_, index) = form_state.open_dropdown().unwrap();
+            if MySqlSslMode::all_variants()[index] == expected_ssl_mode {
                 break;
             }
             form_state.dropdown_next();

@@ -48,11 +48,10 @@ fn connection_selector_with_multiple_connections() {
 
     let (active_id, connections) = three_connections();
     state.set_connections(connections);
-    state.session.activate_connection_with_dsn(
+    state.session.activate_connection(
         &active_id,
         "localhost:5432/test",
-        sabiql_domain::DatabaseType::PostgreSQL,
-        "localhost:5432/test",
+        &endpoint::postgres("localhost:5432/test"),
     );
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
@@ -81,16 +80,15 @@ fn connection_selector_with_service_entries() {
             },
         ],
     );
-    state.session.activate_connection_with_dsn(
+    state.session.activate_connection(
         &active_id,
         "localhost:5432/test",
-        sabiql_domain::DatabaseType::PostgreSQL,
-        "localhost:5432/test",
+        &endpoint::postgres("localhost:5432/test"),
     );
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -113,7 +111,7 @@ fn connection_selector_with_long_service_name() {
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
     let mut rows = output
@@ -142,16 +140,15 @@ fn connection_selector_with_active_service() {
         },
     ]);
     // Set active connection to the first service entry
-    state.session.activate_connection_with_dsn(
+    state.session.activate_connection(
         &ConnectionId::from_string("service:dev-local".to_string()),
         "localhost:5432/test",
-        sabiql_domain::DatabaseType::PostgreSQL,
-        "localhost:5432/test",
+        &endpoint::postgres("localhost:5432/test"),
     );
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -170,7 +167,7 @@ fn connection_selector_with_multibyte_service_name() {
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -188,7 +185,7 @@ fn confirm_dialog_delete_active_connection() {
         ConfirmIntent::DeleteConnection(connection_id),
     );
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -206,7 +203,7 @@ fn confirm_dialog_delete_inactive_connection() {
         ConfirmIntent::DeleteConnection(target_id),
     );
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }

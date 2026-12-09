@@ -1,16 +1,18 @@
+use super::{PickerModal, render_picker, render_picker_list};
+use crate::primitives::atoms::render_empty_state;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, ListItem, Paragraph, Wrap};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::render_output::PickerLayout;
 use crate::app::model::sql_editor::query_history::GroupedEntry;
-use crate::app::update::input::keybindings::query_history_picker;
 use crate::domain::query_history::{Iso8601Timestamp, QueryResultStatus};
-use crate::primitives::molecules::{FooterHintBar, render_filter_input_line, render_modal};
+use crate::primitives::utils::list_window::visible_table_rows;
 use crate::primitives::utils::text_utils::truncate_to_width_with;
 use crate::theme::{StatusTone, ThemePalette};
 
@@ -76,10 +78,14 @@ struct PreviewData<'a> {
     executed_at: &'a Iso8601Timestamp,
 }
 
-pub struct QueryHistoryPicker;
+pub(crate) struct QueryHistoryPicker;
 
 impl QueryHistoryPicker {
-    pub fn render(frame: &mut Frame, state: &AppState, theme: &ThemePalette) -> PickerLayout {
+    pub(crate) fn render(
+        frame: &mut Frame,
+        state: &AppState,
+        theme: &ThemePalette,
+    ) -> PickerLayout {
         let filter_is_empty = state
             .query_history_picker
             .filter_input()
@@ -105,45 +111,30 @@ impl QueryHistoryPicker {
         // border(2) + filter(1) + actual entries + preview — capped at 70%
         let desired_height = (2 + 1 + (grouped_count as u16).max(1) + preview_est).min(max_height);
 
-        let (_, inner) = render_modal(
+        let ((list_area, preview_area), visible_width) = render_picker(
             frame,
-            Constraint::Percentage(70),
-            Constraint::Max(desired_height),
-            " Query History ",
-            FooterHintBar::with_prefix(
-                format!("{grouped_count} entries │ type to filter"),
-                [
-                    query_history_picker::ENTER_SELECT.as_hint(),
-                    query_history_picker::ESC_CLOSE.as_hint(),
-                ],
-            ),
+            state,
             theme,
-        );
-
-        let preview_h = compute_preview_height(inner.height);
-        let show_preview = preview_h > 0;
-
-        let areas = if show_preview {
-            let [filter_area, list_area, preview_area] = Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Max(LIST_MAX_HEIGHT),
-                Constraint::Min(preview_h),
-            ])
-            .areas(inner);
-            (filter_area, list_area, Some(preview_area))
-        } else {
-            let [filter_area, list_area] =
-                Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
-            (filter_area, list_area, None)
-        };
-        let (filter_area, list_area, preview_area) = areas;
-
-        let visible_width = render_filter_input_line(
-            frame,
-            filter_area,
-            state.query_history_picker.filter_input(),
-            Some("type to filter"),
-            theme,
+            PickerModal::QueryHistory {
+                count: grouped_count,
+                height: desired_height,
+            },
+            |inner| {
+                let preview_h = compute_preview_height(inner.height);
+                if preview_h > 0 {
+                    let [filter, list, preview] = Layout::vertical([
+                        Constraint::Length(1),
+                        Constraint::Max(LIST_MAX_HEIGHT),
+                        Constraint::Min(preview_h),
+                    ])
+                    .areas(inner);
+                    (filter, (list, Some(preview)))
+                } else {
+                    let [filter, list] =
+                        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+                    (filter, (list, None))
+                }
+            },
         );
 
         if grouped_count == 0 {
@@ -153,17 +144,19 @@ impl QueryHistoryPicker {
             } else {
                 "No matches"
             };
-            let empty_line = Line::from(Span::styled(
-                format!("  {msg}"),
+            render_empty_state(
+                frame,
+                list_area,
+                msg,
                 Style::default().fg(theme.semantic.text.secondary),
-            ));
-            frame.render_widget(Paragraph::new(empty_line), list_area);
+            );
             if let Some(pa) = preview_area {
                 render_empty_preview(frame, pa, theme);
             }
             return PickerLayout {
                 pane_height: list_area.height,
                 filter_visible_width: visible_width,
+                filtered_item_count: None,
             };
         }
 
@@ -177,10 +170,12 @@ impl QueryHistoryPicker {
             executed_at: &ge.entry.executed_at,
         });
 
-        let items: Vec<ListItem> = grouped
+        let (visible, list_state) =
+            visible_table_rows(&grouped, list_area.height, selected_idx, scroll_offset);
+        let items: Vec<ListItem> = visible
             .iter()
             .enumerate()
-            .map(|(i, ge)| build_list_item(ge, i, selected_idx, query_max, theme))
+            .map(|(i, ge)| build_list_item(ge, Some(i) == list_state.selected(), query_max, theme))
             .collect();
 
         if let Some(pa) = preview_area {
@@ -192,51 +187,55 @@ impl QueryHistoryPicker {
         }
         drop(grouped);
 
-        let list = List::new(items)
-            .highlight_style(theme.picker_selected_style())
-            .highlight_symbol("\u{25b8} ");
-
-        let mut list_state = ListState::default()
-            .with_selected(Some(selected_idx))
-            .with_offset(scroll_offset);
-        frame.render_stateful_widget(list, list_area, &mut list_state);
+        render_picker_list(frame, list_area, items, list_state, theme);
         PickerLayout {
             pane_height: list_area.height,
             filter_visible_width: visible_width,
+            filtered_item_count: None,
         }
     }
 }
 
 fn build_list_item(
     ge: &GroupedEntry<'_>,
-    i: usize,
-    selected_idx: usize,
+    is_selected: bool,
     query_max: usize,
     theme: &ThemePalette,
 ) -> ListItem<'static> {
+    const ELLIPSIS: &str = "…";
     let query_display = ge.entry.query.replace('\n', " ");
-    let truncated = truncate_to_width_with(&query_display, query_max, "\u{2026}");
+    let truncated = truncate_to_width_with(&query_display, query_max, ELLIPSIS);
+    let visible_query_bytes = if truncated == query_display {
+        truncated.len()
+    } else {
+        truncated.len().saturating_sub(ELLIPSIS.len())
+    };
 
     let ts_short = format_short_timestamp(&ge.entry.executed_at);
 
     let mut spans = vec![status_span(ge.entry.result_status, theme)];
 
-    if ge.match_indices.is_empty() {
+    if ge.match_byte_offsets.is_empty() {
         spans.push(Span::styled(
             truncated.clone(),
-            Style::default().fg(if i == selected_idx {
+            Style::default().fg(if is_selected {
                 theme.semantic.text.primary
             } else {
                 theme.semantic.text.secondary
             }),
         ));
     } else {
-        let chars: Vec<char> = truncated.chars().collect();
-        for (ci, ch) in chars.iter().enumerate() {
-            let is_match = ge.match_indices.contains(&(ci as u32));
+        // The newline replacement preserves byte offsets even when grapheme boundaries change.
+        for (offset, grapheme) in truncated.grapheme_indices(true) {
+            let end = offset + grapheme.len();
+            let is_match = end <= visible_query_bytes
+                && ge
+                    .match_byte_offsets
+                    .iter()
+                    .any(|index| (offset..end).contains(index));
             let color = if is_match {
                 theme.semantic.text.accent
-            } else if i == selected_idx {
+            } else if is_selected {
                 theme.semantic.text.primary
             } else {
                 theme.semantic.text.secondary
@@ -245,7 +244,7 @@ fn build_list_item(
             if is_match {
                 style = style.add_modifier(Modifier::BOLD);
             }
-            spans.push(Span::styled(ch.to_string(), style));
+            spans.push(Span::styled(grapheme.to_string(), style));
         }
     }
 
@@ -316,9 +315,10 @@ fn render_preview(
     lines.push(Line::from(meta_spans));
     lines.push(Line::raw(""));
 
-    for sql_line in pd.query.lines() {
+    let max_sql_lines = usize::from(inner.height).saturating_sub(lines.len());
+    for sql_line in pd.query.lines().take(max_sql_lines) {
         lines.push(Line::styled(
-            sql_line.to_string(),
+            sql_line,
             Style::default().fg(theme.semantic.text.primary),
         ));
     }
@@ -338,9 +338,10 @@ fn render_empty_preview(frame: &mut Frame, area: ratatui::layout::Rect, theme: &
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let msg = Paragraph::new(Line::styled(
+    render_empty_state(
+        frame,
+        inner,
         "No selection",
         Style::default().fg(theme.semantic.text.muted),
-    ));
-    frame.render_widget(msg, inner);
+    );
 }

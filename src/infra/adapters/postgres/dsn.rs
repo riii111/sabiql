@@ -1,83 +1,40 @@
-use crate::app::ports::outbound::DsnBuilder;
-use crate::domain::connection::ConnectionProfile;
+use crate::domain::connection::PostgresEndpoint;
 
-use super::PostgresAdapter;
-
-impl PostgresAdapter {
-    pub(super) fn extract_database_name(dsn: &str) -> String {
-        if let Some(name) = dsn.strip_prefix("service=") {
-            return name.to_string();
-        }
-        if let Some(db) = find_conninfo_value(dsn, "dbname") {
-            return decode_database_name(&db);
-        }
-        if dsn.starts_with("postgres://") || dsn.starts_with("postgresql://") {
-            let Some(scheme_end) = dsn.find("://") else {
-                return "unknown".to_string();
-            };
-            let authority_start = scheme_end + 3;
-            let path_limit = dsn[authority_start..]
-                .find(['?', '#'])
-                .map_or(dsn.len(), |offset| authority_start + offset);
-            let Some(path_offset) = dsn[authority_start..path_limit].find('/') else {
-                return "unknown".to_string();
-            };
-            let path_start = authority_start + path_offset;
-            let path_end = dsn[path_start + 1..]
-                .find(['?', '#'])
-                .map_or(dsn.len(), |offset| path_start + 1 + offset);
-            let database = &dsn[path_start + 1..path_end];
-            return if database.is_empty() {
+#[deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants,
+    reason = "Every PostgreSQL endpoint must specify its reported database name."
+)]
+pub(super) fn database_name(endpoint: &PostgresEndpoint) -> String {
+    match endpoint {
+        PostgresEndpoint::Uri(uri) => uri
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split(['?', '#']).next()?.split_once('/'))
+            .map(|(_, name)| name)
+            .filter(|name| !name.is_empty())
+            .map_or_else(
+                || "unknown".into(),
+                |name| {
+                    urlencoding::decode(name)
+                        .unwrap_or_else(|_| name.into())
+                        .into_owned()
+                },
+            ),
+        PostgresEndpoint::Settings(config) => {
+            let name = config.database.trim();
+            if name.is_empty() {
                 "unknown".to_string()
             } else {
-                decode_database_name(database)
-            };
+                name.to_string()
+            }
         }
-        if let Some(db) = dsn
-            .rsplit('/')
-            .next()
-            .map(|s| s.split('?').next().unwrap_or(s))
-            .filter(|s| !s.is_empty() && !s.contains('='))
-        {
-            return decode_database_name(db);
-        }
-        "unknown".to_string()
-    }
-}
-
-fn decode_database_name(name: &str) -> String {
-    urlencoding::decode(name).map_or_else(|_| name.to_string(), std::borrow::Cow::into_owned)
-}
-
-impl DsnBuilder for PostgresAdapter {
-    fn build_dsn(&self, profile: &ConnectionProfile) -> String {
-        let config = profile
-            .postgres_config()
-            .expect("PostgresAdapter requires a PostgreSQL profile");
-        let mut parts = Vec::new();
-        push_conninfo_part(&mut parts, "host", config.host.trim());
-        push_conninfo_part(&mut parts, "port", &config.port.to_string());
-        push_conninfo_part(&mut parts, "dbname", config.database.trim());
-        push_conninfo_part(&mut parts, "user", config.username.trim());
-        push_conninfo_part(&mut parts, "password", config.password.as_str());
-        push_conninfo_part(&mut parts, "sslmode", &config.ssl_mode.to_string());
-        parts.join(" ")
-    }
-}
-
-fn push_conninfo_part(parts: &mut Vec<String>, key: &str, value: &str) {
-    if !value.is_empty() {
-        parts.push(format!("{key}={}", quote_conninfo_value(value)));
+        PostgresEndpoint::Service(name) => name.clone(),
     }
 }
 
 pub(super) fn quote_conninfo_value(value: &str) -> String {
     let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
     format!("'{escaped}'")
-}
-
-fn find_conninfo_value(dsn: &str, key: &str) -> Option<String> {
-    find_conninfo_part(dsn, key).map(|(value, _)| value)
 }
 
 // Keep credentials out of child argv for generated conninfo and PostgreSQL URIs.
@@ -293,208 +250,61 @@ fn parse_conninfo_value(dsn: &str, start: usize) -> (String, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::connection::SslMode;
+    use crate::domain::connection::{ConnectionProfile, SslMode};
 
-    fn make_test_profile() -> ConnectionProfile {
-        ConnectionProfile::new_postgres(
-            "Test Connection",
-            "localhost",
-            5432,
-            "testdb",
-            "testuser",
-            "testpass",
-            SslMode::Prefer,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn query_question_mark_is_extracted_without_relaxing_authority_guards() {
-        let extracted = take_uri_password("postgresql://host/db?password=ab?cd&sslmode=require")
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(
-            extracted,
-            (
-                "postgresql://host/db?password=&sslmode=require".into(),
-                "ab?cd".into()
-            )
-        );
-        assert!(take_uri_password("postgresql://user:ab?cd@host/db").is_err());
-        assert!(take_uri_password("postgresql://host?application_name=alice@example.com").is_err());
-        assert!(take_uri_password("postgresql://host/db?password=ab#cd").is_err());
-    }
-
-    mod dsn_builder {
-        use super::*;
-
-        #[test]
-        fn includes_all_connection_fields() {
-            let adapter = PostgresAdapter::new();
-            let profile = super::make_test_profile();
-            let dsn = adapter.build_dsn(&profile);
-            assert_eq!(
-                dsn,
-                "host='localhost' port='5432' dbname='testdb' user='testuser' password='testpass' sslmode='prefer'"
-            );
-        }
-
-        #[test]
-        fn quotes_special_chars() {
-            let adapter = PostgresAdapter::new();
-            let profile = ConnectionProfile::new_postgres(
-                "Test",
-                "/var/run/postgresql",
-                5432,
-                "my db",
-                "user'org",
-                "p\\ss word",
-                SslMode::Prefer,
-            )
-            .unwrap();
-            let dsn = adapter.build_dsn(&profile);
-            assert_eq!(
-                dsn,
-                "host='/var/run/postgresql' port='5432' dbname='my db' user='user\\'org' password='p\\\\ss word' sslmode='prefer'"
-            );
-        }
-
-        #[test]
-        fn omits_empty_userinfo_and_host() {
-            let adapter = PostgresAdapter::new();
-            let profile =
-                ConnectionProfile::new_postgres("Test", "", 5432, "mydb", "", "", SslMode::Prefer)
-                    .unwrap();
-
-            let dsn = adapter.build_dsn(&profile);
-
-            assert_eq!(dsn, "port='5432' dbname='mydb' sslmode='prefer'");
-        }
-
-        #[test]
-        fn includes_password_without_user() {
-            let adapter = PostgresAdapter::new();
-            let profile = ConnectionProfile::new_postgres(
-                "Test",
-                "",
-                5432,
-                "mydb",
-                "",
-                "secret",
-                SslMode::Prefer,
-            )
-            .unwrap();
-
-            let dsn = adapter.build_dsn(&profile);
-
-            assert_eq!(
-                dsn,
-                "port='5432' dbname='mydb' password='secret' sslmode='prefer'"
-            );
-        }
-    }
-
-    mod extract_database_name {
+    mod reported_database_name {
         use super::*;
         use rstest::rstest;
 
-        #[rstest]
-        #[case("postgres://user:pass@host:5432/mydb", "mydb")]
-        #[case("postgres://localhost/testdb", "testdb")]
-        #[case(
-            "postgres://user:pass@host:5432/mydb?sslmode=prefer&connect_timeout=10",
-            "mydb"
-        )]
-        fn uri_path_returns_dbname(#[case] dsn: &str, #[case] expected: &str) {
-            assert_eq!(PostgresAdapter::extract_database_name(dsn), expected);
-        }
-
-        #[test]
-        fn uri_path_decodes_percent_encoded_dbname() {
-            assert_eq!(
-                PostgresAdapter::extract_database_name("postgres://localhost/my%2Fdb"),
-                "my/db"
-            );
-        }
-
-        #[rstest]
-        #[case("postgresql://app:secret@db:5432", "unknown")]
-        #[case("postgresql://app:secret@db:5432?host=/var/run/postgresql", "unknown")]
-        #[case("postgresql://app:secret@/mydb?host=/var/run/postgresql", "mydb")]
-        fn uri_without_database_path_never_uses_authority_or_query(
-            #[case] dsn: &str,
-            #[case] expected: &str,
-        ) {
-            assert_eq!(PostgresAdapter::extract_database_name(dsn), expected);
-        }
-
-        #[test]
-        fn key_value_decodes_percent_encoded_dbname() {
-            assert_eq!(
-                PostgresAdapter::extract_database_name("host=localhost dbname=my%2Fdb"),
-                "my/db"
-            );
-        }
-
-        #[test]
-        fn key_value_format() {
-            assert_eq!(
-                PostgresAdapter::extract_database_name("host=localhost dbname=mydb user=postgres"),
-                "mydb"
-            );
-        }
-
-        #[test]
-        fn quoted_key_value_format() {
-            assert_eq!(
-                PostgresAdapter::extract_database_name(
-                    "host='/var/run/postgresql' port='5432' dbname='test db' user='postgres'"
-                ),
-                "test db"
-            );
-        }
-
-        #[test]
-        fn empty_path() {
-            assert_eq!(
-                PostgresAdapter::extract_database_name("postgres://localhost/"),
-                "unknown"
-            );
-        }
-
-        #[test]
-        fn key_value_only() {
-            assert_eq!(
-                PostgresAdapter::extract_database_name("host=localhost user=postgres"),
-                "unknown"
-            );
-        }
-
-        #[test]
-        fn service_dsn_returns_service_name() {
-            assert_eq!(
-                PostgresAdapter::extract_database_name("service=mydb"),
-                "mydb"
-            );
-        }
-
-        #[test]
-        fn roundtrip_build_then_extract_returns_original_dbname() {
-            let adapter = PostgresAdapter::new();
+        fn database_name_for_settings(database: &str) -> String {
             let profile = ConnectionProfile::new_postgres(
                 "Test",
                 "localhost",
                 5432,
-                "my/db",
-                "testuser",
-                "testpass",
+                database,
+                "user",
+                "secret",
                 SslMode::Prefer,
             )
             .unwrap();
-            let dsn = adapter.build_dsn(&profile);
+            database_name(&PostgresEndpoint::Settings(
+                profile.config.as_postgres().unwrap().clone(),
+            ))
+        }
 
-            assert_eq!(PostgresAdapter::extract_database_name(&dsn), "my/db");
+        fn database_name_for_service(service_name: &str) -> String {
+            let endpoint = PostgresEndpoint::Service(service_name.to_string());
+            database_name(&endpoint)
+        }
+
+        #[rstest]
+        #[case::inner_spaces("my db", "my db")]
+        #[case::surrounding_spaces("  padded  ", "padded")]
+        #[case::single_quote("it's", "it's")]
+        #[case::backslash("C:\\db", "C:\\db")]
+        #[case::slash("my/db", "my/db")]
+        fn saved_settings_report_the_trimmed_database_name(
+            #[case] database: &str,
+            #[case] expected: &str,
+        ) {
+            assert_eq!(database_name_for_settings(database), expected);
+        }
+
+        #[test]
+        fn saved_settings_keep_percent_sequences_in_the_database_name() {
+            assert_eq!(database_name_for_settings("a%20b"), "a%20b");
+        }
+
+        #[rstest]
+        #[case::empty("")]
+        #[case::whitespace("   ")]
+        fn saved_settings_without_a_database_report_unknown(#[case] database: &str) {
+            assert_eq!(database_name_for_settings(database), "unknown");
+        }
+
+        #[test]
+        fn service_connections_report_the_service_name() {
+            assert_eq!(database_name_for_service("my service"), "my service");
         }
     }
 

@@ -1,148 +1,70 @@
-use std::time::Instant;
-
 use crate::cmd::effect::Effect;
+use crate::domain::QueryValue;
 use crate::model::app_state::AppState;
 use crate::model::shared::detail_view::{DetailDisplayMode, ReadOnlyDetailState};
-use crate::model::shared::flash_timer::FlashId;
 use crate::model::shared::input_mode::InputMode;
 use crate::policy::preview_cell_text::{CellPresentationPolicy, format_for_cell_detail};
-use crate::update::action::{Action, InputTarget, ModalKind, ScrollDirection, ScrollTarget};
-use crate::update::dispatch_result::DispatchResult;
-use crate::update::helpers::{clipboard_unavailable, find_text_matches};
+use crate::update::action::{ModalKind, ScrollAmount, ScrollDirection};
+use crate::update::target_routing::open_modal;
+use std::time::Instant;
 
-use super::{selected_cell_uses_json_detail_modal, selected_column_data_type};
-
-pub(in crate::update) fn reduce_cell_detail(
+pub(in crate::update) fn result_open_cell_detail(
     state: &mut AppState,
-    action: &Action,
     now: Instant,
-) -> DispatchResult {
-    match action {
-        Action::ResultOpenCellDetail => {
-            if selected_cell_uses_json_detail_modal(state) {
-                return DispatchResult::handled_with(vec![Effect::DispatchActions(vec![
-                    Action::OpenModal(ModalKind::JsonDetail),
-                ])]);
-            }
+) -> Vec<Effect> {
+    if selected_cell_uses_json_detail_modal(state) {
+        return open_modal(state, ModalKind::JsonDetail, now);
+    }
 
-            let Some((row_idx, col_idx, column_name, cell_value, data_type)) =
-                selected_cell_value(state)
-            else {
-                return DispatchResult::handled();
-            };
+    let Some((row_idx, col_idx, column_name, cell_value, data_type)) = selected_cell_value(state)
+    else {
+        return vec![];
+    };
 
-            let database_type = state.session.active_database_type_or_default();
-            let column_data_type = data_type.as_deref().unwrap_or("");
-            let policy = CellPresentationPolicy::new(database_type, column_data_type, &cell_value);
-            let display = format_for_cell_detail(&cell_value, policy.display_handling());
-            let display_mode = if display.formatted_json {
-                DetailDisplayMode::FormattedJson
-            } else {
-                DetailDisplayMode::RawText
-            };
-            state.cell_detail = ReadOnlyDetailState::open_with_display_mode(
-                row_idx,
-                col_idx,
-                column_name,
-                cell_value,
-                display.content,
-                display_mode,
-            );
-            state.modal.push_mode(InputMode::CellDetail);
-            DispatchResult::handled()
+    let database_type = state.session.active_database_type_or_default();
+    let column_data_type = data_type.as_deref().unwrap_or("");
+    let policy = CellPresentationPolicy::new(database_type, column_data_type, &cell_value);
+    let display = format_for_cell_detail(&cell_value, policy.display_handling());
+    let display_mode = if display.formatted_json {
+        DetailDisplayMode::FormattedJson
+    } else {
+        DetailDisplayMode::RawText
+    };
+    state.cell_detail = ReadOnlyDetailState::open_with_display_mode(
+        row_idx,
+        col_idx,
+        column_name,
+        cell_value,
+        display.content,
+        display_mode,
+    );
+    state.modal.push_mode(InputMode::CellDetail);
+    vec![]
+}
+
+pub(in crate::update) fn close_modal_cell_detail(state: &mut AppState) -> Vec<Effect> {
+    if let Some(previous) = state.er_failure_previous_detail.take() {
+        state.cell_detail = previous;
+    } else {
+        state.cell_detail.close();
+    }
+    state.modal.pop_mode();
+    vec![]
+}
+
+pub(in crate::update) fn scroll_cell_detail(
+    state: &mut AppState,
+    direction: ScrollDirection,
+    amount: ScrollAmount,
+) {
+    match direction {
+        ScrollDirection::Down | ScrollDirection::Up => {
+            state.cell_detail.scroll(direction, amount);
         }
-        Action::CloseModal(ModalKind::CellDetail) => {
-            state.cell_detail.close();
-            state.modal.pop_mode();
-            DispatchResult::handled()
-        }
-        Action::CellDetailYankAll => DispatchResult::handled_with(vec![Effect::CopyToClipboard {
-            content: state.cell_detail.content().to_string(),
-            on_success: Box::new(Action::CellDetailYankSuccess),
-            on_failure: Some(Box::new(clipboard_unavailable())),
-        }]),
-        Action::CellDetailYankSuccess => {
-            state.flash_timers.set(FlashId::CellDetail, now);
-            DispatchResult::handled()
-        }
-        Action::CellDetailEnterSearch => {
-            state.cell_detail.enter_search();
-            DispatchResult::handled()
-        }
-        Action::CellDetailExitSearch => {
-            state.cell_detail.exit_search();
-            DispatchResult::handled()
-        }
-        Action::CellDetailSearchSubmit => {
-            state.cell_detail.exit_search();
-            state.cell_detail.scroll_to_match();
-            DispatchResult::handled()
-        }
-        Action::CellDetailSearchNext => {
-            state.cell_detail.search_mut().advance_to_next_match();
-            state.cell_detail.scroll_to_match();
-            DispatchResult::handled()
-        }
-        Action::CellDetailSearchPrev => {
-            state.cell_detail.search_mut().advance_to_prev_match();
-            state.cell_detail.scroll_to_match();
-            DispatchResult::handled()
-        }
-        Action::TextInput {
-            target: InputTarget::CellDetailSearch,
-            ch,
-        } => {
-            state.cell_detail.search_mut().input_mut().insert_char(*ch);
-            update_search_matches(state);
-            DispatchResult::handled()
-        }
-        Action::TextBackspace {
-            target: InputTarget::CellDetailSearch,
-        } => {
-            state.cell_detail.search_mut().input_mut().backspace();
-            update_search_matches(state);
-            DispatchResult::handled()
-        }
-        Action::TextDelete {
-            target: InputTarget::CellDetailSearch,
-        } => {
-            state.cell_detail.search_mut().input_mut().delete();
-            update_search_matches(state);
-            DispatchResult::handled()
-        }
-        Action::TextMoveCursor {
-            target: InputTarget::CellDetailSearch,
-            direction,
-        } => {
-            state
-                .cell_detail
-                .search_mut()
-                .input_mut()
-                .move_cursor(*direction);
-            DispatchResult::handled()
-        }
-        Action::Paste(text)
-            if state.input_mode() == InputMode::CellDetail
-                && state.cell_detail.search().is_active() =>
-        {
-            let clean: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
-            state
-                .cell_detail
-                .search_mut()
-                .input_mut()
-                .insert_str(&clean);
-            update_search_matches(state);
-            DispatchResult::handled()
-        }
-        Action::Scroll {
-            target: ScrollTarget::CellDetail,
-            direction: direction @ (ScrollDirection::Down | ScrollDirection::Up),
-            amount,
-        } => {
-            state.cell_detail.scroll(*direction, *amount);
-            DispatchResult::handled()
-        }
-        _ => DispatchResult::pass(),
+        _ => debug_assert!(
+            false,
+            "unsupported CellDetail scroll: {direction:?} {amount:?}"
+        ),
     }
 }
 
@@ -160,31 +82,63 @@ fn selected_cell_value(state: &AppState) -> Option<(usize, usize, String, String
     Some((row_idx, col_idx, column_name, cell_value, data_type))
 }
 
-fn update_search_matches(state: &mut AppState) {
-    let query = state.cell_detail.search().input().content().to_string();
-    let matches = find_text_matches(state.cell_detail.content(), &query);
-    state.cell_detail.search_mut().set_matches(matches);
+fn selected_cell_uses_json_detail_modal(state: &AppState) -> bool {
+    let Some(col_idx) = state.result_interaction.selection().cell() else {
+        return false;
+    };
+    let Some(row_idx) = state.result_interaction.selection().row() else {
+        return false;
+    };
+    let Some(result) = state.query.visible_result() else {
+        return false;
+    };
+    if matches!(result.value_at(row_idx, col_idx), Some(QueryValue::Null)) {
+        return false;
+    }
+    let Some(column_data_type) = selected_column_data_type(state, col_idx) else {
+        return false;
+    };
+    let policy = CellPresentationPolicy::new(
+        state.session.active_database_type_or_default(),
+        column_data_type,
+        "",
+    );
+    policy.uses_json_detail_modal()
+}
+
+fn selected_column_data_type(state: &AppState, col_idx: usize) -> Option<&str> {
+    let table_detail = state.session.table_detail()?;
+    if !state.query.pagination.matches_table(table_detail) {
+        return None;
+    }
+    state
+        .visible_preview_column(col_idx)
+        .map(|column| column.data_type.as_str())
 }
 
 #[cfg(test)]
 mod tests {
     use crate::test_support;
+    use crate::test_support::endpoint;
+    use crate::update::action::Action;
 
     use super::*;
     use crate::domain::Column;
     use crate::domain::connection::ConnectionId;
-    use crate::domain::{
-        ColumnAttributes, DatabaseType, QueryResult, QuerySource, QueryValue, Table,
-    };
+    use crate::domain::{ColumnAttributes, QueryResult, QuerySource, Table};
+    use crate::update::action::DetailTarget;
+    use crate::update::action::InputTarget;
+    use crate::update::action::SearchStep;
+    use crate::update::reducer::route;
+    use crate::update::test_fixtures::edit_text;
     use std::sync::Arc;
 
     fn state_with_cell(data_type: &str, cell_value: &str) -> AppState {
         let mut state = AppState::new("test".to_string());
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &ConnectionId::new(),
             "database",
-            DatabaseType::PostgreSQL,
-            "postgres://localhost/test",
+            &endpoint::postgres("postgres://localhost/test"),
         );
         state
             .query
@@ -214,14 +168,23 @@ mod tests {
     }
 
     #[test]
-    fn short_text_cell_opens_detail() {
-        let mut state = state_with_cell("text", "short");
+    fn long_text_cell_opens_read_only_detail() {
+        let mut state = state_with_cell("text", &"a".repeat(60));
 
-        reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert!(state.cell_detail.is_active());
         assert_eq!(state.cell_detail.column_name(), "body");
+    }
+
+    #[test]
+    fn short_text_cell_opens_detail() {
+        let mut state = state_with_cell("text", "short");
+
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+
+        assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), "short");
     }
 
@@ -229,7 +192,7 @@ mod tests {
     fn json_column_opens_read_only_pretty_detail() {
         let mut state = state_with_cell("json", r#"{"b":2,"a":1}"#);
 
-        reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), "{\n  \"a\": 1,\n  \"b\": 2\n}");
@@ -243,14 +206,13 @@ mod tests {
     #[test]
     fn sqlite_json_declared_type_shows_raw_detail() {
         let mut state = state_with_cell("json", r#"{"b":2,"a":1}"#);
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &ConnectionId::from_string("sqlite-test"),
             "sqlite",
-            DatabaseType::SQLite,
-            "sqlite:///tmp/app.db",
+            &endpoint::sqlite("sqlite:///tmp/app.db"),
         );
 
-        reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), r#"{"b":2,"a":1}"#);
@@ -260,14 +222,13 @@ mod tests {
     #[test]
     fn sqlite_text_json_container_opens_pretty_detail() {
         let mut state = state_with_cell("TEXT", r#"{"items":["admin","writer"]}"#);
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &ConnectionId::from_string("sqlite-test"),
             "sqlite",
-            DatabaseType::SQLite,
-            "sqlite:///tmp/app.db",
+            &endpoint::sqlite("sqlite:///tmp/app.db"),
         );
 
-        reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(
@@ -287,14 +248,13 @@ mod tests {
     #[test]
     fn sqlite_text_non_json_stays_raw_detail() {
         let mut state = state_with_cell("TEXT", "hello");
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &ConnectionId::from_string("sqlite-test"),
             "sqlite",
-            DatabaseType::SQLite,
-            "sqlite:///tmp/app.db",
+            &endpoint::sqlite("sqlite:///tmp/app.db"),
         );
 
-        reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), "hello");
@@ -304,14 +264,13 @@ mod tests {
     #[test]
     fn sqlite_text_json_scalar_marks_formatted_detail() {
         let mut state = state_with_cell("TEXT", "42");
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &ConnectionId::from_string("sqlite-test"),
             "sqlite",
-            DatabaseType::SQLite,
-            "sqlite:///tmp/app.db",
+            &endpoint::sqlite("sqlite:///tmp/app.db"),
         );
 
-        reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), "42");
@@ -325,14 +284,13 @@ mod tests {
     #[test]
     fn sqlite_text_affinity_declared_type_opens_pretty_detail() {
         let mut state = state_with_cell("varchar(255)", r#"{"a":1}"#);
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &ConnectionId::from_string("sqlite-test"),
             "sqlite",
-            DatabaseType::SQLite,
-            "sqlite:///tmp/app.db",
+            &endpoint::sqlite("sqlite:///tmp/app.db"),
         );
 
-        reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), "{\n  \"a\": 1\n}");
@@ -347,7 +305,7 @@ mod tests {
     fn text_json_container_opens_read_only_pretty_detail() {
         let mut state = state_with_cell("text", r#"{"items":["admin","writer"]}"#);
 
-        reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(
@@ -367,12 +325,16 @@ mod tests {
     #[test]
     fn yank_all_copies_displayed_cell_value() {
         let mut state = state_with_cell("json", r#"{"b":2,"a":1}"#);
-        reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
-        let result = reduce_cell_detail(&mut state, &Action::CellDetailYankAll, Instant::now());
+        let result = route(
+            &mut state,
+            Action::DetailYankAll(DetailTarget::CellDetail),
+            Instant::now(),
+        );
 
         assert!(matches!(
-            result.expect("yank should copy").as_slice(),
+            result.as_slice(),
             [Effect::CopyToClipboard { content, .. }] if content == "{\n  \"a\": 1,\n  \"b\": 2\n}"
         ));
     }
@@ -380,14 +342,13 @@ mod tests {
     #[test]
     fn sqlite_json_cell_opens_raw_cell_detail() {
         let mut state = state_with_cell("jsonb", r#"{"a":1}"#);
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &ConnectionId::from_string("sqlite-test"),
             "sqlite",
-            DatabaseType::SQLite,
-            "sqlite:///tmp/app.db",
+            &endpoint::sqlite("sqlite:///tmp/app.db"),
         );
 
-        reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert!(state.cell_detail.is_active());
@@ -397,41 +358,34 @@ mod tests {
     }
 
     #[test]
-    fn json_cell_dispatches_to_existing_json_modal() {
+    fn json_cell_opens_existing_json_modal() {
         let mut state = state_with_cell("jsonb", r#"{"a":1}"#);
 
-        let result = reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        let result = route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
-        assert!(matches!(
-            result.expect("jsonb dispatch should be handled").as_slice(),
-            [Effect::DispatchActions(actions)]
-                if matches!(actions.as_slice(), [Action::OpenModal(ModalKind::JsonDetail)])
-        ));
+        assert!(result.is_empty());
+        assert_eq!(state.input_mode(), InputMode::JsonDetail);
         assert!(!state.cell_detail.is_active());
     }
 
     #[test]
-    fn json_document_null_dispatches_to_existing_json_modal() {
+    fn json_document_null_opens_existing_json_modal() {
         let mut state = state_with_cell("jsonb", "null");
 
-        let result = reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        let result = route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
-        assert!(matches!(
-            result.expect("json null dispatch should be handled").as_slice(),
-            [Effect::DispatchActions(actions)]
-                if matches!(actions.as_slice(), [Action::OpenModal(ModalKind::JsonDetail)])
-        ));
+        assert!(result.is_empty());
+        assert_eq!(state.input_mode(), InputMode::JsonDetail);
         assert!(!state.cell_detail.is_active());
     }
 
     #[test]
     fn mysql_json_sql_null_opens_read_only_cell_detail() {
         let mut state = state_with_cell("json", "");
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &ConnectionId::from_string("mysql-test"),
             "mysql",
-            DatabaseType::MySQL,
-            "mysql://localhost/test",
+            &endpoint::mysql("mysql://localhost/test", None),
         );
         state
             .query
@@ -443,9 +397,9 @@ mod tests {
                 QuerySource::Preview,
             )));
 
-        let result = reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        let result = route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
-        assert!(matches!(result.into_effects().as_deref(), Some([])));
+        assert!(result.is_empty());
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert!(state.cell_detail.is_active());
         assert_eq!(state.cell_detail.content(), "NULL");
@@ -457,11 +411,10 @@ mod tests {
         let mut state = state_with_cell("jsonb", r#"{"a":1}"#);
         let mut table = state.session.table_detail().expect("table detail").clone();
         table.columns[1].data_type = "json".to_string();
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &ConnectionId::from_string("mysql-test"),
             "mysql",
-            DatabaseType::MySQL,
-            "mysql://localhost/test",
+            &endpoint::mysql("mysql://localhost/test", None),
         );
         state.session.set_table_detail_raw(Some(table));
         state
@@ -474,9 +427,9 @@ mod tests {
                 QuerySource::Adhoc,
             )));
 
-        let effects = reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
+        let effects = route(&mut state, Action::ResultOpenCellDetail, Instant::now());
 
-        assert!(matches!(effects.into_effects().as_deref(), Some([])));
+        assert!(effects.is_empty());
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert!(state.cell_detail.is_active());
         assert!(!state.json_detail.is_active());
@@ -487,10 +440,17 @@ mod tests {
     #[test]
     fn search_input_tracks_matches_case_insensitively() {
         let mut state = state_with_cell("text", "Alpha\nalpha");
-        reduce_cell_detail(&mut state, &Action::ResultOpenCellDetail, Instant::now());
-        reduce_cell_detail(&mut state, &Action::CellDetailEnterSearch, Instant::now());
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        route(
+            &mut state,
+            Action::DetailSearch {
+                target: DetailTarget::CellDetail,
+                step: SearchStep::Enter,
+            },
+            Instant::now(),
+        );
 
-        reduce_cell_detail(
+        edit_text(
             &mut state,
             &Action::TextInput {
                 target: InputTarget::CellDetailSearch,
@@ -500,5 +460,46 @@ mod tests {
         );
 
         assert_eq!(state.cell_detail.search().matches(), &[2, 8]);
+    }
+
+    #[test]
+    fn next_search_match_scrolls_cell_detail_to_match() {
+        let mut state = state_with_cell("text", "a\nneedle\nz\nneedle");
+        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.cell_detail.set_viewport_metrics(1, 4);
+        route(
+            &mut state,
+            Action::DetailSearch {
+                target: DetailTarget::CellDetail,
+                step: SearchStep::Enter,
+            },
+            Instant::now(),
+        );
+
+        for ch in "needle".chars() {
+            edit_text(
+                &mut state,
+                &Action::TextInput {
+                    target: InputTarget::CellDetailSearch,
+                    ch,
+                },
+                Instant::now(),
+            );
+        }
+
+        assert_eq!(state.cell_detail.search().matches(), &[2, 11]);
+        for step in [SearchStep::Submit, SearchStep::Next] {
+            route(
+                &mut state,
+                Action::DetailSearch {
+                    target: DetailTarget::CellDetail,
+                    step,
+                },
+                Instant::now(),
+            );
+        }
+
+        assert_eq!(state.cell_detail.search().current_match(), 1);
+        assert_eq!(state.cell_detail.scroll_offset(), 4);
     }
 }

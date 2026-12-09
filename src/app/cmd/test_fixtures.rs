@@ -1,36 +1,54 @@
-use std::cell::RefCell;
+use crate::model::shared::settings::ClipboardBackend;
+use crate::ports::outbound::ClipboardOutcome;
+use crate::ports::outbound::ServiceFileContents;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::Result;
 use tokio::sync::mpsc;
 
-use crate::cmd::completion_engine::CompletionEngine;
 use crate::cmd::effect::Effect;
 use crate::cmd::runner::{ConnectionDeps, EffectRunner, ErDeps, QueryDeps, UtilityDeps};
 use crate::domain::SqliteDiagnosticsSnapshot;
-use crate::domain::connection::ConnectionProfile;
+use crate::domain::connection::ConnectionEndpoint;
 use crate::domain::query_history::{QueryHistoryEntry, QueryHistoryScope};
 use crate::domain::{
-    DatabaseMetadata, DiagnosticField, ErTableInfo, QueryResult, QuerySource, QueryValue,
-    SqlitePathError, classify_sqlite_metadata_error, classify_sqlite_read_error,
+    DiagnosticField, ErTableInfo, QueryResult, QuerySource, SqlitePathError,
+    classify_sqlite_metadata_error, classify_sqlite_read_error,
 };
 use crate::model::app_state::AppState;
 use crate::model::browse::session::ConnectionSaveGuard;
-use crate::model::shared::settings::ClipboardBackend;
 use crate::ports::outbound::DbOperationError;
+use crate::ports::outbound::connection_store::MockConnectionStore;
+use crate::ports::outbound::metadata::MockMetadataProvider;
+use crate::ports::outbound::query_executor::MockQueryExecutor;
 use crate::ports::outbound::{
-    AppSettings, CachedResultExporter, ClipboardError, ClipboardOutcome, ClipboardWriter,
-    ConfigWriter, ConfigWriterError, ConnectionStore, DsnBuilder, ErDiagramExporter,
-    ErExportResult, ErLogWriter, FolderOpener, MetadataProvider, MySqlConnectionProbe,
+    AppSettings, CachedResultExporter, ClipboardError, ClipboardWriter, ConnectionStore,
+    ErDiagramExporter, ErExportResult, FolderOpener, MetadataProvider, MySqlConnectionProbe,
     MySqlConnectionProbeResult, PgServiceEntryReader, QueryExecutor, QueryHistoryError,
-    QueryHistoryStore, RenderOutput, RenderResult, Renderer, ServiceFileContents, ServiceFileError,
-    SettingsStore, SettingsStoreError, SqliteDiagnosticsProvider, SqlitePathValidator,
+    QueryHistoryStore, RenderOutput, RenderResult, Renderer, ServiceFileError, SettingsStore,
+    SettingsStoreError, SqliteDiagnosticsProvider, SqlitePathValidator,
 };
-use crate::services::AppServices;
 use crate::update::action::Action;
+
+pub(super) struct DropFlag(pub(super) Arc<AtomicBool>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+pub(super) struct DropCounter(pub(super) Arc<AtomicUsize>);
+
+impl Drop for DropCounter {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TestFsSqlitePathValidator;
@@ -83,20 +101,12 @@ impl CachedResultExporter for TestCachedResultExporter {
     async fn export_cached_result_to_csv(
         &self,
         file_name: String,
-        _columns: Vec<String>,
-        values: Vec<Vec<QueryValue>>,
+        result: Arc<QueryResult>,
     ) -> Result<PathBuf, DbOperationError> {
         Ok(PathBuf::from(format!(
             "/tmp/{file_name}_{}.csv",
-            values.len()
+            result.data_row_count()
         )))
-    }
-}
-
-pub struct NoopConfigWriter;
-impl ConfigWriter for NoopConfigWriter {
-    fn get_cache_dir(&self, _project_name: &str) -> Result<PathBuf, ConfigWriterError> {
-        Ok(PathBuf::from("/tmp"))
     }
 }
 
@@ -106,35 +116,19 @@ impl ErDiagramExporter for NoopErExporter {
         &self,
         _tables: &[ErTableInfo],
         _filename: &str,
-        _cache_dir: &Path,
-        _browser: Option<&str>,
+        _project_name: &str,
     ) -> ErExportResult<PathBuf> {
         Ok(PathBuf::from("/tmp/er.svg"))
-    }
-}
-
-pub struct NoopErLogWriter;
-impl ErLogWriter for NoopErLogWriter {
-    fn write_er_failure_log(
-        &self,
-        _failed_tables: Vec<(String, String)>,
-        _cache_dir: PathBuf,
-    ) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-pub struct NoopDsnBuilder;
-impl DsnBuilder for NoopDsnBuilder {
-    fn build_dsn(&self, _profile: &ConnectionProfile) -> String {
-        String::new()
     }
 }
 
 pub struct NoopMySqlConnectionProbe;
 #[async_trait::async_trait]
 impl MySqlConnectionProbe for NoopMySqlConnectionProbe {
-    async fn probe(&self, _dsn: &str) -> Result<MySqlConnectionProbeResult, DbOperationError> {
+    async fn probe(
+        &self,
+        _endpoint: &ConnectionEndpoint,
+    ) -> Result<MySqlConnectionProbeResult, DbOperationError> {
         Ok(MySqlConnectionProbeResult {
             lower_case_table_names: 0,
         })
@@ -156,7 +150,7 @@ impl ClipboardWriter for NoopClipboardWriter {
     fn copy_text(
         &self,
         _content: &str,
-        _backend: ClipboardBackend,
+        _: ClipboardBackend,
     ) -> Result<ClipboardOutcome, ClipboardError> {
         Ok(ClipboardOutcome::Copied)
     }
@@ -171,12 +165,7 @@ impl FolderOpener for NoopFolderOpener {
 
 pub struct NoopRenderer;
 impl Renderer for NoopRenderer {
-    fn draw(
-        &mut self,
-        _state: &AppState,
-        _services: &AppServices,
-        _now: Instant,
-    ) -> RenderResult<RenderOutput> {
+    fn draw(&mut self, _state: &AppState, _now: Instant) -> RenderResult<RenderOutput> {
         Ok(RenderOutput::default())
     }
 }
@@ -187,31 +176,29 @@ pub fn active_connection_save_guard(run_id: u64) -> Arc<ConnectionSaveGuard> {
     guard
 }
 
+pub struct EffectRun {
+    pub actions: Vec<Action>,
+}
+
 pub fn run_one_effect<'a>(
     runner: &'a EffectRunner,
     effect: Effect,
     mut state: AppState,
-    completion_engine: RefCell<CompletionEngine>,
     action_rx: &'a mut mpsc::Receiver<Action>,
     action_timeout: Option<Duration>,
-) -> Pin<Box<dyn Future<Output = Result<Vec<Action>>> + 'a>> {
+) -> Pin<Box<dyn Future<Output = Result<EffectRun>> + 'a>> {
     Box::pin(async move {
         let mut renderer = NoopRenderer;
-        let mut actions = runner
-            .execute_effects(
-                vec![effect],
-                &mut renderer,
-                &mut state,
-                &completion_engine,
-                &AppServices::stub(),
-            )
+        runner
+            .execute_effects(vec![effect], &mut renderer, &mut state)
             .await?;
 
+        let mut actions = Vec::new();
         if let Some(timeout) = action_timeout {
             actions.push(recv_action_with_timeout(action_rx, timeout).await);
         }
 
-        Ok(actions)
+        Ok(EffectRun { actions })
     })
 }
 
@@ -258,12 +245,12 @@ pub struct NoopSqliteDiagnosticsProvider;
 impl SqliteDiagnosticsProvider for NoopSqliteDiagnosticsProvider {
     async fn fetch_core_diagnostics(
         &self,
-        _dsn: &str,
+        _endpoint: &ConnectionEndpoint,
     ) -> Result<SqliteDiagnosticsSnapshot, DbOperationError> {
         Ok(SqliteDiagnosticsSnapshot::default())
     }
 
-    async fn fetch_quick_check(&self, _dsn: &str) -> DiagnosticField {
+    async fn fetch_quick_check(&self, _endpoint: &ConnectionEndpoint) -> DiagnosticField {
         DiagnosticField::default()
     }
 }
@@ -274,12 +261,11 @@ pub fn make_runner(
     connection_store: Arc<dyn ConnectionStore>,
     action_tx: mpsc::Sender<Action>,
 ) -> EffectRunner {
-    make_runner_with_dsn_and_cached_result_exporter_and_probe(
+    make_runner_with_cached_result_exporter_and_probe(
         metadata_provider,
         query_executor,
         connection_store,
         action_tx,
-        Arc::new(NoopDsnBuilder),
         Arc::new(NoopMySqlConnectionProbe),
         Arc::new(TestCachedResultExporter),
     )
@@ -292,66 +278,79 @@ pub fn make_runner_with_cached_result_exporter(
     action_tx: mpsc::Sender<Action>,
     cached_result_exporter: Arc<dyn CachedResultExporter>,
 ) -> EffectRunner {
-    make_runner_with_dsn_and_cached_result_exporter_and_probe(
+    make_runner_with_cached_result_exporter_and_probe(
         metadata_provider,
         query_executor,
         connection_store,
         action_tx,
-        Arc::new(NoopDsnBuilder),
         Arc::new(NoopMySqlConnectionProbe),
         cached_result_exporter,
     )
 }
 
-pub fn make_runner_with_dsn(
+pub fn make_runner_with_probe(
     metadata_provider: Arc<dyn MetadataProvider>,
     query_executor: Arc<dyn QueryExecutor>,
     connection_store: Arc<dyn ConnectionStore>,
     action_tx: mpsc::Sender<Action>,
-    dsn_builder: Arc<dyn DsnBuilder>,
-) -> EffectRunner {
-    make_runner_with_dsn_and_probe(
-        metadata_provider,
-        query_executor,
-        connection_store,
-        action_tx,
-        dsn_builder,
-        Arc::new(NoopMySqlConnectionProbe),
-    )
-}
-
-pub fn make_runner_with_dsn_and_probe(
-    metadata_provider: Arc<dyn MetadataProvider>,
-    query_executor: Arc<dyn QueryExecutor>,
-    connection_store: Arc<dyn ConnectionStore>,
-    action_tx: mpsc::Sender<Action>,
-    dsn_builder: Arc<dyn DsnBuilder>,
     mysql_connection_probe: Arc<dyn MySqlConnectionProbe>,
 ) -> EffectRunner {
-    make_runner_with_dsn_and_cached_result_exporter_and_probe(
+    make_runner_with_cached_result_exporter_and_probe(
         metadata_provider,
         query_executor,
         connection_store,
         action_tx,
-        dsn_builder,
         mysql_connection_probe,
         Arc::new(TestCachedResultExporter),
     )
 }
 
-fn make_runner_with_dsn_and_cached_result_exporter_and_probe(
+fn make_runner_with_cached_result_exporter_and_probe(
     metadata_provider: Arc<dyn MetadataProvider>,
     query_executor: Arc<dyn QueryExecutor>,
     connection_store: Arc<dyn ConnectionStore>,
     action_tx: mpsc::Sender<Action>,
-    dsn_builder: Arc<dyn DsnBuilder>,
     mysql_connection_probe: Arc<dyn MySqlConnectionProbe>,
     cached_result_exporter: Arc<dyn CachedResultExporter>,
+) -> EffectRunner {
+    make_runner_with_all(
+        metadata_provider,
+        query_executor,
+        connection_store,
+        action_tx,
+        mysql_connection_probe,
+        cached_result_exporter,
+        Arc::new(NoopSettingsStore),
+    )
+}
+
+pub fn make_runner_with_settings_store(
+    action_tx: mpsc::Sender<Action>,
+    settings_store: Arc<dyn SettingsStore>,
+) -> EffectRunner {
+    make_runner_with_all(
+        Arc::new(MockMetadataProvider::new()),
+        Arc::new(MockQueryExecutor::new()),
+        Arc::new(MockConnectionStore::new()),
+        action_tx,
+        Arc::new(NoopMySqlConnectionProbe),
+        Arc::new(TestCachedResultExporter),
+        settings_store,
+    )
+}
+
+fn make_runner_with_all(
+    metadata_provider: Arc<dyn MetadataProvider>,
+    query_executor: Arc<dyn QueryExecutor>,
+    connection_store: Arc<dyn ConnectionStore>,
+    action_tx: mpsc::Sender<Action>,
+    mysql_connection_probe: Arc<dyn MySqlConnectionProbe>,
+    cached_result_exporter: Arc<dyn CachedResultExporter>,
+    settings_store: Arc<dyn SettingsStore>,
 ) -> EffectRunner {
     EffectRunner::new(
         metadata_provider,
         ConnectionDeps {
-            dsn_builder,
             mysql_connection_probe,
             connection_store,
             pg_service_entry_reader: Arc::new(NoopPgServiceEntryReader),
@@ -365,20 +364,14 @@ fn make_runner_with_dsn_and_cached_result_exporter_and_probe(
         },
         ErDeps {
             er_exporter: Arc::new(NoopErExporter),
-            config_writer: Arc::new(NoopConfigWriter),
-            er_log_writer: Arc::new(NoopErLogWriter),
         },
         UtilityDeps {
             clipboard: Arc::new(NoopClipboardWriter),
             folder_opener: Arc::new(NoopFolderOpener),
         },
-        Arc::new(NoopSettingsStore),
+        settings_store,
         action_tx,
     )
-}
-
-pub fn sample_metadata() -> DatabaseMetadata {
-    DatabaseMetadata::new("testdb".to_string())
 }
 
 pub fn sample_query_result() -> QueryResult {

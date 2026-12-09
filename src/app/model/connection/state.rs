@@ -24,3 +24,25 @@ impl ConnectionState {
         matches!(self, Self::Connected)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    #[rstest]
+    #[case(ConnectionState::NotConnected, true, false, false)]
+    #[case(ConnectionState::Connecting, false, true, false)]
+    #[case(ConnectionState::Connected, false, false, true)]
+    #[case(ConnectionState::Failed, false, false, false)]
+    fn predicates_match_expected_flags(
+        #[case] state: ConnectionState,
+        #[case] is_not_connected: bool,
+        #[case] is_connecting: bool,
+        #[case] is_connected: bool,
+    ) {
+        assert_eq!(state.is_not_connected(), is_not_connected);
+        assert_eq!(state.is_connecting(), is_connecting);
+        assert_eq!(state.is_connected(), is_connected);
+    }
+}

@@ -83,66 +83,48 @@ impl QueryHistoryEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rstest::rstest;
-
-    #[rstest]
-    #[case::select_without_optional_fields("SELECT * FROM users", "test-uuid", None, None)]
-    #[case::update_with_affected_rows("UPDATE users SET name = 'x'", "test-uuid", None, Some(5))]
-    #[case::select_with_database("SELECT 1", "abc-123", Some("analytics"), None)]
-    fn serde_round_trip_preserves_optional_fields(
-        #[case] query: &str,
-        #[case] connection_id: &str,
-        #[case] database: Option<&str>,
-        #[case] affected_rows: Option<u64>,
-    ) {
-        let entry = QueryHistoryEntry::new_with_database(
-            query.to_string(),
-            "2026-03-13T12:00:00Z".to_string(),
-            ConnectionId::from_string(connection_id),
-            database.map(str::to_string),
-            QueryResultStatus::Success,
-            affected_rows,
-        );
-
-        let json = serde_json::to_string(&entry).unwrap();
-        let deserialized: QueryHistoryEntry = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(entry, deserialized);
-        assert_eq!(deserialized.database.as_deref(), database);
-        assert_eq!(deserialized.affected_rows, affected_rows);
-    }
 
     #[test]
-    fn serde_json_format() {
+    fn saved_update_preserves_database_and_affected_rows() {
         let entry = QueryHistoryEntry::new_with_database(
-            "SELECT 1".to_string(),
-            "2026-03-13T12:00:00Z".to_string(),
+            "UPDATE users SET active = true".into(),
+            "2026-03-13T12:00:00Z".into(),
             ConnectionId::from_string("abc-123"),
-            None,
+            Some("analytics".into()),
             QueryResultStatus::Success,
-            None,
+            Some(5),
         );
+        let saved = serde_json::json!({
+            "query": "UPDATE users SET active = true",
+            "executed_at": "2026-03-13T12:00:00Z",
+            "connection_id": "abc-123",
+            "database": "analytics",
+            "result_status": "Success",
+            "affected_rows": 5,
+        });
 
-        let json = serde_json::to_string(&entry).unwrap();
-
-        assert!(json.contains("\"query\":\"SELECT 1\""));
-        assert!(json.contains("\"executed_at\":\"2026-03-13T12:00:00Z\""));
-        assert!(json.contains("\"connection_id\":\"abc-123\""));
-        assert!(json.contains("\"result_status\":\"Success\""));
+        assert_eq!(serde_json::to_value(&entry).unwrap(), saved);
+        assert_eq!(
+            serde_json::from_value::<QueryHistoryEntry>(saved).unwrap(),
+            entry
+        );
     }
 
     #[test]
-    fn serde_reads_entries_without_database() {
-        let json = r#"{
-            "query":"SELECT 1",
-            "executed_at":"2026-03-13T12:00:00Z",
-            "connection_id":"abc-123",
-            "result_status":"Success",
-            "affected_rows":null
-        }"#;
+    fn legacy_failure_without_database_remains_unscoped() {
+        let saved = serde_json::json!({
+            "query": "SELECT missing",
+            "executed_at": "2026-03-13T12:00:00Z",
+            "connection_id": "abc-123",
+            "result_status": "Failed",
+            "affected_rows": null,
+        });
 
-        let entry: QueryHistoryEntry = serde_json::from_str(json).unwrap();
+        let entry: QueryHistoryEntry = serde_json::from_value(saved.clone()).unwrap();
 
         assert_eq!(entry.database, None);
+        assert_eq!(entry.result_status, QueryResultStatus::Failed);
+        assert_eq!(entry.affected_rows, None);
+        assert_eq!(serde_json::to_value(entry).unwrap(), saved);
     }
 }

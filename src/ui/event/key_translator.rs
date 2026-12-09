@@ -3,7 +3,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crate::app::ports::inbound::{Key, KeyCombo, Modifiers};
 
 pub fn translate(event: KeyEvent) -> KeyCombo {
-    let key = match event.code {
+    let mut key = match event.code {
         KeyCode::Char(c) => Key::Char(c),
         KeyCode::Enter => Key::Enter,
         KeyCode::Esc => Key::Esc,
@@ -28,6 +28,14 @@ pub fn translate(event: KeyEvent) -> KeyCombo {
     // flag to prevent double-encoding (e.g. Kitty sends 'G' + SHIFT).
     let raw_shift = event.modifiers.contains(KeyModifiers::SHIFT);
     let shift = match key {
+        Key::BackTab => true,
+        Key::Char('D')
+            if event.modifiers.contains(KeyModifiers::CONTROL)
+                && !event.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            key = Key::Char('d');
+            true
+        }
         Key::Char(c) if c.is_ascii_uppercase() => false,
         _ => raw_shift,
     };
@@ -48,60 +56,133 @@ mod tests {
     use super::*;
 
     #[test]
-    fn translates_basic_key_events() {
-        let cases = [
-            (
-                KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
-                KeyCombo::plain(Key::Char('a')),
-            ),
-            (
-                KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
-                KeyCombo::ctrl(Key::Char('p')),
-            ),
-            (
-                KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
-                KeyCombo::alt(Key::Enter),
-            ),
-            (
-                KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
-                KeyCombo {
-                    key: Key::BackTab,
-                    modifiers: Modifiers::SHIFT,
-                },
-            ),
-            (
-                KeyEvent::new(KeyCode::Null, KeyModifiers::NONE),
-                KeyCombo::plain(Key::Null),
-            ),
-            (
-                KeyEvent::new(KeyCode::CapsLock, KeyModifiers::NONE),
-                KeyCombo::plain(Key::Other),
-            ),
-            (
-                KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
-                KeyCombo::plain(Key::Up),
-            ),
-            (
-                KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
-                KeyCombo::plain(Key::Down),
-            ),
-            (
-                KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
-                KeyCombo::plain(Key::Left),
-            ),
-            (
-                KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
-                KeyCombo::plain(Key::Right),
-            ),
-            (
-                KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
-                KeyCombo::plain(Key::F(1)),
-            ),
-        ];
+    fn plain_char_translates_to_char_no_modifiers() {
+        let event = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
 
-        for (event, expected) in cases {
-            assert_eq!(translate(event), expected);
-        }
+        let combo = translate(event);
+
+        assert_eq!(combo, KeyCombo::plain(Key::Char('a')));
+    }
+
+    #[test]
+    fn ctrl_char_translates_to_ctrl_modifier() {
+        let event = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+
+        let combo = translate(event);
+
+        assert_eq!(combo, KeyCombo::ctrl(Key::Char('p')));
+    }
+
+    #[test]
+    fn ctrl_shift_d_encodings_translate_to_the_same_combo() {
+        let lower = KeyEvent::new(
+            KeyCode::Char('d'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        let upper = KeyEvent::new(KeyCode::Char('D'), KeyModifiers::CONTROL);
+        assert_eq!(translate(lower), KeyCombo::ctrl_shift(Key::Char('d')));
+        assert_eq!(translate(upper), translate(lower));
+    }
+
+    #[test]
+    fn ctrl_alt_uppercase_d_remains_uppercase_in_text_input() {
+        use crate::app::model::app_state::AppState;
+        use crate::app::model::shared::input_mode::InputMode;
+        use crate::app::ports::inbound::InputEvent;
+        use crate::app::update::action::{Action, InputTarget};
+        use crate::app::update::input::handle_event;
+
+        let mut state = AppState::new("test".to_string());
+        state.modal.set_mode(InputMode::CommandLine);
+        let combo = translate(KeyEvent::new(
+            KeyCode::Char('D'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        ));
+        assert!(matches!(
+            handle_event(InputEvent::Key(combo), &state),
+            Action::TextInput {
+                target: InputTarget::CommandLine,
+                ch: 'D'
+            }
+        ));
+    }
+
+    #[test]
+    fn alt_enter_translates_to_alt_modifier() {
+        let event = KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+
+        let combo = translate(event);
+
+        assert_eq!(combo, KeyCombo::alt(Key::Enter));
+    }
+
+    #[test]
+    fn backtab_translates_with_shift() {
+        let event = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+
+        let combo = translate(event);
+
+        assert_eq!(
+            combo,
+            KeyCombo {
+                key: Key::BackTab,
+                modifiers: Modifiers::SHIFT,
+            }
+        );
+    }
+
+    #[test]
+    fn backtab_without_shift_normalizes_to_shift_backtab() {
+        let event = KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE);
+
+        assert_eq!(translate(event), KeyCombo::shift(Key::BackTab));
+    }
+
+    #[test]
+    fn null_key_translates_to_null() {
+        let event = KeyEvent::new(KeyCode::Null, KeyModifiers::NONE);
+
+        let combo = translate(event);
+
+        assert_eq!(combo, KeyCombo::plain(Key::Null));
+    }
+
+    #[test]
+    fn unknown_key_translates_to_other() {
+        let event = KeyEvent::new(KeyCode::CapsLock, KeyModifiers::NONE);
+
+        let combo = translate(event);
+
+        assert_eq!(combo, KeyCombo::plain(Key::Other));
+    }
+
+    #[test]
+    fn arrow_keys_translate_correctly() {
+        assert_eq!(
+            translate(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+            KeyCombo::plain(Key::Up)
+        );
+        assert_eq!(
+            translate(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            KeyCombo::plain(Key::Down)
+        );
+        assert_eq!(
+            translate(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)),
+            KeyCombo::plain(Key::Left)
+        );
+        assert_eq!(
+            translate(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE)),
+            KeyCombo::plain(Key::Right)
+        );
+    }
+
+    #[test]
+    fn function_key_translates() {
+        let event = KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE);
+
+        let combo = translate(event);
+
+        assert_eq!(combo, KeyCombo::plain(Key::F(1)));
     }
 
     #[test]
@@ -129,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_shift_uppercase_d_normalizes_to_ctrl_uppercase_d_without_shift() {
+    fn ctrl_shift_uppercase_d_normalizes_to_ctrl_shift_lowercase_d() {
         let event = KeyEvent::new(
             KeyCode::Char('D'),
             KeyModifiers::CONTROL | KeyModifiers::SHIFT,
@@ -137,7 +218,7 @@ mod tests {
 
         let combo = translate(event);
 
-        assert_eq!(combo, KeyCombo::ctrl(Key::Char('D')));
+        assert_eq!(combo, KeyCombo::ctrl_shift(Key::Char('d')));
     }
 
     #[test]
@@ -153,6 +234,8 @@ mod tests {
     }
 
     mod sqlite_diagnostics_binding {
+        use std::sync::Arc;
+
         use super::*;
         use crate::app::model::app_state::AppState;
         use crate::app::model::shared::focused_pane::FocusedPane;
@@ -161,15 +244,17 @@ mod tests {
             Action, ModalKind, ScrollAmount, ScrollDirection, ScrollTarget,
         };
         use crate::app::update::input::handle_event;
-        use crate::domain::{ConnectionId, DatabaseType};
+        use crate::domain::connection::ConnectionEndpoint;
+        use crate::domain::{ConnectionId, SqliteConnectionConfig};
 
         fn sqlite_connected_state() -> AppState {
             let mut state = AppState::new("test".to_string());
-            state.session.activate_connection_with_dsn(
+            state.session.activate_connection(
                 &ConnectionId::new(),
                 "sqlite",
-                DatabaseType::SQLite,
-                "sqlite:///tmp/app.db",
+                &Arc::new(ConnectionEndpoint::SQLite(
+                    SqliteConnectionConfig::new("sqlite:///tmp/app.db").unwrap(),
+                )),
             );
             state
         }
@@ -193,7 +278,7 @@ mod tests {
         #[test]
         fn translated_ctrl_d_still_half_page_scrolls_on_result() {
             let mut state = sqlite_connected_state();
-            state.ui.set_focused_pane(FocusedPane::Result);
+            state.focus_pane(FocusedPane::Result);
             let combo = translate(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
 
             let result = handle_event(InputEvent::Key(combo), &state);

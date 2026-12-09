@@ -80,7 +80,7 @@ impl QueryHistoryStore for FileQueryHistoryStore {
         tokio::task::spawn_blocking(move || {
             append_entry(&path, &history_dir, &line)?;
             // Trim is best-effort: auxiliary data, next successful append will retry.
-            let _ = trim_if_exceeded(&path, MAX_HISTORY_ENTRIES);
+            if let Err(_err) = trim_if_exceeded(&path, MAX_HISTORY_ENTRIES) {}
             Ok(())
         })
         .await?
@@ -148,13 +148,26 @@ mod tests {
         QueryHistoryScope::new(connection_id.clone(), Some(database.to_string()))
     }
 
-    fn seed_history(base_dir: &Path, connection_id: &ConnectionId, count: usize) {
-        let history_dir = base_dir.join("history");
-        std::fs::create_dir_all(&history_dir).unwrap();
-        let content: String = (0..count)
-            .map(|i| serde_json::to_string(&make_entry(&format!("SELECT {i}"))).unwrap() + "\n")
-            .collect();
-        std::fs::write(history_dir.join(format!("{connection_id}.jsonl")), content).unwrap();
+    #[tokio::test]
+    async fn append_and_load_succeed_for_cli_sqlite_connection_id() {
+        let tmp = TempDir::new().unwrap();
+        let store = FileQueryHistoryStore::with_base_dir(tmp.path().to_path_buf());
+        let conn_id = ConnectionId::from_string("cli-sqlite-test");
+
+        assert!(!conn_id.as_str().contains('/'));
+
+        store
+            .append("test", &scope(&conn_id), &make_entry("SELECT 1"))
+            .await
+            .unwrap();
+
+        let history_dir = tmp.path().join("history");
+        let path = history_dir.join(format!("{conn_id}.jsonl"));
+        assert!(path.is_file());
+
+        let entries = store.load("test", &scope(&conn_id)).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].query, "SELECT 1");
     }
 
     #[tokio::test]
@@ -286,48 +299,62 @@ mod tests {
         assert_eq!(entries[1].query, "SELECT 2");
     }
 
-    #[tokio::test]
-    async fn appends_at_and_beyond_limit_keep_latest_entries() {
+    #[test]
+    fn trim_keeps_the_newest_lines_in_order_only_above_limit() {
         let tmp = TempDir::new().unwrap();
-        let store = FileQueryHistoryStore::with_base_dir(tmp.path().to_path_buf());
-        let conn_id = ConnectionId::from_string("test-conn");
-        seed_history(tmp.path(), &conn_id, MAX_HISTORY_ENTRIES - 1);
+        let path = tmp.path().join("history.jsonl");
+        let limit = 2;
 
-        for dropped in 0..3 {
-            let query = format!("SELECT {}", MAX_HISTORY_ENTRIES - 1 + dropped);
-            store
-                .append("test", &scope(&conn_id), &make_entry(&query))
-                .await
-                .unwrap();
-
-            let entries = store.load("test", &scope(&conn_id)).await.unwrap();
-            assert_eq!(entries.len(), MAX_HISTORY_ENTRIES);
-            assert_eq!(entries[0].query, format!("SELECT {dropped}"));
-            assert_eq!(entries[MAX_HISTORY_ENTRIES - 1].query, query);
+        for content in ["first", "first\nsecond"] {
+            std::fs::write(&path, content).unwrap();
+            trim_if_exceeded(&path, limit).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
         }
+
+        std::fs::write(&path, "first\nsecond\nthird\nfourth\n").unwrap();
+        trim_if_exceeded(&path, limit).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "third\nfourth\n");
     }
 
     #[tokio::test]
-    async fn append_succeeds_even_when_trim_would_fail() {
+    async fn append_keeps_new_entries_when_trim_fails_and_retries_on_next_append() {
+        use std::fmt::Write as _;
+
+        let expected_limit = 1_000;
         let tmp = TempDir::new().unwrap();
         let store = FileQueryHistoryStore::with_base_dir(tmp.path().to_path_buf());
-        let conn_id = ConnectionId::from_string("test-conn");
-        seed_history(tmp.path(), &conn_id, MAX_HISTORY_ENTRIES);
-        // A directory at the temporary path makes the trim rewrite fail.
-        let tmp_path = tmp
-            .path()
-            .join("history")
-            .join(format!("{conn_id}.jsonl.tmp"));
+        let scope = scope(&ConnectionId::from_string("test-conn"));
+        let history_dir = tmp.path().join("history");
+        let path = history_dir.join("test-conn.jsonl");
+        let tmp_path = path.with_extension("jsonl.tmp");
+        let mut content = String::new();
+        for i in 0..expected_limit {
+            let entry = make_entry(&format!("SELECT {i}"));
+            writeln!(content, "{}", serde_json::to_string(&entry).unwrap()).unwrap();
+        }
         std::fs::create_dir_all(&tmp_path).unwrap();
+        std::fs::write(&path, content).unwrap();
 
-        let result = store
-            .append("test", &scope(&conn_id), &make_entry("SELECT final"))
-            .await;
+        store
+            .append("test", &scope, &make_entry("SELECT first_append"))
+            .await
+            .unwrap();
 
-        assert!(result.is_ok());
-        let entries = store.load("test", &scope(&conn_id)).await.unwrap();
-        assert_eq!(entries.len(), MAX_HISTORY_ENTRIES + 1);
-        assert_eq!(entries.last().unwrap().query, "SELECT final");
+        let entries = store.load("test", &scope).await.unwrap();
+        assert_eq!(entries.len(), expected_limit + 1);
+        assert_eq!(entries.last().unwrap().query, "SELECT first_append");
+
+        std::fs::remove_dir(&tmp_path).unwrap();
+        store
+            .append("test", &scope, &make_entry("SELECT second_append"))
+            .await
+            .unwrap();
+
+        let entries = store.load("test", &scope).await.unwrap();
+        assert_eq!(entries.len(), expected_limit);
+        assert_eq!(entries[0].query, "SELECT 2");
+        assert_eq!(entries[expected_limit - 2].query, "SELECT first_append");
+        assert_eq!(entries.last().unwrap().query, "SELECT second_append");
     }
 
     #[tokio::test]

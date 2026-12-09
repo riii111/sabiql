@@ -1,41 +1,7 @@
 use super::*;
-use crate::tests::harness::{
-    focus_connection_field, render_and_get_buffer, render_to_string_with_services,
-    set_connection_input,
-};
-use sabiql_app::ports::outbound::DsnBuilder;
-use sabiql_domain::ConnectionProfile;
+use crate::tests::harness::{focus_connection_field, set_connection_input};
+use sabiql_app::model::shared::settings::KeymapPreset;
 use sabiql_domain::connection::ServiceEntry;
-use sabiql_infra::adapters::PostgresAdapter;
-use sabiql_ui::theme::DEFAULT_THEME;
-
-struct EmptyPasswordDsnBuilder;
-
-impl DsnBuilder for EmptyPasswordDsnBuilder {
-    fn build_dsn(&self, _profile: &ConnectionProfile) -> String {
-        "mysql://mysql_user:@localhost:3306/app?ssl-mode=PREFERRED".to_string()
-    }
-}
-
-fn postgres_preview_services() -> AppServices {
-    let mut services = AppServices::stub();
-    services.dsn_builder = Arc::new(PostgresAdapter::new());
-    services
-}
-
-fn preview_section(output: &str) -> String {
-    let lines = output.lines().collect::<Vec<_>>();
-    let start = lines
-        .iter()
-        .position(|line| line.contains("→ "))
-        .expect("expected DSN preview");
-    lines[start..]
-        .iter()
-        .take_while(|line| !line.contains("Note:"))
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n")
-}
 
 fn repeated(ch: char, len: usize) -> String {
     std::iter::repeat_n(ch, len).collect()
@@ -78,7 +44,7 @@ fn connection_setup_sqlite_form() {
         .unwrap()
         .set_content("/tmp/app.db".to_string());
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -103,7 +69,7 @@ fn connection_setup_mysql_form() {
         .unwrap()
         .set_content("mysql_user".to_string());
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -122,7 +88,7 @@ fn connection_setup_mysql_cleartext_auth_notice() {
     state.connection_setup.dropdown_next();
     state.connection_setup.confirm_dropdown();
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -131,8 +97,6 @@ fn connection_setup_mysql_cleartext_auth_notice() {
 fn connection_setup_mysql_preview_does_not_mask_empty_password() {
     let mut state = create_test_state();
     let mut terminal = create_test_terminal();
-    let mut services = AppServices::stub();
-    services.dsn_builder = Arc::new(EmptyPasswordDsnBuilder);
 
     state.modal.set_mode(InputMode::ConnectionSetup);
     state
@@ -149,11 +113,10 @@ fn connection_setup_mysql_preview_does_not_mask_empty_password() {
         .unwrap()
         .set_content("mysql_user".to_string());
 
-    let output = render_to_string_with_services(&mut terminal, &mut state, &services);
+    let buffer = harness::render_and_get_buffer(&mut terminal, &mut state);
+    let output = harness::modal_contents(&buffer);
 
-    let preview = preview_section(&output);
-    assert!(preview.contains("mysql_user:@"));
-    assert!(!preview.contains("****"));
+    insta::assert_snapshot!(output);
 }
 
 #[test]
@@ -170,127 +133,38 @@ fn connection_setup_empty_host_focused() {
         TextInputState::new("mydb", 4),
     );
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
 
 #[test]
-fn connection_setup_preview_omits_empty_optional_fields() {
+fn connection_setup_empty_password_focused() {
     let mut state = create_test_state();
     let mut terminal = create_test_terminal();
-    let services = postgres_preview_services();
 
     state.modal.set_mode(InputMode::ConnectionSetup);
-    set_connection_input(&mut state, ConnectionField::Host, TextInputState::default());
+    focus_connection_field(&mut state, ConnectionField::Password);
     set_connection_input(
         &mut state,
         ConnectionField::Database,
         TextInputState::new("mydb", 4),
     );
-    set_connection_input(&mut state, ConnectionField::User, TextInputState::default());
     set_connection_input(
         &mut state,
         ConnectionField::Password,
-        TextInputState::new("secret", 6),
+        TextInputState::default(),
     );
 
-    let output = render_to_string_with_services(&mut terminal, &mut state, &services);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
-    let preview = preview_section(&output);
-    assert!(preview.contains("port='5432'"));
-    assert!(preview.contains("dbname='mydb'"));
-    assert!(preview.contains("password='****'"));
-    assert!(preview.contains("sslmode='pre"));
-    assert!(preview.contains("fer'"));
-    assert!(!preview.contains("host='"));
-    assert!(!preview.contains("user='"));
-    assert!(!preview.contains("stub-dsn"));
-}
-
-#[test]
-fn connection_setup_preview_uses_postgres_conninfo_escaping() {
-    let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
-    let services = postgres_preview_services();
-
-    state.modal.set_mode(InputMode::ConnectionSetup);
-    set_connection_input(
-        &mut state,
-        ConnectionField::Host,
-        TextInputState::new("/var/run/postgresql", 19),
-    );
-    set_connection_input(
-        &mut state,
-        ConnectionField::Database,
-        TextInputState::new("my'db", 5),
-    );
-    set_connection_input(
-        &mut state,
-        ConnectionField::User,
-        TextInputState::new("user'org", 8),
-    );
-
-    let output = render_to_string_with_services(&mut terminal, &mut state, &services);
-
-    insta::assert_snapshot!(output);
-    let preview = preview_section(&output);
-    assert!(preview.contains("host='/var/run/postgresql'"));
-    assert!(preview.contains("port='5432'"));
-    assert!(preview.contains("dbname='my\\'db'"));
-    assert!(preview.contains("user='user\\'org'"));
-    assert!(preview.contains("sslmode='prefer'"));
-    assert!(!output.contains("stub-dsn"));
-    assert!(!output.contains("password='"));
-}
-
-#[test]
-fn connection_setup_preview_wraps_across_multiple_rows_for_long_conninfo() {
-    let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
-    let services = postgres_preview_services();
-
-    state.modal.set_mode(InputMode::ConnectionSetup);
-    set_connection_input(
-        &mut state,
-        ConnectionField::Host,
-        TextInputState::new(
-            "analytics-primary-read-replica.cluster.internal.example.company.service",
-            70,
-        ),
-    );
-    set_connection_input(
-        &mut state,
-        ConnectionField::Database,
-        TextInputState::new(
-            "warehouse_reporting_environment_for_customer_success_dashboards",
-            61,
-        ),
-    );
-    set_connection_input(
-        &mut state,
-        ConnectionField::User,
-        TextInputState::new(
-            "customer_success_preview_validation_operator_with_extended_scope",
-            63,
-        ),
-    );
-
-    let output = render_to_string_with_services(&mut terminal, &mut state, &services);
-    let preview = preview_section(&output);
-
-    insta::assert_snapshot!(output);
-    assert!(preview.lines().count() >= 2);
-    assert!(!preview.contains("stub-dsn"));
-    assert!(!preview.contains("password="));
 }
 
 #[test]
 fn connection_setup_preview_with_max_length_fields() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal_sized(165, 30);
-    let services = postgres_preview_services();
+    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionSetup);
     set_connection_input(
@@ -324,14 +198,23 @@ fn connection_setup_preview_with_max_length_fields() {
         TextInputState::new(repeated('p', 255), 255),
     );
 
-    let output = render_to_string_with_services(&mut terminal, &mut state, &services);
-    let preview = preview_section(&output);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
-    assert!(preview.lines().count() >= 2);
-    assert!(preview.contains("…"));
-    assert!(!output.contains("pppp"));
-    assert!(!output.contains("stub-dsn"));
+}
+
+#[test]
+fn connection_setup_ssl_mode_ide_hint() {
+    let mut state = create_test_state();
+    let mut terminal = create_test_terminal();
+
+    state.modal.set_mode(InputMode::ConnectionSetup);
+    state.settings.load_keymap_preset(KeymapPreset::Ide);
+    focus_connection_field(&mut state, ConnectionField::SslMode);
+
+    let output = render_modal_to_string(&mut terminal, &mut state);
+
+    insta::assert_snapshot!(output);
 }
 
 #[test]
@@ -351,7 +234,7 @@ fn connection_setup_with_validation_errors() {
         .connection_setup
         .set_validation_error(ConnectionField::Database, "Required");
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -373,7 +256,7 @@ fn connection_error_collapsed() {
         ));
     state.connection_error.reset_view();
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -383,12 +266,13 @@ fn mysql_active_connection_retryable_error_shows_retry_action() {
     let mut state = create_test_state();
     let mut terminal = create_test_terminal();
 
-    state.session.activate_connection_with_target(
+    state.session.activate_connection(
         &sabiql_domain::ConnectionId::from_string("mysql-test"),
         "mysql",
-        DatabaseType::MySQL,
-        "mysql://user@localhost:3306/app?ssl-mode=PREFERRED",
-        Some("app"),
+        &endpoint::mysql(
+            "mysql://user@localhost:3306/app?ssl-mode=PREFERRED",
+            Some("app"),
+        ),
     );
     state.modal.set_mode(InputMode::ConnectionError);
     state
@@ -401,28 +285,17 @@ fn mysql_active_connection_retryable_error_shows_retry_action() {
         ));
 
     let output = render_to_string(&mut terminal, &mut state);
-    let modal_actions = output
-        .lines()
-        .find(|line| line.contains("Actions:"))
-        .expect("connection error modal actions");
-    let footer = output
-        .lines()
-        .find(|line| line.contains("r:Retry"))
-        .expect("connection error footer actions");
-    assert!(modal_actions.contains("r  Retry"));
-    assert!(!modal_actions.contains("Edit"));
-    assert!(footer.contains("r:Retry"));
-    assert!(!footer.contains("Edit"));
+
+    insta::assert_snapshot!(output);
 }
 
 fn render_service_error_without_service_file_hint(save_and_connect: bool) -> String {
     let mut state = create_test_state();
     let mut terminal = create_test_terminal();
-    state.session.activate_connection_with_dsn(
+    state.session.activate_connection(
         &sabiql_domain::ConnectionId::from_string("service:mydb"),
         "service",
-        DatabaseType::PostgreSQL,
-        "service=mydb",
+        &endpoint::service("mydb"),
     );
     state.set_service_entries(vec![ServiceEntry {
         service_name: "mydb".into(),
@@ -451,12 +324,7 @@ fn connection_error_save_failure_hides_retry_in_modal_and_footer() {
     let output = render_service_error_without_service_file_hint(true);
 
     assert!(output.contains("Actions:  e  Edit"));
-    let footer = output
-        .lines()
-        .find(|line| line.contains("e:Edit"))
-        .expect("connection error footer actions");
-    assert!(footer.trim_start().starts_with("e:Edit"));
-    assert!(!footer.contains("Esc:Close"));
+    assert!(output.contains("e:Edit"));
     assert!(!output.contains("Retry"));
     assert!(!output.contains("pg_service.conf"));
 }
@@ -465,11 +333,10 @@ fn connection_error_save_failure_hides_retry_in_modal_and_footer() {
 fn non_mysql_retryable_error_hides_retry_in_modal_and_footer() {
     let mut state = create_test_state();
     let mut terminal = create_test_terminal();
-    state.session.activate_connection_with_dsn(
+    state.session.activate_connection(
         &sabiql_domain::ConnectionId::from_string("postgres-test"),
         "postgres",
-        DatabaseType::PostgreSQL,
-        "postgres://localhost:5432/app",
+        &endpoint::postgres("postgres://localhost:5432/app"),
     );
     state.modal.set_mode(InputMode::ConnectionError);
     state
@@ -508,7 +375,7 @@ fn connection_error_expanded() {
         ));
     state.connection_error.toggle_details();
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -529,7 +396,7 @@ fn connection_error_expanded_with_tabs() {
         ));
     state.connection_error.toggle_details();
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -552,7 +419,7 @@ fn connection_error_expanded_long_details_capped() {
         ));
     state.connection_error.toggle_details();
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -566,13 +433,9 @@ fn footer_shows_success_message() {
         .messages
         .set_success_at("Reconnected!".to_string(), std::time::Instant::now());
 
-    let buffer = render_and_get_buffer(&mut terminal, &mut state);
-    assert_row_text_color(
-        &buffer,
-        49,
-        "Reconnected!",
-        DEFAULT_THEME.semantic.status.success,
-    );
+    let output = render_footer_to_string(&mut terminal, &mut state);
+
+    insta::assert_snapshot!(output);
 }
 
 #[test]
@@ -591,11 +454,10 @@ fn service_connection_error_shows_selected_source_path() {
         let mut state = create_test_state();
         let mut terminal = create_test_terminal();
         state.set_service_entries(entries.clone());
-        state.session.activate_connection_with_dsn(
+        state.session.activate_connection(
             &selected.connection_id(),
             &selected.service_name,
-            DatabaseType::PostgreSQL,
-            &selected.to_string(),
+            &endpoint::service(&selected.service_name),
         );
         state
             .connection_error

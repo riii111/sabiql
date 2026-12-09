@@ -1,7 +1,5 @@
-use std::fmt;
-use std::path::PathBuf;
-
 use super::ConnectionId;
+use std::path::PathBuf;
 
 const SERVICE_ID_PREFIX: &str = "service:";
 
@@ -21,12 +19,6 @@ impl ServiceEntry {
     }
 }
 
-impl fmt::Display for ServiceEntry {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "service={}", self.service_name)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -36,11 +28,6 @@ mod tests {
             service_name: "mydb".to_string(),
             source_path: "/etc/pg_service.conf".into(),
         }
-    }
-
-    #[test]
-    fn formats_service_dsn_correctly() {
-        assert_eq!(sample().to_string(), "service=mydb");
     }
 
     #[test]

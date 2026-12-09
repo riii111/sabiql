@@ -1,0 +1,39 @@
+---
+source: src/tests/render_snapshots/er_diagram.rs
+expression: output
+---
+╭ ER Diagram ─────────────────────────────────────────────────────────────────────────────────────╮
+│  >                                                                                              │
+│  Mode:    Partial ER                                                                            │
+│  Targets: 2 tables                                                                              │
+│  Output:  er_partial_multi_2_89466781.dot                                                       │
+│▸   ✔ ▦ public.users                                                                             │
+│    ✔ ▦ public.posts                                                                             │
+│      ▦ public.comments                                                                          │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+╰ 2/3 selected │ Enter: Generate │ Space: Select │ ⌥A: All │ Esc: Close ──────────────────────────╯

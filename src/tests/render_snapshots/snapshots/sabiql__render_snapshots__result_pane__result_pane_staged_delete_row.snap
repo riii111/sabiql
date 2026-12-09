@@ -1,0 +1,5 @@
+---
+source: src/tests/render_snapshots/result_pane.rs
+expression: output
+---
+dd:Stage Del  u:Unstage  :w:Write  c:Connections  ?:Help  Esc:Back  q:Quit

@@ -30,7 +30,7 @@ completed without acknowledgement. Verify it before removing it manually.
 ## Upgrading and rollback
 
 Back up configuration before upgrading. Saving an OS password reference uses
-configuration version 4, which sabiql v3.0.1 and earlier cannot read. Use a
+configuration version 4, which releases through v3.3.0 cannot read. Use a
 compatible binary or restore the matching backup; do not delete configuration
 to resolve a version mismatch.
 

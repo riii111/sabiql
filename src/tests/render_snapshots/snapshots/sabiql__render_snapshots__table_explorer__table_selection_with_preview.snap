@@ -2,11 +2,11 @@
 source: src/tests/render_snapshots/table_explorer.rs
 expression: output
 ---
-test_project ▸ test_db ▸ -                                                                                                            connected | localhost:5432/test
-┌ [1] Explorer ─────────────────────────┐[Info] [Cols] [Idx] [FK] [RLS] [Trig] [DDL]                                                                                 
-│> public.users                         │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  public.posts                         ││Owner:   postgres                                                                                                         │
-│  public.comments                      ││Comment: User accounts                                                                                                    │
+⌂ test_project ▸ Pg test_db ▸ -                                                                                                       connected | localhost:5432/test
+┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   RLS   Triggers   DDL                                                             
+│▸ ▦ public.users                       │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  ▦ public.posts                       ││Owner:   postgres                                                                                                         │
+│  ▦ public.comments                    ││Comment: User accounts                                                                                                    │
 │                                       ││Rows:    ~100                                                                                                             │
 │                                       ││Schema:  public                                                                                                           │
 │                                       ││Table:   users                                                                                                            │
@@ -51,4 +51,4 @@ test_project ▸ test_db ▸ -                                                  
 │                                       ││                                                                                                                          │
 │                                       ││                                                                                                                          │
 └───────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-r:Reload  s:SQL  e:ER Diagram  c:Connections  ^P:Tables  ^O:History  ^R:Read-Only  f:Focus  ^E:Export  ?:Help  F1:Palette  ,:Settings  q:Quit
+^P:Tables  f:Focus  r:Reload  s:SQL  e:ER Diagram  c:Connections  ^E:Export  ^R:Read-Only  ^O:History  ?:Help  ,:Settings  F1:Palette  q:Quit
