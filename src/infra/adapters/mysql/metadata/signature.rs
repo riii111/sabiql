@@ -9,10 +9,10 @@ use crate::domain::{Table, TableKindInfo, TableSignature, TableSignatureSnapshot
 use super::super::cli::{MYSQL_QUERY_TIMEOUT, MySqlResultSet};
 use super::super::dsn::NormalizedMySqlConfig;
 use super::super::sql::{
-    FOREIGN_KEY_RESULT_COLUMNS, SIGNATURE_COLUMNS_QUERY, SIGNATURE_COLUMNS_RESULT_COLUMNS,
-    SIGNATURE_FOREIGN_KEYS_QUERY, SIGNATURE_UNIQUE_COLUMNS_QUERY,
+    FOREIGN_KEY_RESULT_COLUMNS, SIGNATURE_COLUMNS_RESULT_COLUMNS,
     SIGNATURE_UNIQUE_COLUMNS_RESULT_COLUMNS, TABLE_SIGNATURES_QUERY,
-    TABLE_SIGNATURES_RESULT_COLUMNS, TABLES_QUERY, TABLES_RESULT_COLUMNS,
+    TABLE_SIGNATURES_RESULT_COLUMNS, TABLES_RESULT_COLUMNS, signature_columns_query,
+    signature_foreign_keys_query, signature_unique_columns_query, tables_query,
 };
 use super::catalog::{
     MySqlColumnMetadata, MySqlForeignKeyMetadata, MySqlTableMetadata, column_from_metadata,
@@ -54,25 +54,37 @@ async fn fetch_table_signatures_with_program(
 
 pub(super) async fn fetch_table_details(
     config: &MySqlConnectionConfig,
+    tables: &[(String, String)],
 ) -> Result<Vec<Table>, DbOperationError> {
-    fetch_details_with_program(config, OsStr::new("mysql"), MYSQL_QUERY_TIMEOUT).await
+    fetch_details_with_program(config, tables, OsStr::new("mysql"), MYSQL_QUERY_TIMEOUT).await
 }
 
 async fn fetch_details_with_program(
     config: &MySqlConnectionConfig,
+    tables: &[(String, String)],
     program: &OsStr,
     timeout: Duration,
 ) -> Result<Vec<Table>, DbOperationError> {
     let target = NormalizedMySqlConfig::new(config)?;
     let database = selected_database(&target)?;
+    if tables.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pairs = super::super::sql::requested_table_pairs(tables);
     let (capabilities, results) = execute_metadata_queries_in_session_with_program(
         &target,
         &[
-            (TABLES_QUERY, TABLES_RESULT_COLUMNS),
-            (SIGNATURE_COLUMNS_QUERY, SIGNATURE_COLUMNS_RESULT_COLUMNS),
-            (SIGNATURE_FOREIGN_KEYS_QUERY, FOREIGN_KEY_RESULT_COLUMNS),
+            (&tables_query(&pairs), TABLES_RESULT_COLUMNS),
             (
-                SIGNATURE_UNIQUE_COLUMNS_QUERY,
+                &signature_columns_query(&pairs),
+                SIGNATURE_COLUMNS_RESULT_COLUMNS,
+            ),
+            (
+                &signature_foreign_keys_query(&pairs),
+                FOREIGN_KEY_RESULT_COLUMNS,
+            ),
+            (
+                &signature_unique_columns_query(&pairs),
                 SIGNATURE_UNIQUE_COLUMNS_RESULT_COLUMNS,
             ),
         ],
@@ -507,6 +519,7 @@ done
         let (_directory, program, transcript) = fake_signature_cli();
         let details = fetch_details_with_program(
             &connection_config("user", "password", "app"),
+            &[("app".into(), "items".into())],
             OsStr::new(&program),
             Duration::from_secs(5),
         )
@@ -536,6 +549,12 @@ done
                 .count(),
             4
         );
+        for query in transcript_text
+            .lines()
+            .filter(|line| line.starts_with("query=") && line.contains("INFORMATION_SCHEMA"))
+        {
+            assert!(query.contains("IN ((X'617070', X'6974656D73'))"), "{query}");
+        }
         assert_process_stopped(&transcript);
     }
 }
