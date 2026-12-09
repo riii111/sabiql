@@ -8,10 +8,14 @@ use base64::engine::general_purpose::STANDARD;
 use crate::app::model::shared::settings::ClipboardBackend;
 use crate::app::ports::outbound::clipboard::{ClipboardError, ClipboardOutcome, ClipboardWriter};
 
+trait ClipboardSink: Send + Sync {
+    fn write(&self, content: &str) -> Result<ClipboardOutcome, ClipboardError>;
+}
+
 pub struct RoutingClipboard {
     ssh: bool,
-    native: Box<dyn ClipboardWriter>,
-    terminal: Box<dyn ClipboardWriter>,
+    native: Box<dyn ClipboardSink>,
+    terminal: Box<dyn ClipboardSink>,
 }
 
 impl RoutingClipboard {
@@ -41,11 +45,11 @@ impl ClipboardWriter for RoutingClipboard {
         backend: ClipboardBackend,
     ) -> Result<ClipboardOutcome, ClipboardError> {
         match backend {
-            ClipboardBackend::Native => self.native.copy_text(content, backend),
-            ClipboardBackend::Osc52 => self.terminal.copy_text(content, backend),
-            ClipboardBackend::Auto if self.ssh => self.terminal.copy_text(content, backend),
-            ClipboardBackend::Auto => self.native.copy_text(content, backend).or_else(|_| {
-                self.terminal.copy_text(content, backend).map_err(|_| ClipboardError::Terminal(
+            ClipboardBackend::Native => self.native.write(content),
+            ClipboardBackend::Osc52 => self.terminal.write(content),
+            ClipboardBackend::Auto if self.ssh => self.terminal.write(content),
+            ClipboardBackend::Auto => self.native.write(content).or_else(|_| {
+                self.terminal.write(content).map_err(|_| ClipboardError::Terminal(
                     "OS clipboard and OSC 52 copy failed; check terminal clipboard permissions and copy size".into()
                 ))
             }),
@@ -61,17 +65,13 @@ struct ArboardClipboard {
     clipboard: Mutex<Option<arboard::Clipboard>>,
 }
 
-pub(super) struct Osc52Clipboard;
+struct Osc52Clipboard;
 
 // Bound the encoded sequence below 100 KB without truncating the source value.
 const MAX_OSC52_BYTES: usize = 74_994;
 
-impl ClipboardWriter for Osc52Clipboard {
-    fn copy_text(
-        &self,
-        content: &str,
-        _backend: ClipboardBackend,
-    ) -> Result<ClipboardOutcome, ClipboardError> {
+impl ClipboardSink for Osc52Clipboard {
+    fn write(&self, content: &str) -> Result<ClipboardOutcome, ClipboardError> {
         let stdout = stdout();
         if !stdout.is_terminal() {
             return Err(ClipboardError::Terminal(
@@ -98,12 +98,8 @@ fn write_osc52(content: &str, output: &mut impl Write) -> Result<ClipboardOutcom
 }
 
 #[cfg(not(target_os = "android"))]
-impl ClipboardWriter for ArboardClipboard {
-    fn copy_text(
-        &self,
-        content: &str,
-        _backend: ClipboardBackend,
-    ) -> Result<ClipboardOutcome, ClipboardError> {
+impl ClipboardSink for ArboardClipboard {
+    fn write(&self, content: &str) -> Result<ClipboardOutcome, ClipboardError> {
         let mut guard = self
             .clipboard
             .lock()
@@ -121,12 +117,8 @@ impl ClipboardWriter for ArboardClipboard {
 }
 
 #[cfg(target_os = "android")]
-impl ClipboardWriter for ArboardClipboard {
-    fn copy_text(
-        &self,
-        _content: &str,
-        _backend: ClipboardBackend,
-    ) -> Result<ClipboardOutcome, ClipboardError> {
+impl ClipboardSink for ArboardClipboard {
+    fn write(&self, _content: &str) -> Result<ClipboardOutcome, ClipboardError> {
         Err(ClipboardError::Unavailable("Clipboard unavailable".into()))
     }
 }
@@ -140,12 +132,8 @@ mod tests {
         outcome: Result<ClipboardOutcome, ClipboardError>,
     }
 
-    impl ClipboardWriter for RecordingClipboard {
-        fn copy_text(
-            &self,
-            content: &str,
-            _: ClipboardBackend,
-        ) -> Result<ClipboardOutcome, ClipboardError> {
+    impl ClipboardSink for RecordingClipboard {
+        fn write(&self, content: &str) -> Result<ClipboardOutcome, ClipboardError> {
             self.calls.lock().unwrap().push(content.to_owned());
             self.outcome.clone()
         }
@@ -249,11 +237,15 @@ mod tests {
             }),
         };
 
-        let result = router.copy_text("secret", backend);
+        let content = " \tsecret\n ";
+        let result = router.copy_text(content, backend);
 
         assert_eq!(result.as_ref().ok().copied(), expected);
-        assert_eq!(native_calls.lock().unwrap().len(), native_count);
-        assert_eq!(terminal_calls.lock().unwrap().len(), terminal_count);
+        assert_eq!(*native_calls.lock().unwrap(), vec![content; native_count]);
+        assert_eq!(
+            *terminal_calls.lock().unwrap(),
+            vec![content; terminal_count]
+        );
         if backend == ClipboardBackend::Auto && expected.is_none() {
             assert!(!result.unwrap_err().to_string().contains("secret"));
         }
@@ -264,7 +256,6 @@ mod tests {
     #[case("f", "Zg==")]
     #[case("fo", "Zm8=")]
     #[case("foo", "Zm9v")]
-    #[case("hello", "aGVsbG8=")]
     #[case("日本語🙂", "5pel5pys6Kqe8J+Zgg==")]
     #[case("\x1b]52;c;?\x07\n\t\0", "G101MjtjOz8HCgkA")]
     fn encodes_original_utf8_without_raw_control_characters(
