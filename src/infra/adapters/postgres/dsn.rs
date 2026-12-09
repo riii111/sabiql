@@ -37,28 +37,11 @@ pub(super) fn quote_conninfo_value(value: &str) -> String {
     format!("'{escaped}'")
 }
 
-// Keep credentials out of child argv for generated conninfo and PostgreSQL URIs.
-pub(super) fn take_explicit_password(dsn: &str) -> Result<Option<(String, String)>, &'static str> {
-    if let Some((password, range)) = find_conninfo_part(dsn, "password") {
-        if password.is_empty() {
-            return Ok(None);
-        }
-        let mut connection = dsn.to_string();
-        // An explicit empty password suppresses service/environment defaults while allowing passfile.
-        connection.replace_range(range, "password=''");
-        return Ok(Some((connection, password)));
-    }
-    take_uri_password(dsn)
-}
-
-fn take_uri_password(dsn: &str) -> Result<Option<(String, String)>, &'static str> {
-    if !(dsn.starts_with("postgres://") || dsn.starts_with("postgresql://")) {
-        return Ok(None);
-    }
-
-    let Some(scheme_end) = dsn.find("://") else {
-        return Ok(None);
-    };
+pub(super) fn take_uri_password(dsn: &str) -> Result<(String, Option<String>), &'static str> {
+    let scheme_end = dsn
+        .find("://")
+        .filter(|end| matches!(&dsn[..*end], "postgres" | "postgresql"))
+        .ok_or("Invalid PostgreSQL connection URI")?;
     let authority_start = scheme_end + 3;
     let authority_path_end = dsn[authority_start..]
         .find('/')
@@ -70,13 +53,6 @@ fn take_uri_password(dsn: &str) -> Result<Option<(String, String)>, &'static str
     let authority = &dsn[authority_start..authority_end];
     if let Some(at_offset) = authority_path.rfind('@')
         && authority_path[..at_offset].contains(['?', '#'])
-    {
-        return Err(
-            "PostgreSQL URI contains an unescaped '?' or '#' in userinfo; percent-encode it as %3F or %23",
-        );
-    }
-    if let Some(at_offset) = authority.rfind('@')
-        && authority[..at_offset].contains(['?', '#'])
     {
         return Err(
             "PostgreSQL URI contains an unescaped '?' or '#' in userinfo; percent-encode it as %3F or %23",
@@ -131,18 +107,11 @@ fn take_uri_password(dsn: &str) -> Result<Option<(String, String)>, &'static str
                         _ => {}
                     }
                 }
-                if secret_key == Some("password") && !encoded_value.is_empty() {
-                    if encoded_value.contains('#') {
-                        return Err(
-                            "PostgreSQL URI contains an unescaped '?' or '#' in a password; percent-encode it as %3F or %23",
-                        );
-                    }
-                    let decoded_password = decode_uri_component(encoded_value)
-                        .map_err(|()| "Invalid PostgreSQL URI password encoding")?;
-                    if !decoded_password.is_empty() {
-                        // libpq applies later non-empty URI keywords last.
-                        password = Some(decoded_password);
-                    }
+                if secret_key == Some("password") {
+                    password = Some(
+                        decode_uri_component(encoded_value)
+                            .map_err(|()| "Invalid PostgreSQL URI password encoding")?,
+                    );
                     ranges.push((value_start, segment_end));
                 }
             }
@@ -150,10 +119,7 @@ fn take_uri_password(dsn: &str) -> Result<Option<(String, String)>, &'static str
         }
     }
 
-    let Some(password) = password else {
-        return Ok(None);
-    };
-    if dsn[authority_end..].contains('#') {
+    if !ranges.is_empty() && dsn[authority_end..].contains('#') {
         return Err(
             "PostgreSQL URI contains an unescaped '?' or '#' in a password; percent-encode it as %3F or %23",
         );
@@ -162,7 +128,7 @@ fn take_uri_password(dsn: &str) -> Result<Option<(String, String)>, &'static str
     for (start, end) in ranges.into_iter().rev() {
         connection.replace_range(start..end, "");
     }
-    Ok(Some((connection, password)))
+    Ok((connection, password.filter(|value| !value.is_empty())))
 }
 
 pub(super) fn add_uri_password_file(dsn: &str, passfile: &str) -> String {
@@ -195,64 +161,6 @@ fn decode_uri_component(value: &str) -> Result<String, ()> {
     urlencoding::decode(value)
         .map(std::borrow::Cow::into_owned)
         .map_err(|_| ())
-}
-
-fn find_conninfo_part(dsn: &str, key: &str) -> Option<(String, std::ops::Range<usize>)> {
-    let bytes = dsn.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
-            i += 1;
-        }
-        let key_start = i;
-        while bytes
-            .get(i)
-            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-        {
-            i += 1;
-        }
-        let candidate = &dsn[key_start..i];
-        if bytes.get(i) != Some(&b'=') {
-            while bytes.get(i).is_some_and(|byte| !byte.is_ascii_whitespace()) {
-                i += 1;
-            }
-            continue;
-        }
-        i += 1;
-        let (value, next) = parse_conninfo_value(dsn, i);
-        if candidate.eq_ignore_ascii_case(key) {
-            return Some((value, key_start..next));
-        }
-        i = next;
-    }
-    None
-}
-
-fn parse_conninfo_value(dsn: &str, start: usize) -> (String, usize) {
-    let bytes = dsn.as_bytes();
-    if bytes.get(start) == Some(&b'\'') {
-        let mut value = String::new();
-        let mut i = start + 1;
-        while i < bytes.len() {
-            if bytes[i] == b'\\' && bytes.get(i + 1).is_some() {
-                let next = dsn[i + 1..].chars().next().unwrap();
-                value.push(next);
-                i += 1 + next.len_utf8();
-            } else if bytes[i] == b'\'' {
-                return (value, i + 1);
-            } else {
-                let ch = dsn[i..].chars().next().unwrap();
-                value.push(ch);
-                i += ch.len_utf8();
-            }
-        }
-        (value, i)
-    } else {
-        let end = dsn[start..]
-            .find(char::is_whitespace)
-            .map_or(dsn.len(), |offset| start + offset);
-        (dsn[start..end].to_string(), end)
-    }
 }
 
 #[cfg(test)]

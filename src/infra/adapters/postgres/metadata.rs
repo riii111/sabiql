@@ -7,7 +7,6 @@ use crate::domain::{
 
 use super::PostgresAdapter;
 use super::dsn::database_name;
-use crate::domain::connection::postgres_conninfo;
 
 fn extract_primary_key(columns: &[Column]) -> Option<Vec<String>> {
     let pk_cols: Vec<String> = columns
@@ -31,9 +30,8 @@ impl PostgresAdapter {
         &self,
         endpoint: &PostgresEndpoint,
     ) -> Result<DatabaseMetadata, DbOperationError> {
-        let dsn = postgres_conninfo(endpoint);
         let json = self
-            .execute_raw_output(&dsn, &Self::metadata_query())
+            .execute_raw_output(endpoint, &Self::metadata_query())
             .await?;
         let ParsedMetadata {
             schemas,
@@ -53,7 +51,7 @@ impl PostgresAdapter {
         endpoint: &PostgresEndpoint,
     ) -> Result<Option<String>, DbOperationError> {
         let raw_user = self
-            .execute_raw_output(&postgres_conninfo(endpoint), "SELECT current_user")
+            .execute_raw_output(endpoint, "SELECT current_user")
             .await?;
         let user = raw_user.trim();
         Ok((!user.is_empty()).then(|| user.to_string()))
@@ -64,7 +62,7 @@ impl PostgresAdapter {
         endpoint: &PostgresEndpoint,
     ) -> Result<TableSignatureSnapshot, DbOperationError> {
         let json = self
-            .execute_raw_output(&postgres_conninfo(endpoint), Self::table_signatures_query())
+            .execute_raw_output(endpoint, Self::table_signatures_query())
             .await?;
         Ok(TableSignatureSnapshot {
             signatures: Self::parse_table_signatures(&json)?,
@@ -78,9 +76,7 @@ impl PostgresAdapter {
         table: &str,
     ) -> Result<Table, DbOperationError> {
         let query = Self::table_detail_query(schema, table);
-        let json = self
-            .execute_raw_output(&postgres_conninfo(endpoint), &query)
-            .await?;
+        let json = self.execute_raw_output(endpoint, &query).await?;
         let (exists, columns, indexes, foreign_keys, rls, triggers, table_info) =
             Self::parse_table_detail_combined(&json)?;
         if !exists {
@@ -115,9 +111,7 @@ impl PostgresAdapter {
             return Ok(Vec::new());
         }
         let query = Self::batch_table_columns_and_fks_query(tables);
-        let json = self
-            .execute_batch_metadata_sql(&postgres_conninfo(endpoint), &query)
-            .await?;
+        let json = self.execute_batch_metadata_sql(endpoint, &query).await?;
         #[derive(serde::Deserialize)]
         struct Row {
             schema: String,
@@ -160,9 +154,7 @@ impl PostgresAdapter {
         table: &str,
     ) -> Result<Table, DbOperationError> {
         let query = Self::table_columns_and_fks_query(schema, table);
-        let json = self
-            .execute_raw_output(&postgres_conninfo(endpoint), &query)
-            .await?;
+        let json = self.execute_raw_output(endpoint, &query).await?;
         let (exists, columns, foreign_keys) = Self::parse_table_columns_and_fks(&json)?;
         if !exists {
             return Err(postgres_table_not_found(schema, table));

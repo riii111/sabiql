@@ -26,18 +26,24 @@ pub fn build_dsn(endpoint: &ConnectionEndpoint) -> String {
 pub fn postgres_conninfo(endpoint: &PostgresEndpoint) -> String {
     match endpoint {
         PostgresEndpoint::Uri(uri) => uri.clone(),
-        PostgresEndpoint::Settings(config) => settings_conninfo(config),
+        PostgresEndpoint::Settings(config) => settings_conninfo(config, &config.password),
         PostgresEndpoint::Service(service_name) => format!("service={service_name}"),
     }
 }
 
-fn settings_conninfo(config: &PostgresConnectionConfig) -> String {
+impl PostgresConnectionConfig {
+    pub fn conninfo_without_password(&self) -> String {
+        settings_conninfo(self, "")
+    }
+}
+
+fn settings_conninfo(config: &PostgresConnectionConfig, password: &str) -> String {
     let mut parts = Vec::new();
     push_conninfo_part(&mut parts, "host", config.host.trim());
     push_conninfo_part(&mut parts, "port", &config.port.to_string());
     push_conninfo_part(&mut parts, "dbname", config.database.trim());
     push_conninfo_part(&mut parts, "user", config.username.trim());
-    push_conninfo_part(&mut parts, "password", config.password.as_str());
+    push_conninfo_part(&mut parts, "password", password);
     push_conninfo_part(&mut parts, "sslmode", &config.ssl_mode.to_string());
     parts.join(" ")
 }

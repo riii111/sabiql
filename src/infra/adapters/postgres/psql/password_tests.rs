@@ -1,8 +1,7 @@
 use super::*;
-use crate::domain::connection::{ConnectionEndpoint, build_dsn};
 use crate::domain::connection::{ConnectionProfile, SslMode};
 
-fn profile_dsn(host: &str, password: &str) -> String {
+fn profile_endpoint(host: &str, password: &str) -> PostgresEndpoint {
     let profile = ConnectionProfile::new_postgres(
         "test",
         host,
@@ -13,13 +12,13 @@ fn profile_dsn(host: &str, password: &str) -> String {
         SslMode::Disable,
     )
     .unwrap();
-    build_dsn(&ConnectionEndpoint::from(&profile.config))
+    PostgresEndpoint::Settings(profile.config.as_postgres().unwrap().clone())
 }
 
 #[test]
 fn generated_password_is_absent_from_argv_for_tcp_socket_and_ipv6() {
     for host in ["localhost", "/tmp/pg socket", "::1"] {
-        let dsn = profile_dsn(host, "private :\\' 日本語\rend");
+        let dsn = profile_endpoint(host, "private :\\' 日本語\rend");
         let (cmd, passfile) =
             PostgresAdapter::build_psql_command(&dsn, &["--csv"], &["-c", "SELECT 1"], true)
                 .unwrap();
@@ -43,20 +42,32 @@ fn generated_password_is_absent_from_argv_for_tcp_socket_and_ipv6() {
 }
 
 #[test]
-fn password_text_inside_another_field_is_not_extracted() {
-    let dsn = "host='host password=not-a-secret' dbname='db'";
-    let (cmd, file) = PostgresAdapter::build_psql_command(dsn, &[], &[], false).unwrap();
+fn password_text_in_the_host_name_is_preserved() {
+    let endpoint = profile_endpoint("host password=not-a-secret", "");
+    let (cmd, file) = PostgresAdapter::build_psql_command(&endpoint, &[], &[], false).unwrap();
 
     assert!(file.is_none());
-    assert_eq!(cmd.as_std().get_args().next().unwrap(), dsn);
+    assert!(
+        cmd.as_std()
+            .get_args()
+            .next()
+            .unwrap()
+            .to_string_lossy()
+            .contains("host='host password=not-a-secret'")
+    );
 }
 
 #[test]
 fn uri_password_is_absent_from_argv_and_uses_a_temporary_passfile() {
     for scheme in ["postgres", "postgresql"] {
         let dsn = format!("{scheme}://user:p%40ss%3Aword@localhost/db?sslmode=require");
-        let (cmd, passfile) =
-            PostgresAdapter::build_psql_command(&dsn, &[], &["-c", "SELECT 1"], false).unwrap();
+        let (cmd, passfile) = PostgresAdapter::build_psql_command(
+            &PostgresEndpoint::Uri(dsn),
+            &[],
+            &["-c", "SELECT 1"],
+            false,
+        )
+        .unwrap();
         let args: Vec<_> = cmd
             .as_std()
             .get_args()
@@ -91,8 +102,13 @@ fn libpq_uri_password_is_absent_from_argv_when_url_parser_rejects_uri() {
         "postgresql://user:secret@host1,host2/db",
         "postgresql://user@host/db?pass%77ord=secret",
     ] {
-        let (cmd, passfile) =
-            PostgresAdapter::build_psql_command(dsn, &[], &["-c", "SELECT 1"], false).unwrap();
+        let (cmd, passfile) = PostgresAdapter::build_psql_command(
+            &PostgresEndpoint::Uri(dsn.into()),
+            &[],
+            &["-c", "SELECT 1"],
+            false,
+        )
+        .unwrap();
         let args: Vec<_> = cmd
             .as_std()
             .get_args()
@@ -106,10 +122,15 @@ fn libpq_uri_password_is_absent_from_argv_when_url_parser_rejects_uri() {
 }
 
 #[test]
-fn query_password_uses_last_non_empty_value() {
+fn query_password_uses_last_value() {
     let dsn = "postgresql://user:first@host/db?password=second&pass%77ord=third";
-    let (cmd, passfile) =
-        PostgresAdapter::build_psql_command(dsn, &[], &["-c", "SELECT 1"], false).unwrap();
+    let (cmd, passfile) = PostgresAdapter::build_psql_command(
+        &PostgresEndpoint::Uri(dsn.into()),
+        &[],
+        &["-c", "SELECT 1"],
+        false,
+    )
+    .unwrap();
     let args: Vec<_> = cmd
         .as_std()
         .get_args()
@@ -129,7 +150,9 @@ fn query_password_uses_last_non_empty_value() {
 #[test]
 fn invalid_uri_password_encoding_fails_without_echoing_uri() {
     let dsn = "postgresql://user:%ZZ@localhost/db";
-    let Err(error) = PostgresAdapter::build_psql_command(dsn, &[], &[], false) else {
+    let Err(error) =
+        PostgresAdapter::build_psql_command(&PostgresEndpoint::Uri(dsn.into()), &[], &[], false)
+    else {
         panic!("invalid URI password encoding should fail before spawn")
     };
 
@@ -147,7 +170,9 @@ fn unsupported_uri_secrets_are_rejected_before_spawn() {
         ("oauth_client_%73ecret", "oauth_client_secret"),
     ] {
         let dsn = format!("postgresql://user@host/db?{key}=synthetic-value");
-        let Err(error) = PostgresAdapter::build_psql_command(&dsn, &[], &[], false) else {
+        let Err(error) =
+            PostgresAdapter::build_psql_command(&PostgresEndpoint::Uri(dsn), &[], &[], false)
+        else {
             panic!("URI option {key} should be rejected before spawn")
         };
 
@@ -159,16 +184,18 @@ fn unsupported_uri_secrets_are_rejected_before_spawn() {
 
 #[test]
 fn no_explicit_password_preserves_service_passfile_and_environment() {
-    for dsn in [
-        "service=mydb",
-        "host='localhost' passfile='/existing/file'",
-        "host='localhost' password=''",
-        "port='5432' dbname='db'",
+    for endpoint in [
+        PostgresEndpoint::Service("mydb".into()),
+        PostgresEndpoint::Uri("postgres://localhost/db?passfile=%2Fexisting%2Ffile".into()),
+        profile_endpoint("localhost", ""),
     ] {
-        let (cmd, file) = PostgresAdapter::build_psql_command(dsn, &[], &[], false).unwrap();
+        let (cmd, file) = PostgresAdapter::build_psql_command(&endpoint, &[], &[], false).unwrap();
 
         assert!(file.is_none());
-        assert_eq!(cmd.as_std().get_args().next().unwrap(), dsn);
+        assert_eq!(
+            cmd.as_std().get_args().next().unwrap().to_string_lossy(),
+            postgres_conninfo(&endpoint)
+        );
         assert!(
             !cmd.as_std()
                 .get_envs()
@@ -179,7 +206,7 @@ fn no_explicit_password_preserves_service_passfile_and_environment() {
 
 #[cfg(unix)]
 fn fake_command(script: &str) -> (Command, Option<Passfile>, std::path::PathBuf) {
-    let dsn = profile_dsn("localhost", "private :\\' 日本語");
+    let dsn = profile_endpoint("localhost", "private :\\' 日本語");
     let (real, passfile) =
         PostgresAdapter::build_psql_command(&dsn, &[], &["-c", "SELECT 1"], false).unwrap();
     let path = passfile.as_ref().unwrap().path.clone();
@@ -274,97 +301,7 @@ async fn cancellation_reaps_child_before_removing_passfile() {
     );
 }
 
-#[tokio::test]
-#[ignore = "requires psql and a loopback listener; no database required"]
-async fn real_libpq_preserves_special_passwords_and_explicit_precedence() {
-    for password in [
-        "p:a\\ss '日本語'\t",
-        "middle\rcarriage",
-        "last\\",
-        &"long:秘密\\".repeat(1000),
-    ] {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            let start = std::time::Instant::now();
-            let (mut stream, _) = loop {
-                match listener.accept() {
-                    Ok(connection) => break connection,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        assert!(
-                            start.elapsed() < Duration::from_secs(5),
-                            "psql did not connect"
-                        );
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => panic!("{error}"),
-                }
-            };
-            stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut size = [0; 4];
-            stream.read_exact(&mut size).unwrap();
-            let mut startup = vec![0; u32::from_be_bytes(size) as usize - 4];
-            stream.read_exact(&mut startup).unwrap();
-            stream.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 3]).unwrap();
-            let mut tag = [0; 1];
-            stream.read_exact(&mut tag).unwrap();
-            assert_eq!(tag, [b'p']);
-            stream.read_exact(&mut size).unwrap();
-            let mut supplied = vec![0; u32::from_be_bytes(size) as usize - 4];
-            stream.read_exact(&mut supplied).unwrap();
-            assert_eq!(supplied.pop(), Some(0));
-            String::from_utf8(supplied).unwrap()
-        });
-        let profile = ConnectionProfile::new_postgres(
-            "test",
-            "127.0.0.1",
-            port,
-            "db",
-            "user",
-            password,
-            SslMode::Disable,
-        )
-        .unwrap();
-        let dsn = build_dsn(&ConnectionEndpoint::from(&profile.config));
-        let (mut cmd, file) =
-            PostgresAdapter::build_psql_command(&dsn, &["-w"], &["-c", "SELECT 1"], false).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let service = dir.path().join("pg_service.conf");
-        std::fs::write(
-            &service,
-            "[test]\npassword=wrong-service-password\npassfile=/nonexistent/service-passfile\n",
-        )
-        .unwrap();
-        cmd.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .env("PGGSSENCMODE", "disable")
-            .env("PGSERVICEFILE", service)
-            .env("PGSERVICE", "test")
-            .env("PGPASSWORD", "wrong-environment-password")
-            .env("PGPASSFILE", "/nonexistent/environment-passfile");
-        let path = file.as_ref().unwrap().path.clone();
-
-        // The fixture closes after authentication; it never executes SQL.
-        assert!(
-            PostgresAdapter::collect_output(&mut cmd, file, 5)
-                .await
-                .is_err()
-        );
-
-        assert_eq!(server.join().unwrap(), password);
-        assert!(!path.exists());
-    }
-}
-
-#[tokio::test]
-#[ignore = "requires psql and a loopback listener; no database required"]
-async fn real_libpq_uri_password_overrides_service_and_uri_passfile() {
-    let password = "uri-password-雪#with?delimiters";
+fn password_listener() -> (u16, std::thread::JoinHandle<String>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -402,6 +339,65 @@ async fn real_libpq_uri_password_overrides_service_and_uri_passfile() {
         assert_eq!(supplied.pop(), Some(0));
         String::from_utf8(supplied).unwrap()
     });
+    (port, server)
+}
+
+#[tokio::test]
+#[ignore = "requires psql and a loopback listener; no database required"]
+async fn real_libpq_preserves_special_passwords_and_explicit_precedence() {
+    for password in [
+        "p:a\\ss '日本語'\t",
+        "middle\rcarriage",
+        "last\\",
+        &"long:秘密\\".repeat(1000),
+    ] {
+        let (port, server) = password_listener();
+        let profile = ConnectionProfile::new_postgres(
+            "test",
+            "127.0.0.1",
+            port,
+            "db",
+            "user",
+            password,
+            SslMode::Disable,
+        )
+        .unwrap();
+        let dsn = PostgresEndpoint::Settings(profile.config.as_postgres().unwrap().clone());
+        let (mut cmd, file) =
+            PostgresAdapter::build_psql_command(&dsn, &["-w"], &["-c", "SELECT 1"], false).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let service = dir.path().join("pg_service.conf");
+        std::fs::write(
+            &service,
+            "[test]\npassword=wrong-service-password\npassfile=/nonexistent/service-passfile\n",
+        )
+        .unwrap();
+        cmd.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("PGGSSENCMODE", "disable")
+            .env("PGSERVICEFILE", service)
+            .env("PGSERVICE", "test")
+            .env("PGPASSWORD", "wrong-environment-password")
+            .env("PGPASSFILE", "/nonexistent/environment-passfile");
+        let path = file.as_ref().unwrap().path.clone();
+
+        // The fixture closes after authentication; it never executes SQL.
+        assert!(
+            PostgresAdapter::collect_output(&mut cmd, file, 5)
+                .await
+                .is_err()
+        );
+
+        assert_eq!(server.join().unwrap(), password);
+        assert!(!path.exists());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires psql and a loopback listener; no database required"]
+async fn real_libpq_uri_password_overrides_service_and_uri_passfile() {
+    let password = "uri-password-雪#with?delimiters";
+    let (port, server) = password_listener();
 
     let dir = tempfile::tempdir().unwrap();
     let service = dir.path().join("pg_service.conf");
@@ -414,8 +410,13 @@ async fn real_libpq_uri_password_overrides_service_and_uri_passfile() {
     let dsn = format!(
         "postgresql://user@127.0.0.1:{port}/db?service=test&passfile=%2Fnonexistent%2Furi-passfile&password={encoded_password}&sslmode=disable"
     );
-    let (mut cmd, file) =
-        PostgresAdapter::build_psql_command(&dsn, &["-w"], &["-c", "SELECT 1"], false).unwrap();
+    let (mut cmd, file) = PostgresAdapter::build_psql_command(
+        &PostgresEndpoint::Uri(dsn),
+        &["-w"],
+        &["-c", "SELECT 1"],
+        false,
+    )
+    .unwrap();
     let path = file.as_ref().unwrap().path.clone();
     let args: Vec<_> = cmd
         .as_std()
@@ -438,4 +439,38 @@ async fn real_libpq_uri_password_overrides_service_and_uri_passfile() {
     );
     assert_eq!(server.join().unwrap(), password);
     assert!(!path.exists());
+}
+
+#[tokio::test]
+#[ignore = "requires psql and a loopback listener; no database required"]
+async fn real_libpq_uses_the_existing_passfile_after_an_empty_password_override() {
+    for uri in [
+        "user:obsolete@HOST/db?password=",
+        "user@HOST/db?password=obsolete&password=",
+    ] {
+        let (port, server) = password_listener();
+        let uri = format!(
+            "postgresql://{}&sslmode=disable",
+            uri.replace("HOST", &format!("127.0.0.1:{port}"))
+        );
+        let endpoint = PostgresEndpoint::Uri(uri);
+        let (mut cmd, file) =
+            PostgresAdapter::build_psql_command(&endpoint, &["-w"], &["-c", "SELECT 1"], false)
+                .unwrap();
+
+        assert!(file.is_none());
+        assert!(
+            cmd.as_std()
+                .get_args()
+                .all(|arg| !arg.to_string_lossy().contains("obsolete"))
+        );
+        let existing = Passfile::create("existing-file-password").unwrap();
+        cmd.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("PGGSSENCMODE", "disable")
+            .env("PGPASSFILE", &existing.path);
+
+        let _ = PostgresAdapter::collect_output(&mut cmd, file, 5).await;
+        assert_eq!(server.join().unwrap(), "existing-file-password");
+    }
 }
