@@ -591,7 +591,7 @@ mod tests {
     use super::*;
     use crate::cmd::test_fixtures::{self, DropCounter, DropFlag, NoopRenderer};
     use crate::domain::connection::ConnectionEndpoint;
-    use crate::domain::{ConnectionId, DatabaseMetadata, TableSignatureSnapshot, TableSummary};
+    use crate::domain::{DatabaseMetadata, TableSignatureSnapshot, TableSummary};
     use crate::model::shared::render_output::{
         BrowseLayout, DetailLayout, ExplorerLayout, JsonDetailLayout,
     };
@@ -604,6 +604,8 @@ mod tests {
 
     #[test]
     fn preview_order_expires_on_table_change_reload_ddl_or_connection_activation() {
+        use crate::domain::ConnectionId;
+
         let (tx, _) = mpsc::channel(1);
         let runner = test_fixtures::make_runner(
             Arc::new(MockMetadataProvider::new()),
