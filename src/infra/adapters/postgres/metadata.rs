@@ -382,7 +382,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires PostgreSQL"]
-    async fn metadata_reports_the_connected_database_when_uri_path_is_overridden() {
+    async fn real_libpq_metadata_reports_the_database_selected_by_uri_override() {
         let dsn = std::env::var("SABIQL_TEST_DSN").unwrap_or_else(|_| DEFAULT_TEST_DSN.to_owned());
         let mut url = Url::parse(&dsn).unwrap();
         let actual = urlencoding::decode(url.path().trim_start_matches('/'))
