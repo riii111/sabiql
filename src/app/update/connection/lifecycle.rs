@@ -56,31 +56,37 @@ pub(in crate::update) fn switch_connection(
 
     state.session.clear_mysql_connection_probe();
 
-    if let Some(cached) = state.connection_caches.get(id).cloned() {
+    let fetch_catalog = if let Some(cached) = state.connection_caches.get(id).cloned() {
         restore_cache(state, &cached, &target);
-        state.table_detail_cache.clear();
-        let mut effects = vec![];
-        if state.session.effective_user().is_none() {
-            let run_id = state.session.begin_effective_user_fetch();
-            effects.push(Effect::FetchEffectiveUser {
-                endpoint: Arc::clone(endpoint),
-                run_id,
-            });
+        match endpoint.engine() {
+            DatabaseType::PostgreSQL => cached.metadata.is_none(),
+            DatabaseType::SQLite | DatabaseType::MySQL => false,
         }
-        termination_effects(&state.query, effects)
     } else {
-        // No cache: reset and fetch metadata
         reset_for_new_connection(state, &target);
+        true
+    };
+    state.table_detail_cache.clear();
+
+    let effects = if fetch_catalog {
         let run_id = state.session.begin_connecting();
-        state.table_detail_cache.clear();
-        termination_effects(
-            &state.query,
-            vec![Effect::FetchMetadata {
-                endpoint: Arc::clone(endpoint),
-                run_id,
-            }],
-        )
-    }
+        vec![Effect::FetchMetadata {
+            endpoint: Arc::clone(endpoint),
+            run_id,
+        }]
+    } else {
+        match endpoint.engine() {
+            DatabaseType::PostgreSQL if state.session.effective_user().is_none() => {
+                let run_id = state.session.begin_effective_user_fetch();
+                vec![Effect::FetchEffectiveUser {
+                    endpoint: Arc::clone(endpoint),
+                    run_id,
+                }]
+            }
+            DatabaseType::PostgreSQL | DatabaseType::SQLite | DatabaseType::MySQL => vec![],
+        }
+    };
+    termination_effects(&state.query, effects)
 }
 
 pub(in crate::update) fn mysql_connection_probed(
@@ -634,7 +640,7 @@ mod tests {
         }
 
         #[test]
-        fn restores_cached_state_when_available() {
+        fn restores_navigation_and_fetches_missing_postgres_metadata() {
             let mut state = AppState::new("test".to_string());
             let target_id = ConnectionId::new();
 
@@ -646,7 +652,11 @@ mod tests {
             state.connection_caches.insert(target_id.clone(), cached);
 
             let target = create_postgres_switch_target(&target_id, "cached_db");
-            switch_connection(&mut state, target);
+            let effects = switch_connection(&mut state, target);
+            assert!(matches!(
+                effects.as_slice(),
+                [Effect::CancelTrackedTasks, Effect::FetchMetadata { .. }]
+            ));
 
             assert_eq!(state.ui.explorer_selected(), 42);
             assert_eq!(state.ui.inspector_tab, InspectorTab::ForeignKeys);
@@ -654,7 +664,10 @@ mod tests {
                 state.session.active_database_type(),
                 Some(DatabaseType::PostgreSQL)
             );
-            assert_eq!(state.session.connection_state(), ConnectionState::Connected);
+            assert_eq!(
+                state.session.connection_state(),
+                ConnectionState::Connecting
+            );
         }
 
         #[test]
@@ -680,6 +693,7 @@ mod tests {
             let cached = ConnectionCache {
                 explorer_selected: 42,
                 inspector_tab: InspectorTab::Ddl,
+                metadata: Some(Arc::new(DatabaseMetadata::new("sqlite".into()))),
                 ..Default::default()
             };
             state.connection_caches.insert(target_id.clone(), cached);
@@ -689,7 +703,8 @@ mod tests {
                 name: "app.db".to_string(),
                 endpoint: endpoint::sqlite("sqlite:///tmp/app.db"),
             };
-            switch_connection(&mut state, target);
+            let effects = switch_connection(&mut state, target);
+            assert!(matches!(effects.as_slice(), [Effect::CancelTrackedTasks]));
 
             assert_eq!(state.ui.inspector_tab, InspectorTab::Ddl);
         }
