@@ -511,9 +511,11 @@ impl PostgresAdapter {
         let mut pending = RefreshScope::None;
         let mut savepoints: Vec<(String, RefreshScope)> = Vec::new();
 
-        for (mut sql, output) in statements.into_iter().zip(segments) {
-            if output.is_empty() {
-                continue;
+        let mut completed = statements.into_iter().zip(segments).peekable();
+        while let Some((mut sql, output)) = completed.next() {
+            // A following marker proves even a zero-column result completed.
+            if output.is_empty() && completed.peek().is_none() {
+                break;
             }
             let statement = sql;
             let mut words =
@@ -558,13 +560,14 @@ impl PostgresAdapter {
                     let scope = match first.as_str() {
                         // RETURNING produces CSV instead of a completion tag.
                         "insert" | "update" | "delete" | "merge" => RefreshScope::Data,
-                        "with" => Self::parse_aggregate_command_tag(output, statement).map_or_else(
-                            || match statement_classifier::classify(statement) {
-                                StatementKind::Select => RefreshScope::None,
-                                _ => RefreshScope::Data,
-                            },
-                            |tag| tag.refresh_scope(),
-                        ),
+                        "with" => match statement_classifier::classify(statement) {
+                            StatementKind::Select => RefreshScope::None,
+                            StatementKind::Other => {
+                                Self::parse_aggregate_command_tag(output, statement)
+                                    .map_or(RefreshScope::Data, |tag| tag.refresh_scope())
+                            }
+                            _ => RefreshScope::Data,
+                        },
                         "select" | "values" | "table" if !output.starts_with("SELECT ") => {
                             RefreshScope::None
                         }

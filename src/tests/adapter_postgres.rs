@@ -279,8 +279,8 @@ mod multi_statement_boundaries {
                 for (statements, expected) in [
                     (format!("CREATE TABLE {relation}(v int); SELECT 1; COMMIT"), RefreshScope::Metadata),
                     (format!("INSERT INTO {relation} VALUES (7); SELECT 1; COMMIT"), RefreshScope::Data),
-                    (format!("WITH changed AS (INSERT INTO {relation} VALUES (10) RETURNING v) SELECT v FROM changed; COMMIT"), RefreshScope::Data),
-                    ("WITH x AS (SELECT 1 AS n) SELECT n FROM x; COMMIT".into(), RefreshScope::None),
+                    (format!("WITH changed AS (INSERT INTO {relation} VALUES (10) RETURNING v) SELECT FROM changed; COMMIT"), RefreshScope::Data),
+                    (r#"WITH x AS (SELECT 1 AS n) SELECT 'UPDATE 1' AS "CREATE TABLE" FROM x; COMMIT"#.into(), RefreshScope::None),
                     (format!("COMMIT; BEGIN; INSERT INTO {relation} VALUES (8)"), RefreshScope::None),
                     (format!("SAVEPOINT before_insert; INSERT INTO {relation} VALUES (9); ROLLBACK TO before_insert; COMMIT"), RefreshScope::None),
                 ] {
