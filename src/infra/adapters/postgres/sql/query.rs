@@ -95,7 +95,7 @@ impl PostgresAdapter {
 
     pub(in crate::adapters::postgres) fn metadata_query() -> String {
         format!(
-            "SELECT json_build_object('schemas', ({schemas}), 'tables', ({tables}), 'effective_user', current_user)",
+            "SELECT json_build_object('database_name', current_database(), 'schemas', ({schemas}), 'tables', ({tables}), 'effective_user', current_user)",
             schemas = Self::schemas_query().trim(),
             tables = Self::tables_query().trim(),
         )
