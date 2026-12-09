@@ -1,7 +1,7 @@
 use crate::app::ports::outbound::DbOperationError;
 use crate::domain::{
-    Column, ColumnAttributes, FkAction, ForeignKey, Index, IndexAttributes, IndexType, RlsCommand,
-    RlsInfo, RlsPolicy, Schema, TableSignature, TableSummary, Trigger,
+    Column, ColumnAttributes, DatabaseMetadata, FkAction, ForeignKey, Index, IndexAttributes,
+    IndexType, RlsCommand, RlsInfo, RlsPolicy, Schema, TableSignature, TableSummary, Trigger,
 };
 
 use super::super::super::PostgresAdapter;
@@ -208,22 +208,46 @@ impl TryFrom<RawRls> for RlsInfo {
 }
 
 impl PostgresAdapter {
-    pub(in crate::adapters::postgres) fn parse_tables(
+    pub(in crate::adapters::postgres) fn parse_metadata(
         json: &str,
-    ) -> Result<Vec<TableSummary>, DbOperationError> {
+    ) -> Result<DatabaseMetadata, DbOperationError> {
+        #[derive(serde::Deserialize)]
+        struct RawSchema {
+            name: String,
+        }
         #[derive(serde::Deserialize)]
         struct RawTable {
             schema: String,
             name: String,
             row_count_estimate: Option<i64>,
         }
+        #[derive(serde::Deserialize)]
+        struct Catalog {
+            database_name: String,
+            schemas: Vec<RawSchema>,
+            tables: Vec<RawTable>,
+            effective_user: Option<String>,
+        }
 
-        let raw: Vec<RawTable> = serde_json::from_str(json)?;
-
-        Ok(raw
+        let catalog: Catalog = serde_json::from_str(json)?;
+        let mut metadata = DatabaseMetadata::new(catalog.database_name);
+        metadata.schemas = catalog
+            .schemas
+            .into_iter()
+            .map(|s| Schema::new(s.name))
+            .collect();
+        metadata.table_summaries = catalog
+            .tables
             .into_iter()
             .map(|t| TableSummary::new(t.schema, t.name, t.row_count_estimate))
-            .collect())
+            .collect();
+        metadata.effective_user = catalog
+            .effective_user
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Ok(metadata)
     }
 
     pub(in crate::adapters::postgres) fn parse_table_signatures(
@@ -246,19 +270,6 @@ impl PostgresAdapter {
                 signature: t.signature,
             })
             .collect())
-    }
-
-    pub(in crate::adapters::postgres) fn parse_schemas(
-        json: &str,
-    ) -> Result<Vec<Schema>, DbOperationError> {
-        #[derive(serde::Deserialize)]
-        struct RawSchema {
-            name: String,
-        }
-
-        let raw: Vec<RawSchema> = serde_json::from_str(json)?;
-
-        Ok(raw.into_iter().map(|s| Schema::new(s.name)).collect())
     }
 
     pub(in crate::adapters::postgres) fn parse_table_detail_combined(
@@ -382,48 +393,6 @@ mod tests {
             let json = r#"[{"schema": "public", "name": "users"}]"#;
             let result = PostgresAdapter::parse_table_signatures(json);
             assert!(matches!(result, Err(DbOperationError::QueryFailed(_))));
-        }
-    }
-
-    mod schema_parsing {
-        use super::*;
-
-        #[test]
-        fn valid_multiple_schemas_parse_in_order() {
-            let json = r#"[{"name": "public"}, {"name": "auth"}, {"name": "custom"}]"#;
-            let result = PostgresAdapter::parse_schemas(json).unwrap();
-
-            assert_eq!(result.len(), 3);
-            assert_eq!(result[0].name, "public");
-            assert_eq!(result[1].name, "auth");
-            assert_eq!(result[2].name, "custom");
-        }
-
-        #[test]
-        fn malformed_json_returns_invalid_json_error() {
-            let result = PostgresAdapter::parse_schemas("{not valid json}");
-            assert!(matches!(result, Err(DbOperationError::QueryFailed(_))));
-        }
-
-        #[test]
-        fn missing_name_field_returns_error() {
-            let json = r"[{}]";
-            let result = PostgresAdapter::parse_schemas(json);
-            assert!(matches!(result, Err(DbOperationError::QueryFailed(_))));
-        }
-
-        #[test]
-        fn wrong_structure_returns_error() {
-            let json = r#"["public", "auth"]"#;
-            let result = PostgresAdapter::parse_schemas(json);
-            assert!(matches!(result, Err(DbOperationError::QueryFailed(_))));
-        }
-
-        #[test]
-        fn empty_array_returns_empty_schema_vec() {
-            let json = r"[]";
-            let result = PostgresAdapter::parse_schemas(json).unwrap();
-            assert!(result.is_empty());
         }
     }
 

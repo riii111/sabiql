@@ -2,17 +2,22 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
 
 pub(super) const CONFIG_FILE_NAME: &str = "connections.toml";
 
 static WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
-static CONFIG_FILE_LOCK: Mutex<()> = Mutex::new(());
 
-pub(super) fn lock() -> MutexGuard<'static, ()> {
-    CONFIG_FILE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+// The config itself is replaced by rename, so lock a stable sibling instead.
+pub(super) fn lock(config_dir: &Path) -> std::io::Result<File> {
+    fs::create_dir_all(config_dir)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(config_dir.join(".connections.lock"))?;
+    file.lock()?;
+    Ok(file)
 }
 
 pub(super) fn get_config_dir() -> Result<PathBuf, std::io::Error> {
