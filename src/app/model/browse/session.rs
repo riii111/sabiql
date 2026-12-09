@@ -535,6 +535,10 @@ impl BrowseSession {
         self.metadata_run.begin()
     }
 
+    pub(crate) fn metadata_generation(&self) -> u64 {
+        self.metadata_run.last_id()
+    }
+
     pub fn is_current_metadata_run(&self, run_id: u64) -> bool {
         self.metadata_run.is_current(run_id)
     }
@@ -821,10 +825,6 @@ mod test_support {
                     self.table_detail_state,
                     TableDetailState::Loaded(_) | TableDetailState::Error(_)
                 )
-        }
-
-        pub(crate) fn metadata_generation(&self) -> u64 {
-            self.metadata_run.last_id()
         }
 
         pub(crate) fn mark_probe_connected(&mut self) {

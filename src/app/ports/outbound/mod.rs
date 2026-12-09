@@ -32,7 +32,7 @@ pub use er_exporter::{ErDiagramExporter, ErExportError, ErExportResult};
 pub use folder_opener::FolderOpener;
 pub use metadata::MetadataProvider;
 pub use mysql_connection_probe::{MySqlConnectionProbe, MySqlConnectionProbeResult};
-pub use query_executor::QueryExecutor;
+pub use query_executor::{PreviewPage, QueryExecutor};
 pub use query_history::{QueryHistoryError, QueryHistoryStore};
 pub use renderer::{CellDetailViewport, RenderError, RenderOutput, RenderResult, Renderer};
 pub use service_file::{PgServiceEntryReader, ServiceFileContents, ServiceFileError};
