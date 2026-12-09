@@ -160,16 +160,21 @@ impl ConnectionSetup {
             Self::render_dsn_preview(frame, chunks[field_count + 1], &preview_lines, theme);
         }
 
+        let field_hint = match form_state.focused_field() {
+            ConnectionField::ServerPublicKeyPath => {
+                "Local file containing the server's RSA public key"
+            }
+            ConnectionField::GetServerPublicKey => "Fetch the RSA public key from the MySQL server",
+            _ => "Note: Passwords use the OS secret store when supported",
+        };
         let notice = if form_state.cleartext_auth_plugin_enabled() {
             vec![
                 Line::from("Note: password is sent via mysql_clear_password"),
                 Line::from("TLS required: REQUIRED, VERIFY_CA, or VERIFY_IDENTITY"),
-                Line::from("Note: Passwords use the OS secret store when supported"),
+                Line::from(field_hint),
             ]
         } else {
-            vec![Line::from(
-                "Note: Passwords use the OS secret store when supported",
-            )]
+            vec![Line::from(field_hint)]
         };
         let notice_para =
             Paragraph::new(notice).style(Style::default().fg(theme.component.feedback.note_text));

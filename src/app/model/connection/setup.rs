@@ -127,8 +127,8 @@ impl ConnectionField {
             Self::SslCa => "CA Path:",
             Self::SslCert => "Cert Path:",
             Self::SslKey => "Key Path:",
-            Self::ServerPublicKeyPath => "Server Key:",
-            Self::GetServerPublicKey => "Get Server:",
+            Self::ServerPublicKeyPath => "RSA file:",
+            Self::GetServerPublicKey => "Fetch key:",
         }
     }
 }
@@ -854,6 +854,11 @@ mod tests {
         fn server_public_key_retrieval_dropdown_updates_config() {
             let mut state = ConnectionSetupState::default();
             state.set_database_type(DatabaseType::MySQL);
+            let ConnectionConfig::MySQL(config) = state.to_connection_config().unwrap() else {
+                panic!("expected MySQL config");
+            };
+            assert!(!config.get_server_public_key);
+
             state.focused_field = ConnectionField::GetServerPublicKey;
             state.toggle_focused_dropdown();
             state.dropdown_next();
