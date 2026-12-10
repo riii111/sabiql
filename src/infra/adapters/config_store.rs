@@ -11,7 +11,7 @@ use super::app_config_file::{
 use crate::app::model::shared::settings::{ClipboardBackend, IconMode, KeymapPreset};
 use crate::app::model::shared::theme_id::ThemeId;
 use crate::app::ports::outbound::connection_store::{
-    ConnectionStore, ConnectionStoreError, PasswordUpdate, StoredProfile,
+    ConnectionStore, ConnectionStoreError, PasswordUpdate, SecretStoreFailure, StoredProfile,
 };
 use crate::app::ports::outbound::{self, AppSettings, SettingsStoreError};
 use crate::config::{
@@ -63,12 +63,12 @@ impl TomlConfigStore {
         config_file_path(&self.config_dir)
     }
 
-    pub fn load_settings(&self) -> Result<AppSettings, SettingsStoreError> {
+    pub fn load_settings(&self) -> AppSettings {
         // Unreadable settings fall back to defaults so a broken file still lets the app start.
         self.read::<SettingsStoreError>()
             .ok()
             .flatten()
-            .map_or_else(|| Ok(AppSettings::default()), app_settings)
+            .map_or_default(app_settings)
     }
 
     fn read<E: ConfigFileError>(&self) -> Result<Option<ConnectionConfigFile>, E> {
@@ -124,7 +124,7 @@ impl TomlConfigStore {
     fn password_for_entry(
         &self,
         entry: &ConnectionConfigEntry,
-    ) -> Result<String, ConnectionStoreError> {
+    ) -> Result<String, SecretStoreFailure> {
         if entry.password().is_none() {
             return Ok(String::new());
         }
@@ -188,11 +188,16 @@ impl ConnectionStore for TomlConfigStore {
             .as_ref()
             .and_then(|entry| entry.password_ref.clone());
         let mut new_ref = None;
-        let keep_reference = if let PasswordUpdate::KeepStored(expected) = password_update {
+        let expected = match &password_update {
+            PasswordUpdate::KeepStored(reference) => Some(reference.as_deref()),
+            PasswordUpdate::Unreadable { reference, .. } => Some(Some(reference.as_str())),
+            PasswordUpdate::UseInput => None,
+        };
+        let keep_reference = if let Some(expected) = expected {
             let previous = existing
                 .as_ref()
                 .ok_or(ConnectionStoreError::ConcurrentModification)?;
-            if expected != old_ref
+            if expected != old_ref.as_deref()
                 || (old_ref.is_none()
                     && previous
                         .password()
@@ -202,6 +207,10 @@ impl ConnectionStore for TomlConfigStore {
                 return Err(ConnectionStoreError::ConcurrentModification);
             }
             Self::password(profile).is_some()
+                && !matches!(
+                    password_update,
+                    PasswordUpdate::Unreadable { edited: true, .. }
+                )
         } else {
             false
         };
@@ -249,11 +258,17 @@ impl ConnectionStore for TomlConfigStore {
         }
         if entry.password_ref != old_ref
             && let Some(reference) = old_ref
-            && let Err(error) = self.delete_secret(&reference)
         {
-            // The delete may have committed before its acknowledgement was lost.
-            // Keep the committed reference and replacement secret; rollback could lose both.
-            return Err(ConnectionStoreError::CleanupIncomplete(error.into()));
+            if entry.password_ref.is_none()
+                && let PasswordUpdate::Unreadable { reason, .. } = password_update
+            {
+                return Err(ConnectionStoreError::CleanupIncomplete(reason));
+            }
+            if let Err(error) = self.delete_secret(&reference) {
+                // The delete may have committed before its acknowledgement was lost.
+                // Keep the committed reference and replacement secret; rollback could lose both.
+                return Err(ConnectionStoreError::CleanupIncomplete(error.into()));
+            }
         }
         Ok(())
     }
@@ -268,13 +283,17 @@ impl ConnectionStore for TomlConfigStore {
             .iter()
             .find(|entry| entry.id == id.as_str())
             .map(|entry| {
-                let password = self.password_for_entry(entry)?;
+                let (password, password_read_failure) = match self.password_for_entry(entry) {
+                    Ok(password) => (password, None),
+                    Err(reason) => (String::new(), Some(reason)),
+                };
                 let profile = entry
                     .to_profile_with_password(password)
                     .map_err(ConnectionStoreError::InvalidProfile)?;
                 Ok(StoredProfile {
                     profile,
                     credential_revision: entry.password_ref.clone(),
+                    password_read_failure,
                 })
             })
             .transpose()
@@ -359,22 +378,13 @@ impl outbound::SettingsStore for TomlConfigStore {
     }
 }
 
-fn app_settings(config: ConnectionConfigFile) -> Result<AppSettings, SettingsStoreError> {
-    let clipboard_backend = config
-        .clipboard_backend
-        .as_deref()
-        .map(|value| {
-            ClipboardBackend::from_config_value(value).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "clipboard_backend must be auto, native or osc52",
-                )
-            })
-        })
-        .transpose()?
-        .unwrap_or_default();
-    Ok(AppSettings {
-        clipboard_backend,
+fn app_settings(config: ConnectionConfigFile) -> AppSettings {
+    AppSettings {
+        clipboard_backend: config
+            .clipboard_backend
+            .as_deref()
+            .and_then(ClipboardBackend::from_config_value)
+            .unwrap_or_default(),
         icon_mode: config
             .icon_mode
             .as_deref()
@@ -390,7 +400,7 @@ fn app_settings(config: ConnectionConfigFile) -> Result<AppSettings, SettingsSto
             .as_deref()
             .and_then(KeymapPreset::from_config_value)
             .unwrap_or(KeymapPreset::Default),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -1277,9 +1287,46 @@ password_ref = "connection:same"
             secret_store.get_error(SecretStoreError::OperationFailed);
 
             assert_eq!(store.list_profiles().unwrap()[0].id, profile.id);
-            let result = store.find_by_id(&profile.id);
+            let selected = store.find_by_id(&profile.id).unwrap().unwrap();
+            assert_eq!(selected.profile.config.as_postgres().unwrap().password, "");
+            let reason = selected.password_read_failure.unwrap();
+            let reference = selected.credential_revision.unwrap();
+            let mut edited = selected.profile;
+            edited.name = ConnectionName::new("Renamed").unwrap();
+            secret_store.state.lock().unwrap().calls.clear();
 
-            assert!(matches!(result, Err(ConnectionStoreError::SecretStore(_))));
+            store
+                .save(
+                    &edited,
+                    PasswordUpdate::Unreadable {
+                        reference: reference.clone(),
+                        reason,
+                        edited: false,
+                    },
+                )
+                .unwrap();
+            assert_eq!(stored_reference(&store), reference);
+            let result = store.save(
+                &edited,
+                PasswordUpdate::Unreadable {
+                    reference,
+                    reason,
+                    edited: true,
+                },
+            );
+            assert!(matches!(
+                result,
+                Err(ConnectionStoreError::CleanupIncomplete(_))
+            ));
+            assert!(
+                store
+                    .find_by_id(&edited.id)
+                    .unwrap()
+                    .unwrap()
+                    .credential_revision
+                    .is_none()
+            );
+            assert!(secret_store.state.lock().unwrap().calls.is_empty());
         }
 
         #[test]
@@ -1383,7 +1430,6 @@ ssl_mode = "prefer"
     }
     mod responsiveness {
         use super::*;
-        use crate::app::ports::outbound::connection_store::SecretStoreFailure;
         use std::sync::mpsc;
         use std::time::Duration;
 
@@ -1522,7 +1568,7 @@ ssl_mode = "prefer"
             assert!(writer.wait().unwrap().success());
 
             let reopened = store_with_secret_store(&temp, secrets);
-            assert_eq!(reopened.load_settings().unwrap().theme_id, ThemeId::Light);
+            assert_eq!(reopened.load_settings().theme_id, ThemeId::Light);
             let saved = reopened.find_by_id(&profile.id).unwrap().unwrap();
             assert_eq!(
                 saved.profile.config.as_postgres().unwrap().password,
@@ -1554,7 +1600,14 @@ ssl_mode = "prefer"
                     }),
                 };
                 let worker = std::thread::spawn(move || match operation {
-                    "get" => store.find_by_id(&profile.id).map(|_| ()),
+                    "get" => {
+                        let loaded = store.find_by_id(&profile.id)?.unwrap();
+                        assert_eq!(
+                            loaded.password_read_failure,
+                            Some(SecretStoreFailure::TimedOut)
+                        );
+                        Ok(())
+                    }
                     "set" => store.save(&profile, PasswordUpdate::UseInput),
                     _ => store.delete(&profile.id),
                 });
@@ -1591,12 +1644,16 @@ ssl_mode = "prefer"
                     ));
                     assert!(config.connections.is_empty());
                 } else {
-                    assert!(matches!(
-                        result,
-                        Err(ConnectionStoreError::SecretStore(
-                            SecretStoreFailure::TimedOut
-                        ))
-                    ));
+                    if operation == "get" {
+                        result.unwrap();
+                    } else {
+                        assert!(matches!(
+                            result,
+                            Err(ConnectionStoreError::SecretStore(
+                                SecretStoreFailure::TimedOut
+                            ))
+                        ));
+                    }
                     assert_eq!(
                         config.connections[0].password_ref.as_deref(),
                         Some(reference.as_str())
@@ -1772,6 +1829,7 @@ mod settings_tests {
     #[rstest::rstest]
     #[case(None, ClipboardBackend::Auto)]
     #[case(Some("auto"), ClipboardBackend::Auto)]
+    #[case(Some("tmux"), ClipboardBackend::Auto)]
     #[case(Some("native"), ClipboardBackend::Native)]
     #[case(Some("osc52"), ClipboardBackend::Osc52)]
     fn clipboard_settings_survive_restart_without_version_upgrade(
@@ -1786,13 +1844,13 @@ mod settings_tests {
         )
         .unwrap();
         let store = TomlConfigStore::with_config_dir(dir.path().to_path_buf());
-        let mut settings = store.load_settings().unwrap();
+        let mut settings = store.load_settings();
         assert_eq!(settings.clipboard_backend, expected);
         settings.clipboard_backend = ClipboardBackend::Osc52;
         store.save(settings).unwrap();
         let restarted = TomlConfigStore::with_config_dir(dir.path().to_path_buf());
         assert_eq!(
-            restarted.load_settings().unwrap().clipboard_backend,
+            restarted.load_settings().clipboard_backend,
             ClipboardBackend::Osc52
         );
         let config: ConnectionConfigFile =
@@ -1802,24 +1860,11 @@ mod settings_tests {
     }
 
     #[test]
-    fn unknown_clipboard_backend_is_rejected() {
-        let dir = TempDir::new().unwrap();
-        fs::write(
-            dir.path().join(CONFIG_FILE_NAME),
-            "version = 3\nclipboard_backend = \"invalid\"\nconnections = []\n",
-        )
-        .unwrap();
-        let store = TomlConfigStore::with_config_dir(dir.path().to_path_buf());
-
-        assert!(store.load_settings().is_err());
-    }
-
-    #[test]
     fn missing_file_returns_default_settings() {
         let temp_dir = TempDir::new().unwrap();
         let store = TomlConfigStore::with_config_dir(temp_dir.path().to_path_buf());
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
 
         assert_eq!(settings.icon_mode, IconMode::Unicode);
         assert_eq!(settings.theme_id, ThemeId::Default);
@@ -1840,7 +1885,7 @@ mod settings_tests {
             })
             .unwrap();
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
         assert_eq!(settings.icon_mode, IconMode::NerdFont);
         assert_eq!(settings.theme_id, ThemeId::Light);
         assert_eq!(settings.keymap_preset, KeymapPreset::Ide);
@@ -1889,7 +1934,7 @@ ssl_mode = "prefer"
         fs::write(temp_dir.path().join(CONFIG_FILE_NAME), "not = [").unwrap();
         let store = TomlConfigStore::with_config_dir(temp_dir.path().to_path_buf());
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
 
         assert_eq!(settings.theme_id, ThemeId::Default);
         assert_eq!(settings.keymap_preset, KeymapPreset::Default);
@@ -1905,7 +1950,7 @@ ssl_mode = "prefer"
         .unwrap();
         let store = TomlConfigStore::with_config_dir(temp_dir.path().to_path_buf());
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
 
         assert_eq!(settings.theme_id, ThemeId::Default);
         assert_eq!(settings.keymap_preset, KeymapPreset::Default);
@@ -1921,7 +1966,7 @@ ssl_mode = "prefer"
         .unwrap();
         let store = TomlConfigStore::with_config_dir(temp_dir.path().to_path_buf());
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
 
         assert_eq!(settings.icon_mode, IconMode::Unicode);
         assert_eq!(settings.theme_id, ThemeId::Default);
@@ -1942,7 +1987,7 @@ ssl_mode = "prefer"
             )
             .unwrap();
 
-            assert_eq!(store.load_settings().unwrap().icon_mode, mode);
+            assert_eq!(store.load_settings().icon_mode, mode);
         }
     }
 
@@ -1956,7 +2001,7 @@ ssl_mode = "prefer"
         .unwrap();
         let store = TomlConfigStore::with_config_dir(temp_dir.path().to_path_buf());
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
 
         assert_eq!(settings.keymap_preset, KeymapPreset::Default);
     }

@@ -242,6 +242,20 @@ impl ConnectionSetupState {
         self.get_server_public_key
     }
 
+    pub fn password_storage_hint(&self) -> &'static str {
+        match &self.password_update {
+            PasswordUpdate::Unreadable { edited: false, .. } => {
+                "Keeping saved password. Backspace in Password to unlink."
+            }
+            PasswordUpdate::Unreadable { edited: true, .. }
+                if self.password.content().is_empty() =>
+            {
+                "Saving will unlink the stored password."
+            }
+            _ => "Note: Passwords use the OS secret store when supported",
+        }
+    }
+
     pub fn focused_field(&self) -> ConnectionField {
         self.focused_field
     }

@@ -51,6 +51,7 @@ fn uri_password_is_absent_from_argv_and_uses_a_temporary_passfile() {
             .map(|value| value.to_string_lossy().into_owned())
             .collect();
 
+        assert!(args.iter().any(|arg| arg == "-w"));
         assert!(args[0].starts_with(&format!(
             "{scheme}://user@localhost/db{query}{separator}password=&passfile="
         )));
@@ -340,7 +341,7 @@ async fn real_libpq_preserves_special_passwords_and_explicit_precedence() {
         .unwrap();
         let dsn = PostgresEndpoint::Settings(profile.config.as_postgres().unwrap().clone());
         let (mut cmd, file) =
-            PostgresAdapter::build_psql_command(&dsn, &["-w"], &["-c", "SELECT 1"], false).unwrap();
+            PostgresAdapter::build_psql_command(&dsn, &[], &["-c", "SELECT 1"], false).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let service = dir.path().join("pg_service.conf");
         std::fs::write(
@@ -397,7 +398,7 @@ async fn real_libpq_uri_password_overrides_service_and_uri_passfile(
     };
     let (mut cmd, file) = PostgresAdapter::build_psql_command(
         &PostgresEndpoint::Uri(dsn),
-        &["-w"],
+        &[],
         &["-c", "SELECT 1"],
         false,
     )
@@ -441,7 +442,7 @@ async fn real_libpq_uses_the_existing_passfile_after_an_empty_password_override(
         );
         let endpoint = PostgresEndpoint::Uri(uri);
         let (mut cmd, file) =
-            PostgresAdapter::build_psql_command(&endpoint, &["-w"], &["-c", "SELECT 1"], false)
+            PostgresAdapter::build_psql_command(&endpoint, &[], &["-c", "SELECT 1"], false)
                 .unwrap();
 
         assert!(file.is_none());

@@ -1,9 +1,7 @@
 use sabiql_app::domain::connection::{ConnectionId, ConnectionProfile};
 use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::input_mode::InputMode;
-use sabiql_app::ports::outbound::connection_store::{
-    PasswordUpdate, SecretStoreFailure, StoredProfile,
-};
+use sabiql_app::ports::outbound::connection_store::{PasswordUpdate, StoredProfile};
 use sabiql_app::ports::outbound::{
     ConnectionStore, ConnectionStoreError, PgServiceEntryReader, ServiceFileContents,
     ServiceFileError,
@@ -39,8 +37,6 @@ impl PgServiceEntryReader for NoServices {
 #[test]
 fn failed_saved_credentials_stop_startup_without_first_run_or_secret_echo() {
     for error in [
-        ConnectionStoreError::SecretStore(SecretStoreFailure::Unavailable),
-        ConnectionStoreError::SecretStore(SecretStoreFailure::TimedOut),
         ConnectionStoreError::DuplicatePasswordReference("synthetic-secret".into()),
         ConnectionStoreError::VersionMismatch {
             found: 99,
@@ -60,8 +56,8 @@ fn failed_saved_credentials_stop_startup_without_first_run_or_secret_echo() {
 #[test]
 fn cli_target_survives_saved_connection_failure_without_first_run() {
     let mut state = AppState::new("fixture".into());
-    let store = Store(Err(ConnectionStoreError::SecretStore(
-        SecretStoreFailure::Unavailable,
+    let store = Store(Err(ConnectionStoreError::DuplicatePasswordReference(
+        "shared".into(),
     )));
     initialize_connection_list(&mut state, true, &store, &NoServices).unwrap();
     assert_ne!(state.modal.active_mode(), InputMode::ConnectionSetup);
