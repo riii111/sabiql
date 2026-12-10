@@ -1,6 +1,6 @@
 use crate::domain::connection::ConnectionProfile;
 use crate::model::connection::list::ProfileLoadPurpose;
-use crate::ports::outbound::connection_store::StoredProfile;
+use crate::ports::outbound::connection_store::{PasswordUpdate, StoredProfile};
 use crate::update::action::ConnectionTarget;
 use std::time::Instant;
 
@@ -155,12 +155,27 @@ pub(in crate::update) fn profile_loaded(
         }
     };
     match purpose {
-        ProfileLoadPurpose::Edit => super::setup::connection_edit_loaded(
-            state,
-            &profile.profile,
-            profile.credential_revision,
-        ),
+        ProfileLoadPurpose::Edit => {
+            let update = match (profile.credential_revision, profile.password_read_failure) {
+                (Some(reference), Some(reason)) => {
+                    state.messages.set_error(reason.to_string());
+                    PasswordUpdate::Unreadable {
+                        reference,
+                        reason,
+                        edited: false,
+                    }
+                }
+                (revision, _) => PasswordUpdate::KeepStored(revision),
+            };
+            super::setup::connection_edit_loaded(state, &profile.profile, update)
+        }
         ProfileLoadPurpose::Connect => {
+            if let Some(reason) = profile.password_read_failure {
+                state
+                    .messages
+                    .set_error(format!("{reason}. Press e to edit this connection."));
+                return vec![];
+            }
             state.modal.set_mode(InputMode::Normal);
             super::lifecycle::switch_connection(
                 state,

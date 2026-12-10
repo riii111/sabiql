@@ -165,7 +165,7 @@ impl ConnectionSetup {
                 "Local file containing the server's RSA public key"
             }
             ConnectionField::GetServerPublicKey => "Fetch the RSA public key from the MySQL server",
-            _ => "Note: Passwords use the OS secret store when supported",
+            _ => form_state.password_storage_hint(),
         };
         let notice = if form_state.cleartext_auth_plugin_enabled() {
             vec![

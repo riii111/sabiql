@@ -357,6 +357,7 @@ mod tests {
                     outcome: Ok(Box::new(StoredProfile {
                         profile,
                         credential_revision: None,
+                        password_read_failure: None,
                     })),
                 },
                 Instant::now(),
@@ -505,6 +506,59 @@ mod tests {
             finish_selected_lookup(&mut state, &effects);
 
             assert_eq!(state.input_mode(), expected_mode);
+        }
+
+        #[test]
+        fn unreadable_password_opens_for_edit_and_backspace_unlinks_the_blank_field() {
+            use crate::model::connection::setup::ConnectionField;
+            use crate::ports::outbound::connection_store::{PasswordUpdate, SecretStoreFailure};
+            use crate::update::action::InputTarget;
+
+            let mut state = AppState::new("test".into());
+            let mut profile = create_test_profile("saved");
+            profile.config.password_mut().unwrap().clear();
+            state.set_connections(vec![profile.clone()]);
+            state.modal.set_mode(InputMode::ConnectionSelector);
+            let effects = load_selected_profile(&mut state, ProfileLoadPurpose::Edit);
+            let [Effect::LoadConnectionProfile { run_id, .. }] = effects.as_slice() else {
+                panic!("expected a saved connection lookup");
+            };
+            let now = Instant::now();
+            route(
+                &mut state,
+                Action::ConnectionProfileLoaded {
+                    run_id: *run_id,
+                    outcome: Ok(Box::new(StoredProfile {
+                        profile,
+                        credential_revision: Some("saved".into()),
+                        password_read_failure: Some(SecretStoreFailure::AccessDenied),
+                    })),
+                },
+                now,
+            );
+
+            assert_eq!(state.input_mode(), InputMode::ConnectionSetup);
+            assert!(state.messages.last_error().unwrap().contains("locked"));
+            assert!(matches!(
+                state.connection_setup.password_update,
+                PasswordUpdate::Unreadable { edited: false, .. }
+            ));
+            state.connection_setup.focused_field = ConnectionField::Password;
+            route(
+                &mut state,
+                Action::TextBackspace {
+                    target: InputTarget::ConnectionSetup,
+                },
+                now,
+            );
+            let effects = route(&mut state, Action::ConnectionSetupSave, now);
+            assert!(effects.iter().any(|effect| matches!(
+                effect,
+                Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::Unreadable { edited: true, .. },
+                    ..
+                }
+            )));
         }
 
         #[test]

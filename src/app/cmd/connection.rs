@@ -148,6 +148,9 @@ fn current_password(
         .find_by_id(id)?
         .filter(|stored| stored.credential_revision.as_deref() == Some(reference))
         .ok_or(ConnectionStoreError::ConcurrentModification)?;
+    if let Some(reason) = current.password_read_failure {
+        return Err(ConnectionStoreError::SecretStore(reason));
+    }
     current
         .profile
         .config
@@ -617,6 +620,7 @@ mod tests {
                         )
                         .unwrap(),
                         credential_revision: Some("existing".into()),
+                        password_read_failure: None,
                     }))
                 });
             store

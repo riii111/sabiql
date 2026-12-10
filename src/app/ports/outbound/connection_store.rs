@@ -54,9 +54,6 @@ impl ConnectionStoreError {
         Self::VersionMismatch { found, expected } => format!(
             "Configuration version v{found} is not supported (maximum v{expected}). Update sabiql to a compatible version."
         ),
-        Self::SecretStore(reason) => format!(
-            "Saved connections could not be loaded: {reason}. Check the OS password store, its lock, service and login session; restart sabiql after recovery."
-        ),
         Self::DuplicatePasswordReference(_) =>
             "Saved connections contain duplicate password references. Restore valid references from a trusted backup or correct the configuration before restarting sabiql.".to_string(),
         _ => "Saved connections could not be loaded. Check the configuration and its file permissions, then restart sabiql.".to_string(),
@@ -89,11 +86,17 @@ impl From<toml::de::Error> for ConnectionStoreError {
 pub struct StoredProfile {
     pub profile: ConnectionProfile,
     pub credential_revision: Option<String>,
+    pub password_read_failure: Option<SecretStoreFailure>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum PasswordUpdate {
     KeepStored(Option<String>),
+    Unreadable {
+        reference: String,
+        reason: SecretStoreFailure,
+        edited: bool,
+    },
     UseInput,
 }
 
@@ -105,7 +108,7 @@ pub trait ConnectionStore: Send + Sync {
         password_update: PasswordUpdate,
     ) -> Result<(), ConnectionStoreError>;
 
-    /// Profiles for the selector. Resolve the selected credential with `find_by_id`.
+    /// Profiles for the selector. Read the selected credential and any storage failure with `find_by_id`.
     fn list_profiles(&self) -> Result<Vec<ConnectionProfile>, ConnectionStoreError>;
 
     fn find_by_id(&self, id: &ConnectionId) -> Result<Option<StoredProfile>, ConnectionStoreError>;
