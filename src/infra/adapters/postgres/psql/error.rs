@@ -133,10 +133,6 @@ fn classify_by_sqlstate(sqlstate: &str, details: &str) -> DbOperationError {
 fn classify_by_stderr(details: &str) -> DbOperationError {
     let lower = details.to_lowercase();
 
-    if lower.contains("permission denied") || lower.contains("must be owner of") {
-        return DbOperationError::PermissionDenied(details.to_string());
-    }
-
     if let Some(kind) = connection_failure_kind(&lower) {
         return connection_failed_with_kind(kind, details);
     }
@@ -158,6 +154,10 @@ fn classify_by_stderr(details: &str) -> DbOperationError {
         || lower.contains("the database system is starting up")
     {
         return DbOperationError::ConnectionFailed(details.to_string());
+    }
+
+    if lower.contains("permission denied") || lower.contains("must be owner of") {
+        return DbOperationError::PermissionDenied(details.to_string());
     }
 
     if lower.contains("foreign key constraint")
@@ -388,6 +388,7 @@ mod tests {
             "FATAL:  remaining connection slots are reserved for non-replication superuser connections"
         )]
         #[case(r#"psql: error: connection to server on socket "/tmp/.s.PGSQL.5432" failed: No such file or directory"#)]
+        #[case(r#"psql: error: connection to server on socket "/tmp/.s.PGSQL.5432" failed: Permission denied"#)]
         #[case("FATAL:  too many clients already")]
         #[case("FATAL:  the database system is starting up")]
         fn libpq_preconnect_failures_are_definitive(#[case] stderr: &str) {
