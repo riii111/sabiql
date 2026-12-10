@@ -148,8 +148,9 @@ fn classify_by_stderr(details: &str) -> DbOperationError {
     // libpq 14+ reports connection-establishment failures with a different
     // prefix than older clients. These errors occur before a SQL statement can
     // run, so callers must retain pending edits and staged deletes.
-    if (lower.contains("connection to server ") && lower.contains(" failed:"))
-        || lower.contains("too many clients already")
+    if lower.lines().any(|line| {
+        line.starts_with("psql: error: connection to server ") && line.contains(" failed:")
+    }) || lower.contains("too many clients already")
         || lower.contains("remaining connection slots are reserved")
         || lower.contains("the database system is starting up")
     {
@@ -436,6 +437,10 @@ mod tests {
 
         #[rstest]
         #[case("ERROR:  42501: permission denied for table users", "PermissionDenied")]
+        #[case(
+            r#"ERROR: permission denied for table "connection to server failed:""#,
+            "PermissionDenied"
+        )]
         #[case(
             "ERROR:  25006: cannot execute in a read-only transaction",
             "PermissionDenied"
