@@ -4,15 +4,11 @@ use std::sync::Arc;
 use crate::domain::connection::ServiceEntry;
 
 #[derive(Debug, Clone, thiserror::Error)]
-pub enum ServiceFileError {
-    #[error("Service file not found: {0}")]
-    NotFound(String),
-    #[error("Failed to read {path}: {source}", path = path.display())]
-    ReadAt {
-        path: PathBuf,
-        #[source]
-        source: Arc<std::io::Error>,
-    },
+#[error("Failed to read {path}: {source}", path = path.display())]
+pub struct ServiceFileError {
+    pub path: PathBuf,
+    #[source]
+    pub source: Arc<std::io::Error>,
 }
 
 pub struct ServiceFileContents {

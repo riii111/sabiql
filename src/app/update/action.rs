@@ -269,6 +269,7 @@ pub struct ErDiagramInfo {
 
 #[derive(Debug, Clone)]
 pub struct SavedConnection {
+    pub cleanup_warning: Option<String>,
     pub target: ConnectionTarget,
     pub mysql_lower_case_table_names: Option<u8>,
     pub metadata: Option<Arc<DatabaseMetadata>>,

@@ -156,6 +156,7 @@ fn connection_save_completed(
     now: Instant,
 ) -> Vec<Effect> {
     let SavedConnection {
+        cleanup_warning,
         target,
         mysql_lower_case_table_names,
         metadata,
@@ -171,11 +172,16 @@ fn connection_save_completed(
             .session
             .set_mysql_lower_case_table_names(lower_case_table_names);
     }
-    if endpoint.engine() == DatabaseType::MySQL {
-        return mysql_connection_completion_effects(state, endpoint);
+    let effects = if endpoint.engine() == DatabaseType::MySQL {
+        mysql_connection_completion_effects(state, endpoint)
+    } else {
+        let run_id = state.session.begin_connecting();
+        connection_save_fetch_effects(state, endpoint, run_id, metadata, now)
+    };
+    if let Some(warning) = cleanup_warning {
+        state.messages.set_error(warning);
     }
-    let run_id = state.session.begin_connecting();
-    connection_save_fetch_effects(state, endpoint, run_id, metadata, now)
+    effects
 }
 
 fn connection_save_failed(state: &mut AppState, e: ConnectionSaveError) -> Vec<Effect> {
@@ -746,6 +752,7 @@ mod tests {
                 &Action::ConnectionSaved {
                     run_id,
                     outcome: Ok(SavedConnection {
+                        cleanup_warning: None,
                         target: ConnectionTarget {
                             id: ConnectionId::new(),
                             name: "stale".to_string(),
@@ -781,6 +788,7 @@ mod tests {
                 &Action::ConnectionSaved {
                     run_id: save_run_id,
                     outcome: Ok(SavedConnection {
+                        cleanup_warning: None,
                         target: ConnectionTarget {
                             id: ConnectionId::new(),
                             name: "stale".to_string(),
@@ -1034,6 +1042,7 @@ mod tests {
             let action = Action::ConnectionSaved {
                 run_id,
                 outcome: Ok(SavedConnection {
+                    cleanup_warning: None,
                     target: ConnectionTarget {
                         id: ConnectionId::new(),
                         name: "new_db".to_string(),
@@ -1079,6 +1088,7 @@ mod tests {
             let action = Action::ConnectionSaved {
                 run_id,
                 outcome: Ok(SavedConnection {
+                    cleanup_warning: None,
                     target: ConnectionTarget {
                         id: ConnectionId::new(),
                         name: "new.db".to_string(),
@@ -1161,6 +1171,7 @@ mod tests {
             let action = Action::ConnectionSaved {
                 run_id,
                 outcome: Ok(SavedConnection {
+                    cleanup_warning: None,
                     target: ConnectionTarget {
                         id: saved_id.clone(),
                         name: "new.db".to_string(),
@@ -1188,6 +1199,7 @@ mod tests {
             let action = Action::ConnectionSaved {
                 run_id,
                 outcome: Ok(SavedConnection {
+                    cleanup_warning: None,
                     target: ConnectionTarget {
                         id: ConnectionId::new(),
                         name: "app.db".to_string(),
@@ -1211,6 +1223,7 @@ mod tests {
             let action = Action::ConnectionSaved {
                 run_id,
                 outcome: Ok(SavedConnection {
+                    cleanup_warning: None,
                     target: ConnectionTarget {
                         id: ConnectionId::new(),
                         name: "mysql".to_string(),

@@ -164,6 +164,7 @@ mod tests {
     #[test]
     fn error_categories_discard_underlying_secret_bearing_details() {
         let errors = [
+            (keyring_core::Error::NoEntry, SecretStoreError::NoEntry),
             (
                 keyring_core::Error::NotSupportedByStore("fake secret".into()),
                 SecretStoreError::UnsupportedPlatform,
