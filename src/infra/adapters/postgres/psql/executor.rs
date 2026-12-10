@@ -194,6 +194,7 @@ impl PostgresAdapter {
         };
         cmd.arg(connection);
         cmd.arg("-X")
+            .arg("-w")
             .arg("-v")
             .arg("ON_ERROR_STOP=1")
             .arg("-v")
@@ -1363,7 +1364,7 @@ mod tests {
         #[tokio::test]
         async fn authentication_and_certificate_rejection_stay_normal_errors() {
             let auth = run_fake_write(
-                "printf 'FATAL:  28P01: password authentication failed\\n' >&2; exit 2",
+                "printf 'FATAL: password authentication failed\\n' >&2; exit 2",
                 1,
                 false,
             )

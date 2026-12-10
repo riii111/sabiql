@@ -133,7 +133,14 @@ fn classify_by_sqlstate(sqlstate: &str, details: &str) -> DbOperationError {
 fn classify_by_stderr(details: &str) -> DbOperationError {
     let lower = details.to_lowercase();
 
-    if lower.contains("permission denied") || lower.contains("must be owner of") {
+    let preconnect_reason = lower.lines().find_map(|line| {
+        line.strip_prefix("psql: error: connection to server ")?
+            .split_once(" failed: ")
+            .map(|(_, reason)| reason)
+    });
+    if preconnect_reason != Some("permission denied")
+        && (lower.contains("permission denied") || lower.contains("must be owner of"))
+    {
         return DbOperationError::PermissionDenied(details.to_string());
     }
 
@@ -152,7 +159,7 @@ fn classify_by_stderr(details: &str) -> DbOperationError {
     // libpq 14+ reports connection-establishment failures with a different
     // prefix than older clients. These errors occur before a SQL statement can
     // run, so callers must retain pending edits and staged deletes.
-    if (lower.contains("connection to server at ") && lower.contains(" failed:"))
+    if preconnect_reason.is_some()
         || lower.contains("too many clients already")
         || lower.contains("remaining connection slots are reserved")
         || lower.contains("the database system is starting up")
@@ -387,6 +394,8 @@ mod tests {
         #[case(
             "FATAL:  remaining connection slots are reserved for non-replication superuser connections"
         )]
+        #[case(r#"psql: error: connection to server on socket "/tmp/.s.PGSQL.5432" failed: No such file or directory"#)]
+        #[case(r#"psql: error: connection to server on socket "/tmp/.s.PGSQL.5432" failed: Permission denied"#)]
         #[case("FATAL:  too many clients already")]
         #[case("FATAL:  the database system is starting up")]
         fn libpq_preconnect_failures_are_definitive(#[case] stderr: &str) {
@@ -434,6 +443,10 @@ mod tests {
 
         #[rstest]
         #[case("ERROR:  42501: permission denied for table users", "PermissionDenied")]
+        #[case(
+            r#"ERROR: permission denied for table "connection to server failed:""#,
+            "PermissionDenied"
+        )]
         #[case(
             "ERROR:  25006: cannot execute in a read-only transaction",
             "PermissionDenied"
