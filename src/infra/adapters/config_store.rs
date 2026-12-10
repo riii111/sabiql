@@ -68,8 +68,7 @@ impl TomlConfigStore {
         self.read::<SettingsStoreError>()
             .ok()
             .flatten()
-            .map(app_settings)
-            .unwrap_or_default()
+            .map_or_default(app_settings)
     }
 
     fn read<E: ConfigFileError>(&self) -> Result<Option<ConnectionConfigFile>, E> {
