@@ -1,4 +1,4 @@
-use std::io::{self, Stdout, stdout};
+use std::io::{self, Write, stdout};
 use std::time::Instant;
 
 use crate::app::model::app_state::AppState;
@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::ports::inbound::InputEvent;
 
-pub type Tui = Terminal<CrosstermBackend<Stdout>>;
+pub type Tui = Terminal<CrosstermBackend<Box<dyn Write + Send>>>;
 type TerminalEvent = Result<InputEvent, io::Error>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +82,7 @@ pub struct TuiRunner {
 
 impl TuiRunner {
     pub fn new() -> Result<Self> {
-        let terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
+        let terminal = Tui::new(CrosstermBackend::new(Box::new(stdout())))?;
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let cancellation_token = CancellationToken::new();
 
@@ -235,6 +235,11 @@ impl Drop for TuiRunner {
     fn drop(&mut self) {
         self.stop_event_loop();
         let _ = self.restore_terminal();
+        // Ratatui retries showing a hidden cursor in Drop and prints failures to stderr.
+        // Both streams can be disconnected when the controlling terminal disappears.
+        if self.terminal.show_cursor().is_err() {
+            *self.terminal.backend_mut() = CrosstermBackend::new(Box::new(io::sink()));
+        }
     }
 }
 

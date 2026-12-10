@@ -76,7 +76,7 @@ categories = ["command-line-utilities", "database"]
 
 [dependencies]
 crossterm.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 color-eyre.workspace = true
 clap.workspace = true
 self_update = { workspace = true, optional = true }

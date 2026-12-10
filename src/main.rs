@@ -327,6 +327,20 @@ fn self_update_disabled_message() -> String {
     )
 }
 
+#[cfg(unix)]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = hangup.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    })
+}
+
 const MAX_DRAIN: usize = 32;
 
 struct Runtime {
@@ -378,6 +392,12 @@ impl Runtime {
     }
 
     async fn run(mut self) -> Result<()> {
+        #[cfg(unix)]
+        let shutdown = shutdown_signal()?;
+        #[cfg(not(unix))]
+        let shutdown = std::future::pending::<()>();
+        tokio::pin!(shutdown);
+
         self.tui.enter()?;
 
         let initial_size = self.tui.terminal().size()?;
@@ -393,6 +413,7 @@ impl Runtime {
             let deadline = next_animation_deadline(&self.state, now);
 
             tokio::select! {
+                () = &mut shutdown => break,
                 event = self.tui.next_event() => {
                     let event = event?;
                     let action = handle_event(event, &self.state);
