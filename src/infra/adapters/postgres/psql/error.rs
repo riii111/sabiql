@@ -152,7 +152,7 @@ fn classify_by_stderr(details: &str) -> DbOperationError {
     // libpq 14+ reports connection-establishment failures with a different
     // prefix than older clients. These errors occur before a SQL statement can
     // run, so callers must retain pending edits and staged deletes.
-    if (lower.contains("connection to server at ") && lower.contains(" failed:"))
+    if (lower.contains("connection to server ") && lower.contains(" failed:"))
         || lower.contains("too many clients already")
         || lower.contains("remaining connection slots are reserved")
         || lower.contains("the database system is starting up")
@@ -387,6 +387,7 @@ mod tests {
         #[case(
             "FATAL:  remaining connection slots are reserved for non-replication superuser connections"
         )]
+        #[case(r#"psql: error: connection to server on socket "/tmp/.s.PGSQL.5432" failed: No such file or directory"#)]
         #[case("FATAL:  too many clients already")]
         #[case("FATAL:  the database system is starting up")]
         fn libpq_preconnect_failures_are_definitive(#[case] stderr: &str) {

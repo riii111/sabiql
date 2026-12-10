@@ -63,12 +63,13 @@ impl TomlConfigStore {
         config_file_path(&self.config_dir)
     }
 
-    pub fn load_settings(&self) -> Result<AppSettings, SettingsStoreError> {
+    pub fn load_settings(&self) -> AppSettings {
         // Unreadable settings fall back to defaults so a broken file still lets the app start.
         self.read::<SettingsStoreError>()
             .ok()
             .flatten()
-            .map_or_else(|| Ok(AppSettings::default()), app_settings)
+            .map(app_settings)
+            .unwrap_or_default()
     }
 
     fn read<E: ConfigFileError>(&self) -> Result<Option<ConnectionConfigFile>, E> {
@@ -381,22 +382,13 @@ impl outbound::SettingsStore for TomlConfigStore {
     }
 }
 
-fn app_settings(config: ConnectionConfigFile) -> Result<AppSettings, SettingsStoreError> {
-    let clipboard_backend = config
-        .clipboard_backend
-        .as_deref()
-        .map(|value| {
-            ClipboardBackend::from_config_value(value).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "clipboard_backend must be auto, native or osc52",
-                )
-            })
-        })
-        .transpose()?
-        .unwrap_or_default();
-    Ok(AppSettings {
-        clipboard_backend,
+fn app_settings(config: ConnectionConfigFile) -> AppSettings {
+    AppSettings {
+        clipboard_backend: config
+            .clipboard_backend
+            .as_deref()
+            .and_then(ClipboardBackend::from_config_value)
+            .unwrap_or_default(),
         icon_mode: config
             .icon_mode
             .as_deref()
@@ -412,7 +404,7 @@ fn app_settings(config: ConnectionConfigFile) -> Result<AppSettings, SettingsSto
             .as_deref()
             .and_then(KeymapPreset::from_config_value)
             .unwrap_or(KeymapPreset::Default),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -1646,7 +1638,7 @@ ssl_mode = "prefer"
             assert!(writer.wait().unwrap().success());
 
             let reopened = store_with_secret_store(&temp, secrets);
-            assert_eq!(reopened.load_settings().unwrap().theme_id, ThemeId::Light);
+            assert_eq!(reopened.load_settings().theme_id, ThemeId::Light);
             let saved = reopened.find_by_id(&profile.id).unwrap().unwrap();
             assert_eq!(
                 saved.profile.config.as_postgres().unwrap().password,
@@ -1927,6 +1919,7 @@ mod settings_tests {
     #[rstest::rstest]
     #[case(None, ClipboardBackend::Auto)]
     #[case(Some("auto"), ClipboardBackend::Auto)]
+    #[case(Some("tmux"), ClipboardBackend::Auto)]
     #[case(Some("native"), ClipboardBackend::Native)]
     #[case(Some("osc52"), ClipboardBackend::Osc52)]
     fn clipboard_settings_survive_restart_without_version_upgrade(
@@ -1941,32 +1934,19 @@ mod settings_tests {
         )
         .unwrap();
         let store = TomlConfigStore::with_config_dir(dir.path().to_path_buf());
-        let mut settings = store.load_settings().unwrap();
+        let mut settings = store.load_settings();
         assert_eq!(settings.clipboard_backend, expected);
         settings.clipboard_backend = ClipboardBackend::Osc52;
         store.save(settings).unwrap();
         let restarted = TomlConfigStore::with_config_dir(dir.path().to_path_buf());
         assert_eq!(
-            restarted.load_settings().unwrap().clipboard_backend,
+            restarted.load_settings().clipboard_backend,
             ClipboardBackend::Osc52
         );
         let config: ConnectionConfigFile =
             toml::from_str(&fs::read_to_string(dir.path().join(CONFIG_FILE_NAME)).unwrap())
                 .unwrap();
         assert_eq!(config.version, 3);
-    }
-
-    #[test]
-    fn unknown_clipboard_backend_is_rejected() {
-        let dir = TempDir::new().unwrap();
-        fs::write(
-            dir.path().join(CONFIG_FILE_NAME),
-            "version = 3\nclipboard_backend = \"invalid\"\nconnections = []\n",
-        )
-        .unwrap();
-        let store = TomlConfigStore::with_config_dir(dir.path().to_path_buf());
-
-        assert!(store.load_settings().is_err());
     }
 
     #[test]
@@ -1979,7 +1959,7 @@ mod settings_tests {
         .unwrap();
         let store = TomlConfigStore::with_config_dir(dir.path().to_path_buf());
 
-        store.save(store.load_settings().unwrap()).unwrap();
+        store.save(store.load_settings()).unwrap();
 
         let content = fs::read_to_string(dir.path().join(CONFIG_FILE_NAME)).unwrap();
         let config: ConnectionConfigFile = toml::from_str(&content).unwrap();
@@ -1991,7 +1971,7 @@ mod settings_tests {
         let temp_dir = TempDir::new().unwrap();
         let store = TomlConfigStore::with_config_dir(temp_dir.path().to_path_buf());
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
 
         assert_eq!(settings.icon_mode, IconMode::Unicode);
         assert_eq!(settings.theme_id, ThemeId::Default);
@@ -2012,7 +1992,7 @@ mod settings_tests {
             })
             .unwrap();
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
         assert_eq!(settings.icon_mode, IconMode::NerdFont);
         assert_eq!(settings.theme_id, ThemeId::Light);
         assert_eq!(settings.keymap_preset, KeymapPreset::Ide);
@@ -2061,7 +2041,7 @@ ssl_mode = "prefer"
         fs::write(temp_dir.path().join(CONFIG_FILE_NAME), "not = [").unwrap();
         let store = TomlConfigStore::with_config_dir(temp_dir.path().to_path_buf());
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
 
         assert_eq!(settings.theme_id, ThemeId::Default);
         assert_eq!(settings.keymap_preset, KeymapPreset::Default);
@@ -2077,7 +2057,7 @@ ssl_mode = "prefer"
         .unwrap();
         let store = TomlConfigStore::with_config_dir(temp_dir.path().to_path_buf());
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
 
         assert_eq!(settings.theme_id, ThemeId::Default);
         assert_eq!(settings.keymap_preset, KeymapPreset::Default);
@@ -2093,7 +2073,7 @@ ssl_mode = "prefer"
         .unwrap();
         let store = TomlConfigStore::with_config_dir(temp_dir.path().to_path_buf());
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
 
         assert_eq!(settings.icon_mode, IconMode::Unicode);
         assert_eq!(settings.theme_id, ThemeId::Default);
@@ -2114,7 +2094,7 @@ ssl_mode = "prefer"
             )
             .unwrap();
 
-            assert_eq!(store.load_settings().unwrap().icon_mode, mode);
+            assert_eq!(store.load_settings().icon_mode, mode);
         }
     }
 
@@ -2128,7 +2108,7 @@ ssl_mode = "prefer"
         .unwrap();
         let store = TomlConfigStore::with_config_dir(temp_dir.path().to_path_buf());
 
-        let settings = store.load_settings().unwrap();
+        let settings = store.load_settings();
 
         assert_eq!(settings.keymap_preset, KeymapPreset::Default);
     }

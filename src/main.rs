@@ -108,7 +108,7 @@ async fn run_application() -> Result<()> {
     let project_root = find_project_root()?;
     let project_name = get_project_name(&project_root);
     let infrastructure = build_infrastructure()?;
-    let app_settings = infrastructure.config_store.load_settings()?;
+    let app_settings = infrastructure.config_store.load_settings();
     let state = initialize_state(
         project_name,
         app_settings,
