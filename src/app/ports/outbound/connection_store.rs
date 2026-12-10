@@ -34,8 +34,6 @@ pub enum ConnectionStoreError {
     DuplicateName(String),
     #[error("Connection not found: {0}")]
     NotFound(String),
-    #[error("Invalid password reference in saved settings")]
-    InvalidPasswordReference(String),
     #[error("Duplicate password reference in saved settings")]
     DuplicatePasswordReference(String),
     #[error(
@@ -59,9 +57,8 @@ impl ConnectionStoreError {
         Self::SecretStore(reason) => format!(
             "Saved connections could not be loaded: {reason}. Check the OS password store, its lock, service and login session; restart sabiql after recovery."
         ),
-        Self::InvalidPasswordReference(_)
-        | Self::DuplicatePasswordReference(_) =>
-            "Saved connections contain invalid or duplicate password references. Restore valid references from a trusted backup or correct the configuration before restarting sabiql.".to_string(),
+        Self::DuplicatePasswordReference(_) =>
+            "Saved connections contain duplicate password references. Restore valid references from a trusted backup or correct the configuration before restarting sabiql.".to_string(),
         _ => "Saved connections could not be loaded. Check the configuration and its file permissions, then restart sabiql.".to_string(),
     };
         format!(
