@@ -88,6 +88,22 @@ mod tests {
     }
 
     #[test]
+    fn osc52_send_reports_unverified_acceptance() {
+        let mut state = AppState::new("test".to_string());
+        super::copied(
+            &mut state,
+            CopyTarget::ResultRow { row: 0 },
+            Ok(ClipboardOutcome::SentToTerminal),
+            Instant::now(),
+        );
+        assert_eq!(
+            state.messages.last_success(),
+            Some("Sent via OSC 52; clipboard acceptance unverified")
+        );
+        assert!(state.flash_timers.result().is_none());
+    }
+
+    #[test]
     fn result_row_copy_flashes_the_row() {
         let mut state = AppState::new("test".to_string());
 
