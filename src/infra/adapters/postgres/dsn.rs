@@ -1,4 +1,5 @@
 use crate::domain::connection::postgres_secret_key;
+use crate::domain::connection::uri::{query_values, uri_password_fields};
 
 pub(super) fn take_uri_password(dsn: &str) -> Result<(String, Option<String>), &'static str> {
     let scheme_end = dsn
@@ -10,10 +11,6 @@ pub(super) fn take_uri_password(dsn: &str) -> Result<(String, Option<String>), &
         .find('/')
         .map_or(dsn.len(), |offset| authority_start + offset);
     let authority_path = &dsn[authority_start..authority_path_end];
-    let authority_end = dsn[authority_start..]
-        .find(['/', '?', '#'])
-        .map_or(dsn.len(), |offset| authority_start + offset);
-    let authority = &dsn[authority_start..authority_end];
     if let Some(at_offset) = authority_path.find('@')
         && authority_path[..at_offset].contains(['?', '#'])
     {
@@ -24,72 +21,43 @@ pub(super) fn take_uri_password(dsn: &str) -> Result<(String, Option<String>), &
     let mut password = None;
     let mut ranges = Vec::new();
 
-    if let Some(at_offset) = authority.rfind('@') {
-        let userinfo = &authority[..at_offset];
-        if let Some(colon_offset) = userinfo.find(':') {
-            let password_start = authority_start + colon_offset + 1;
-            let password_end = authority_start + at_offset;
-            let encoded_password = &dsn[password_start..password_end];
-            if !encoded_password.is_empty() {
+    let (userinfo, query) = uri_password_fields(dsn, authority_start);
+    if let Some(range) = userinfo.filter(|r| !r.is_empty()) {
+        password = Some(
+            decode_uri_component(&dsn[range.clone()])
+                .map_err(|()| "Invalid PostgreSQL URI password encoding")?,
+        );
+        ranges.push(range.start - 1..range.end);
+    }
+    for (key, range) in query_values(dsn, query) {
+        let key =
+            decode_uri_component(key).map_err(|()| "Invalid PostgreSQL URI parameter encoding")?;
+        match postgres_secret_key(&key) {
+            Some("password") => {
                 password = Some(
-                    decode_uri_component(encoded_password)
+                    decode_uri_component(&dsn[range.clone()])
                         .map_err(|()| "Invalid PostgreSQL URI password encoding")?,
                 );
-                ranges.push((authority_start + colon_offset, password_end));
+                ranges.push(range);
             }
+            Some("sslpassword") if !range.is_empty() => {
+                return Err("PostgreSQL URI sslpassword cannot be passed securely to psql");
+            }
+            Some("oauth_client_secret") if !range.is_empty() => {
+                return Err("PostgreSQL URI oauth_client_secret cannot be passed securely to psql");
+            }
+            _ => {}
         }
     }
 
-    if let Some(query_offset) = dsn[authority_end..].find('?') {
-        let query_start = authority_end + query_offset + 1;
-        let query_end = dsn[query_start..]
-            .find('#')
-            .map_or(dsn.len(), |offset| query_start + offset);
-        let query = &dsn[query_start..query_end];
-        let mut segment_start = query_start;
-        for segment in query.split('&') {
-            let segment_end = segment_start + segment.len();
-            if let Some(equal_offset) = segment.find('=') {
-                let key = decode_uri_component(&segment[..equal_offset])
-                    .map_err(|()| "Invalid PostgreSQL URI parameter encoding")?;
-                let value_start = segment_start + equal_offset + 1;
-                let encoded_value = &dsn[value_start..segment_end];
-                let secret_key = postgres_secret_key(&key);
-                if !encoded_value.is_empty() {
-                    match secret_key {
-                        Some("sslpassword") => {
-                            return Err(
-                                "PostgreSQL URI sslpassword cannot be passed securely to psql",
-                            );
-                        }
-                        Some("oauth_client_secret") => {
-                            return Err(
-                                "PostgreSQL URI oauth_client_secret cannot be passed securely to psql",
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-                if secret_key == Some("password") {
-                    password = Some(
-                        decode_uri_component(encoded_value)
-                            .map_err(|()| "Invalid PostgreSQL URI password encoding")?,
-                    );
-                    ranges.push((value_start, segment_end));
-                }
-            }
-            segment_start = segment_end.saturating_add(1);
-        }
-    }
-
-    if !ranges.is_empty() && dsn[authority_end..].contains('#') {
+    if !ranges.is_empty() && dsn[authority_start..].contains('#') {
         return Err(
             "PostgreSQL URI contains an unescaped '?' or '#' in a password; percent-encode it as %3F or %23",
         );
     }
     let mut connection = dsn.to_string();
-    for (start, end) in ranges.into_iter().rev() {
-        connection.replace_range(start..end, "");
+    for range in ranges.into_iter().rev() {
+        connection.replace_range(range, "");
     }
     Ok((connection, password.filter(|value| !value.is_empty())))
 }

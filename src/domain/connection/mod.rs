@@ -8,6 +8,7 @@ mod profile;
 mod service_entry;
 mod sqlite_path;
 mod ssl_mode;
+pub mod uri;
 
 pub use config::{
     ConnectionConfig, MySqlConnectionConfig, MySqlSslMode, MySqlTransport,

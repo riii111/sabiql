@@ -33,8 +33,11 @@ fn password_text_in_the_host_name_is_preserved() {
 
 #[test]
 fn uri_password_is_absent_from_argv_and_uses_a_temporary_passfile() {
-    for scheme in ["postgres", "postgresql"] {
-        let dsn = format!("{scheme}://user:p%40ss%3Aword@localhost/db?sslmode=require");
+    for (scheme, query, separator) in [
+        ("postgres", "", '?'),
+        ("postgresql", "?sslmode=require", '&'),
+    ] {
+        let dsn = format!("{scheme}://user:p%40ss%3Aword@localhost/db{query}");
         let (cmd, passfile) = PostgresAdapter::build_psql_command(
             &PostgresEndpoint::Uri(dsn),
             &[],
@@ -49,14 +52,18 @@ fn uri_password_is_absent_from_argv_and_uses_a_temporary_passfile() {
             .collect();
 
         assert!(args.iter().any(|arg| arg == "-w"));
-        assert!(args[0].starts_with(&format!("{scheme}://user@localhost/db?sslmode=require")));
-        assert!(args[0].contains("&password=&passfile="));
+        assert!(args[0].starts_with(&format!(
+            "{scheme}://user@localhost/db{query}{separator}password=&passfile="
+        )));
         assert!(
             !args
                 .iter()
                 .any(|arg| arg.contains("p%40ss") || arg.contains("p%40ss%3Aword"))
         );
-        assert!(passfile.is_some());
+        assert_eq!(
+            std::fs::read_to_string(&passfile.unwrap().path).unwrap(),
+            "*:*:*:*:p@ss\\:word\n"
+        );
         assert!(
             cmd.as_std()
                 .get_envs()
@@ -363,9 +370,14 @@ async fn real_libpq_preserves_special_passwords_and_explicit_precedence() {
     }
 }
 
+#[rstest::rstest]
+#[case::query(true)]
+#[case::userinfo_without_query(false)]
 #[tokio::test]
 #[ignore = "requires psql and a loopback listener; no database required"]
-async fn real_libpq_uri_password_overrides_service_and_uri_passfile() {
+async fn real_libpq_uri_password_overrides_service_and_uri_passfile(
+    #[case] password_in_query: bool,
+) {
     let password = "uri-password-雪#with?delimiters";
     let (port, server) = password_listener();
 
@@ -377,9 +389,13 @@ async fn real_libpq_uri_password_overrides_service_and_uri_passfile() {
     )
     .unwrap();
     let encoded_password = urlencoding::encode(password);
-    let dsn = format!(
-        "postgresql://user@127.0.0.1:{port}/db?service=test&passfile=%2Fnonexistent%2Furi-passfile&password={encoded_password}&sslmode=disable"
-    );
+    let dsn = if password_in_query {
+        format!(
+            "postgresql://user@127.0.0.1:{port}/db?service=test&passfile=%2Fnonexistent%2Furi-passfile&password={encoded_password}&sslmode=disable"
+        )
+    } else {
+        format!("postgresql://user:{encoded_password}@127.0.0.1:{port}/db")
+    };
     let (mut cmd, file) = PostgresAdapter::build_psql_command(
         &PostgresEndpoint::Uri(dsn),
         &[],
@@ -397,6 +413,7 @@ async fn real_libpq_uri_password_overrides_service_and_uri_passfile() {
     cmd.env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap())
         .env("PGGSSENCMODE", "disable")
+        .env("PGSSLMODE", "disable")
         .env("PGSERVICEFILE", service)
         .env("PGSERVICE", "test")
         .env("PGPASSWORD", "wrong-environment-password")
