@@ -5,8 +5,6 @@ use crate::domain::connection::ServiceEntry;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ServiceFileError {
-    #[error("Service file not found: {0}")]
-    NotFound(String),
     #[error("Failed to read {path}: {source}", path = path.display())]
     ReadAt {
         path: PathBuf,

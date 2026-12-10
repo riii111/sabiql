@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use crate::app::ports::outbound::service_file::{
     PgServiceEntryReader, ServiceFileContents, ServiceFileError,
@@ -20,22 +20,23 @@ impl PgServiceEntryReader for PgServiceFileReader {
     fn read_services(&self) -> Result<ServiceFileContents, ServiceFileError> {
         let service_file = std::env::var_os("PGSERVICEFILE").map(PathBuf::from);
         let sysconfdir = std::env::var_os("PGSYSCONFDIR").map(PathBuf::from);
-        let (user, system) = service_file_paths(
-            service_file.clone(),
-            user_service_file_path(),
-            sysconfdir,
-            || {
-                std::process::Command::new("pg_config")
-                    .arg("--sysconfdir")
-                    .output()
-                    .ok()
-                    .filter(|output| output.status.success())
-                    .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
-            },
-        );
-        read_service_files(user.as_deref(), service_file.is_some(), system.as_deref())
+        let explicit_user = service_file.is_some();
+        let (user, system) =
+            service_file_paths(service_file, user_service_file_path(), sysconfdir, || {
+                PG_CONFIG_SYSCONFDIR.clone()
+            });
+        read_service_files(user.as_deref(), explicit_user, system.as_deref())
     }
 }
+
+static PG_CONFIG_SYSCONFDIR: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+    std::process::Command::new("pg_config")
+        .arg("--sysconfdir")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
+});
 
 fn service_file_paths(
     service_file: Option<PathBuf>,
@@ -57,18 +58,15 @@ fn read_service_files(
     system: Option<&Path>,
 ) -> Result<ServiceFileContents, ServiceFileError> {
     let mut entries = Vec::new();
-    let mut found = false;
     if let Some(path) = user
         && let Some(content) = read_service_file(path, explicit_user)?
     {
-        found = true;
         entries = parse(&content, path);
     }
     let mut warning = None;
     if let Some(path) = system {
         match read_service_file(path, false) {
             Ok(Some(content)) => {
-                found = true;
                 for entry in parse(&content, path) {
                     if !entries
                         .iter()
@@ -82,13 +80,6 @@ fn read_service_files(
             Err(error) if !entries.is_empty() => warning = Some(error),
             Err(error) => return Err(error),
         }
-    }
-    if !found {
-        return Err(ServiceFileError::NotFound(format!(
-            "No pg_service.conf found (user: {}, system: {}; PGSERVICEFILE / PGSYSCONFDIR or pg_config --sysconfdir)",
-            user.map_or_else(|| "unavailable".into(), |path| path.display().to_string()),
-            system.map_or_else(|| "unavailable".into(), |path| path.display().to_string()),
-        )));
     }
     Ok(ServiceFileContents { entries, warning })
 }
@@ -125,36 +116,18 @@ fn unix_user_service_file_path(home_dir: &Path) -> PathBuf {
 }
 
 fn parse(content: &str, path: &Path) -> Vec<ServiceEntry> {
-    let mut entries: Vec<ServiceEntry> = Vec::new();
-    let mut current: Option<ServiceEntry> = None;
-
-    for line in content.lines() {
-        let line = line.trim();
-
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-
-        if line.starts_with('[') && line.ends_with(']') {
-            if let Some(entry) = current.take() {
-                entries.push(entry);
-            }
-            let name = line[1..line.len() - 1].trim().to_string();
-            current = Some(ServiceEntry {
-                service_name: name,
-                source_path: path.to_path_buf(),
-            });
-        }
-    }
-
-    if let Some(entry) = current {
-        entries.push(entry);
-    }
-
-    // libpq uses the first matching section.
     let mut seen = HashSet::new();
-    entries.retain(|entry| seen.insert(entry.service_name.clone()));
-    entries
+    content
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix('[')?.strip_suffix(']'))
+        .map(str::trim)
+        .filter(|name| seen.insert(*name))
+        .map(|name| ServiceEntry {
+            service_name: name.to_owned(),
+            source_path: path.to_path_buf(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -190,33 +163,22 @@ port=5433
     }
 
     #[test]
-    fn comments_and_blank_lines_ignored() {
+    fn only_section_headers_produce_entries() {
         let content = "\
-# This is a comment
-; Another comment
+host=orphan
+# [comment]
+; [comment]
 
-[mydb]
-host=localhost
-
-# inline section comment
-port=5432
+[empty]
+  [ mydb ]
+unknown=value
+[unfinished
+invalid line
 ";
         let entries = parse(content, Path::new("/test"));
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].service_name, "mydb");
-    }
-
-    #[test]
-    fn invalid_lines_ignored() {
-        let content = "\
-[mydb]
-host=localhost
-this is not a valid line
-port=5432
-";
-        let entries = parse(content, Path::new("/test"));
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].service_name, "mydb");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].service_name, "empty");
+        assert_eq!(entries[1].service_name, "mydb");
     }
 
     #[test]
@@ -237,44 +199,6 @@ port=5433
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].service_name, "mydb");
         assert_eq!(entries[1].service_name, "other");
-    }
-
-    #[test]
-    fn section_with_no_keys() {
-        let content = "\
-[empty]
-";
-        let entries = parse(content, Path::new("/test"));
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].service_name, "empty");
-    }
-
-    #[test]
-    fn keys_before_any_section_ignored() {
-        let content = "\
-host=orphan
-port=1234
-
-[mydb]
-host=localhost
-";
-        let entries = parse(content, Path::new("/test"));
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].service_name, "mydb");
-    }
-
-    #[test]
-    fn unknown_keys_ignored() {
-        let content = "\
-[mydb]
-host=localhost
-sslmode=require
-connect_timeout=10
-application_name=myapp
-";
-        let entries = parse(content, Path::new("/test"));
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].service_name, "mydb");
     }
 
     #[test]
@@ -344,16 +268,18 @@ application_name=myapp
     }
 
     #[test]
-    fn absent_files_report_not_found() {
+    fn absent_default_files_return_an_empty_list() {
         let dir = tempfile::tempdir().unwrap();
 
         let result = read_service_files(
             Some(&dir.path().join("user")),
             false,
             Some(&dir.path().join("system")),
-        );
+        )
+        .unwrap();
 
-        assert!(matches!(result, Err(ServiceFileError::NotFound(_))));
+        assert!(result.entries.is_empty());
+        assert!(result.warning.is_none());
     }
 
     #[test]

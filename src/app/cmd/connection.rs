@@ -13,7 +13,7 @@ use crate::domain::connection::{
 use crate::model::browse::session::ConnectionSaveGuard;
 use crate::ports::outbound::{
     ConnectionStore, ConnectionStoreError, MetadataProvider, MySqlConnectionProbe,
-    PgServiceEntryReader, ServiceFileError, SqlitePathValidator,
+    PgServiceEntryReader, SqlitePathValidator,
 };
 use crate::update::action::{
     Action, ConnectionSaveError, ConnectionTarget, ConnectionsLoadedPayload, SavedConnection,
@@ -192,7 +192,6 @@ pub(in crate::cmd) async fn load_connections(
         };
         let (services, service_load_warning) = match reader.read_services() {
             Ok(contents) => (contents.entries, contents.warning.map(|e| e.to_string())),
-            Err(ServiceFileError::NotFound(_)) => (vec![], None),
             Err(e) => (vec![], Some(e.to_string())),
         };
 
