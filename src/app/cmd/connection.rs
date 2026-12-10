@@ -293,6 +293,7 @@ mod tests {
         use super::super::PasswordUpdate;
         use super::super::save_if_active;
         use super::*;
+        use crate::ports::outbound::connection_store::SecretStoreFailure;
         use crate::update::action::SavedConnection;
         use mockall::predicate::eq;
         use std::fs;
@@ -665,9 +666,7 @@ mod tests {
 
         #[rstest::rstest]
         #[case(ConnectionStoreError::ConcurrentModification)]
-        #[case(ConnectionStoreError::CleanupIncomplete(
-            crate::ports::outbound::connection_store::SecretStoreFailure::TimedOut
-        ))]
+        #[case(ConnectionStoreError::CleanupIncomplete(SecretStoreFailure::TimedOut))]
         #[tokio::test]
         async fn postgres_store_failure_reports_whether_save_committed(
             #[case] error: ConnectionStoreError,
