@@ -540,10 +540,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn requires_mysql_database_at_startup() {
+    #[rstest::rstest]
+    #[case("mysql://root@localhost")]
+    #[case("mysql://root@localhost/")]
+    fn requires_mysql_database_at_startup(#[case] uri: &str) {
         assert_eq!(
-            CliUriTarget::parse("mysql://root@localhost"),
+            CliUriTarget::parse(uri),
             Err(CliConnectionResolveError::MissingMySqlDatabase)
         );
     }
