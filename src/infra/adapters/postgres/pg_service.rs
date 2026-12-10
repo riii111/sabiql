@@ -57,12 +57,13 @@ fn read_service_files(
     explicit_user: bool,
     system: Option<&Path>,
 ) -> Result<ServiceFileContents, ServiceFileError> {
-    let mut entries = Vec::new();
-    if let Some(path) = user
+    let mut entries = if let Some(path) = user
         && let Some(content) = read_service_file(path, explicit_user)?
     {
-        entries = parse(&content, path);
-    }
+        parse(&content, path)
+    } else {
+        Vec::new()
+    };
     let mut warning = None;
     if let Some(path) = system {
         match read_service_file(path, false) {
