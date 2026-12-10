@@ -1,3 +1,4 @@
+use crate::domain::connection::uri::{query_values, uri_password_fields};
 use crate::domain::connection::{
     ConnectionEndpoint, MySqlConnectionConfig, MySqlSslMode, MySqlTransport, PostgresEndpoint,
     normalize_mysql_host, postgres_secret_key,
@@ -204,43 +205,16 @@ fn redact_uri_passwords(uri: &str) -> String {
     let Some(scheme_end) = uri.find("://") else {
         return uri.to_string();
     };
-    let authority_start = scheme_end + 3;
-    let authority_end = uri[authority_start..]
-        .find(['/', '?', '#'])
-        .map_or(uri.len(), |offset| authority_start + offset);
-    let mut ranges = Vec::new();
-    let authority = &uri[authority_start..authority_end];
-    if let Some(at_offset) = authority.rfind('@') {
-        let userinfo_end = authority_start + at_offset;
-        if let Some(colon_offset) = authority[..at_offset].find(':') {
-            ranges.push((authority_start + colon_offset + 1, userinfo_end));
-        }
-    }
-
-    if let Some(query_offset) = uri[authority_end..].find('?') {
-        let query_start = authority_end + query_offset + 1;
-        let query_end = uri[query_start..]
-            .find('#')
-            .map_or(uri.len(), |offset| query_start + offset);
-        let query = &uri[query_start..query_end];
-        let mut segment_start = query_start;
-        for segment in query.split('&') {
-            let segment_end = segment_start + segment.len();
-            if let Some(equal_offset) = segment.find('=') {
-                let key = &segment[..equal_offset];
-                let is_password =
-                    urlencoding::decode(key).is_ok_and(|key| postgres_secret_key(&key).is_some());
-                if is_password {
-                    ranges.push((segment_start + equal_offset + 1, segment_end));
-                }
-            }
-            segment_start = segment_end.saturating_add(1);
-        }
-    }
-
-    let mut redacted = uri.to_string();
-    for (start, end) in ranges.into_iter().rev() {
-        redacted.replace_range(start..end, "");
+    let (userinfo, query) = uri_password_fields(uri, scheme_end + 3);
+    let secrets = query_values(uri, query).filter_map(|(key, value)| {
+        urlencoding::decode(key)
+            .is_ok_and(|k| postgres_secret_key(&k).is_some())
+            .then_some(value)
+    });
+    let ranges: Vec<_> = userinfo.into_iter().chain(secrets).collect();
+    let mut redacted = uri.to_owned();
+    for range in ranges.into_iter().rev() {
+        redacted.replace_range(range, "");
     }
     redacted
 }
@@ -250,16 +224,10 @@ pub fn resolve_cli_connection_target(
     validator: &impl SqlitePathValidator,
 ) -> Result<CliConnectionTarget, CliConnectionResolveError> {
     let input = input.trim();
-    if let Some((scheme, _)) = input.split_once("://") {
-        return match scheme {
-            "postgres" | "postgresql" | "mysql" => Ok(CliConnectionTarget::Uri(Box::new(
-                CliUriTarget::parse(input)?,
-            ))),
-            "sqlite" => Ok(CliConnectionTarget::SQLite(resolve_cli_sqlite_target(
-                input, validator,
-            )?)),
-            _ => Err(CliConnectionResolveError::UnsupportedFormat),
-        };
+    if input.contains("://") && !input.starts_with("sqlite://") {
+        return Ok(CliConnectionTarget::Uri(Box::new(CliUriTarget::parse(
+            input,
+        )?)));
     }
     if input.starts_with("service=") {
         return Err(CliConnectionResolveError::UnsupportedFormat);
@@ -271,27 +239,21 @@ pub fn resolve_cli_connection_target(
 
 pub fn resolve_cli_connection_env(
     name: &str,
-    validator: &impl SqlitePathValidator,
+    _validator: &impl SqlitePathValidator,
 ) -> Result<CliConnectionTarget, CliConnectionResolveError> {
-    resolve_env_uri(name, std::env::var(name).ok(), validator)
+    resolve_env_uri(name, std::env::var(name).ok())
 }
 
 fn resolve_env_uri(
     name: &str,
     value: Option<String>,
-    validator: &impl SqlitePathValidator,
 ) -> Result<CliConnectionTarget, CliConnectionResolveError> {
     let value = value
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| CliConnectionResolveError::EnvironmentVariableUnavailable(name.into()))?;
-    let value = value.trim();
-    let Some((scheme, _)) = value.split_once("://") else {
-        return Err(CliConnectionResolveError::UnsupportedFormat);
-    };
-    if !matches!(scheme, "postgres" | "postgresql" | "mysql") {
-        return Err(CliConnectionResolveError::UnsupportedFormat);
-    }
-    resolve_cli_connection_target(value, validator)
+    Ok(CliConnectionTarget::Uri(Box::new(CliUriTarget::parse(
+        &value,
+    )?)))
 }
 
 pub fn activate_cli_connection(
@@ -421,11 +383,7 @@ mod tests {
 
     #[test]
     fn rejects_keyword_conninfo_from_environment_without_echoing_value() {
-        let result = resolve_env_uri(
-            "DB_URI",
-            Some("host=db password=synthetic-secret".into()),
-            &AcceptingValidator,
-        );
+        let result = resolve_env_uri("DB_URI", Some("host=db password=synthetic-secret".into()));
 
         let Err(error) = result else {
             panic!("keyword conninfo should be rejected")
@@ -442,7 +400,6 @@ mod tests {
         let target = resolve_env_uri(
             "DB_URI",
             Some("  postgresql://host/db?oauth_client_secret=synthetic-value  ".into()),
-            &AcceptingValidator,
         )
         .unwrap();
 

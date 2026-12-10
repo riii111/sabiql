@@ -1,3 +1,4 @@
+use crate::domain::connection::uri::{query_values, userinfo_password};
 use crate::domain::connection::{POSTGRES_SECRET_KEYS, postgres_secret_key};
 
 pub fn mask_password(text: &str) -> String {
@@ -23,19 +24,14 @@ fn mask_url_passwords(text: &str) -> String {
 
         if scheme_len > 0 {
             let authority_start = i + scheme_len;
-            if let Some(at) = find_userinfo_terminator(text, authority_start) {
-                let userinfo = text.get(authority_start..at).unwrap_or_default();
-                if let Some(colon) = userinfo.find(':')
-                    && userinfo
-                        .get(colon + 1..)
-                        .is_some_and(|password| !password.is_empty())
-                {
-                    let password_start = authority_start + colon + 1;
-                    result.push_str(&text[i..password_start]);
-                    result.push_str("****");
-                    i = at;
-                    continue;
-                }
+            if let Some(at) = find_userinfo_terminator(text, authority_start)
+                && let Some(range) = userinfo_password(text, authority_start..at)
+                && !range.is_empty()
+            {
+                result.push_str(&text[i..range.start]);
+                result.push_str("****");
+                i = range.end;
+                continue;
             }
         }
 
@@ -50,23 +46,16 @@ fn mask_url_passwords(text: &str) -> String {
 fn mask_uri_query_passwords(text: &str) -> String {
     let mut ranges = Vec::new();
     for (query_start, token_end) in uri_query_ranges(text) {
-        let query = &text[query_start..token_end];
-        let mut segment_start = query_start;
-        for segment in query.split('&') {
-            let segment_end = segment_start + segment.len();
-            if let Some(equal_offset) = segment.find('=') {
-                let key = &segment[..equal_offset];
-                if urlencoding::decode(key).is_ok_and(|key| postgres_secret_key(&key).is_some()) {
-                    ranges.push((segment_start + equal_offset + 1, segment_end));
-                }
+        for (key, range) in query_values(text, query_start..token_end) {
+            if urlencoding::decode(key).is_ok_and(|key| postgres_secret_key(&key).is_some()) {
+                ranges.push(range);
             }
-            segment_start = segment_end.saturating_add(1);
         }
     }
 
     let mut result = text.to_string();
-    for (start, end) in ranges.into_iter().rev() {
-        result.replace_range(start..end, "****");
+    for range in ranges.into_iter().rev() {
+        result.replace_range(range, "****");
     }
     result
 }
@@ -153,7 +142,7 @@ fn uri_token_end(text: &str, start: usize) -> usize {
                 sensitive_value =
                     urlencoding::decode(key).is_ok_and(|key| postgres_secret_key(&key).is_some());
             }
-            ',' if !sensitive_value => return pos,
+            ',' if query_started && !sensitive_value => return pos,
             _ => {}
         }
     }
@@ -409,6 +398,10 @@ mod tests {
     #[case(
         "postgresql://host/db?password=abc,def password=outside",
         "postgresql://host/db?password=**** password=****"
+    )]
+    #[case(
+        "postgresql://h1,h2/db?password=abc,def",
+        "postgresql://h1,h2/db?password=****"
     )]
     fn masks_entire_query_password_with_commas(#[case] input: &str, #[case] expected: &str) {
         assert_eq!(mask_password(input), expected);
