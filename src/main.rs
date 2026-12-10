@@ -15,9 +15,7 @@ use sabiql_app::cmd::render_schedule::next_animation_deadline;
 use sabiql_app::cmd::runner::{ConnectionDeps, EffectRunner, ErDeps, QueryDeps, UtilityDeps};
 use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::input_mode::InputMode;
-use sabiql_app::ports::outbound::{
-    AppSettings, ConnectionStore, PgServiceEntryReader, ServiceFileError,
-};
+use sabiql_app::ports::outbound::{AppSettings, ConnectionStore, PgServiceEntryReader};
 use sabiql_app::update::action::Action;
 use sabiql_app::update::input::handle_event;
 use sabiql_app::update::reducer::reduce;
@@ -231,7 +229,6 @@ fn load_service_entries(state: &mut AppState, reader: &dyn PgServiceEntryReader)
                 state.messages.set_error(warning.to_string());
             }
         }
-        Err(ServiceFileError::NotFound(_)) => {}
         Err(e) => {
             state.messages.set_error(e.to_string());
         }
