@@ -133,6 +133,17 @@ fn classify_by_sqlstate(sqlstate: &str, details: &str) -> DbOperationError {
 fn classify_by_stderr(details: &str) -> DbOperationError {
     let lower = details.to_lowercase();
 
+    let preconnect_reason = lower.lines().find_map(|line| {
+        line.strip_prefix("psql: error: connection to server ")?
+            .split_once(" failed: ")
+            .map(|(_, reason)| reason)
+    });
+    if preconnect_reason != Some("permission denied")
+        && (lower.contains("permission denied") || lower.contains("must be owner of"))
+    {
+        return DbOperationError::PermissionDenied(details.to_string());
+    }
+
     if let Some(kind) = connection_failure_kind(&lower) {
         return connection_failed_with_kind(kind, details);
     }
@@ -148,17 +159,12 @@ fn classify_by_stderr(details: &str) -> DbOperationError {
     // libpq 14+ reports connection-establishment failures with a different
     // prefix than older clients. These errors occur before a SQL statement can
     // run, so callers must retain pending edits and staged deletes.
-    if lower.lines().any(|line| {
-        line.starts_with("psql: error: connection to server ") && line.contains(" failed:")
-    }) || lower.contains("too many clients already")
+    if preconnect_reason.is_some()
+        || lower.contains("too many clients already")
         || lower.contains("remaining connection slots are reserved")
         || lower.contains("the database system is starting up")
     {
         return DbOperationError::ConnectionFailed(details.to_string());
-    }
-
-    if lower.contains("permission denied") || lower.contains("must be owner of") {
-        return DbOperationError::PermissionDenied(details.to_string());
     }
 
     if lower.contains("foreign key constraint")

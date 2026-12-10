@@ -15,9 +15,7 @@ use sabiql_app::cmd::render_schedule::next_animation_deadline;
 use sabiql_app::cmd::runner::{ConnectionDeps, EffectRunner, ErDeps, QueryDeps, UtilityDeps};
 use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::input_mode::InputMode;
-use sabiql_app::ports::outbound::{
-    AppSettings, ConnectionStore, PgServiceEntryReader, ServiceFileError,
-};
+use sabiql_app::ports::outbound::{AppSettings, ConnectionStore, PgServiceEntryReader};
 use sabiql_app::update::action::Action;
 use sabiql_app::update::input::handle_event;
 use sabiql_app::update::reducer::reduce;
@@ -231,7 +229,6 @@ fn load_service_entries(state: &mut AppState, reader: &dyn PgServiceEntryReader)
                 state.messages.set_error(warning.to_string());
             }
         }
-        Err(ServiceFileError::NotFound(_)) => {}
         Err(e) => {
             state.messages.set_error(e.to_string());
         }
@@ -327,6 +324,20 @@ fn self_update_disabled_message() -> String {
     )
 }
 
+#[cfg(unix)]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = hangup.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    })
+}
+
 const MAX_DRAIN: usize = 32;
 
 struct Runtime {
@@ -378,6 +389,12 @@ impl Runtime {
     }
 
     async fn run(mut self) -> Result<()> {
+        #[cfg(unix)]
+        let shutdown = shutdown_signal()?;
+        #[cfg(not(unix))]
+        let shutdown = std::future::pending::<()>();
+        tokio::pin!(shutdown);
+
         self.tui.enter()?;
 
         let initial_size = self.tui.terminal().size()?;
@@ -393,6 +410,7 @@ impl Runtime {
             let deadline = next_animation_deadline(&self.state, now);
 
             tokio::select! {
+                () = &mut shutdown => break,
                 event = self.tui.next_event() => {
                     let event = event?;
                     let action = handle_event(event, &self.state);

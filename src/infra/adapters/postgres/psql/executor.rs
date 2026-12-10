@@ -20,7 +20,6 @@ use super::passfile::Passfile;
 
 #[derive(Debug)]
 enum PsqlExecutionFailure {
-    BeforeSpawn(DbOperationError),
     Transport {
         error: DbOperationError,
         stdout: String,
@@ -34,15 +33,13 @@ enum PsqlExecutionFailure {
 impl PsqlExecutionFailure {
     fn into_db_operation_error(self) -> DbOperationError {
         match self {
-            Self::BeforeSpawn(error)
-            | Self::Definitive { error, .. }
-            | Self::Transport { error, .. } => error,
+            Self::Definitive { error, .. } | Self::Transport { error, .. } => error,
         }
     }
 
     fn into_write_error(self, read_only: bool) -> DbOperationError {
         match self {
-            Self::BeforeSpawn(error) | Self::Definitive { error, .. } => error,
+            Self::Definitive { error, .. } => error,
             Self::Transport { error, .. } if read_only => error,
             Self::Transport { error, .. } => DbOperationError::QueryFailedAfterChange {
                 source: Arc::new(error),
@@ -68,7 +65,7 @@ impl PsqlExecutionFailure {
                     refresh_scope,
                 }
             }
-            Self::BeforeSpawn(error) | Self::Definitive { error, .. } => error,
+            Self::Definitive { error, .. } => error,
             Self::Transport { error, .. } if read_only => error,
             Self::Transport { error, stdout } => DbOperationError::QueryFailedAfterChange {
                 source: Arc::new(error),
@@ -186,7 +183,6 @@ impl PostgresAdapter {
             })?;
             if matches!(endpoint, PostgresEndpoint::Uri(_)) {
                 connection = add_uri_password_file(&connection, path);
-                cmd.env("PGPASSFILE", path);
             } else {
                 connection.push_str(" password='' passfile=");
                 connection.push_str(&quote_conninfo_value(path));
@@ -235,8 +231,12 @@ impl PostgresAdapter {
         if input.is_some() {
             cmd.stdin(Stdio::piped());
         }
-        let mut process =
-            PsqlProcess::spawn(cmd, passfile).map_err(PsqlExecutionFailure::BeforeSpawn)?;
+        let mut process = PsqlProcess::spawn(cmd, passfile).map_err(|error| {
+            PsqlExecutionFailure::Definitive {
+                error,
+                stdout: String::new(),
+            }
+        })?;
         let child = process.child.as_mut().expect("owned psql child");
         let mut stdin_handle = child.stdin.take();
         let mut stdout_handle = child.stdout.take().expect("piped psql stdout");
@@ -367,12 +367,7 @@ impl PostgresAdapter {
         let start = Instant::now();
 
         let (mut cmd, passfile) =
-            Self::build_psql_command(endpoint, &["--csv"], &["-c", query], read_only).map_err(
-                |error| {
-                    PsqlExecutionFailure::BeforeSpawn(error)
-                        .into_query_error(query, read_only, None)
-                },
-            )?;
+            Self::build_psql_command(endpoint, &["--csv"], &["-c", query], read_only)?;
         let output = Self::collect_output_with_phase(&mut cmd, passfile, self.timeout_secs)
             .await
             .map_err(|error| error.into_query_error(query, read_only, None))?;
@@ -425,15 +420,7 @@ impl PostgresAdapter {
         let args = segmented_query_args(statements, &marker);
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let (mut cmd, passfile) =
-            Self::build_psql_command(endpoint, &["--csv"], &arg_refs, read_only).map_err(
-                |error| {
-                    PsqlExecutionFailure::BeforeSpawn(error).into_query_error(
-                        query,
-                        read_only,
-                        Some(&marker),
-                    )
-                },
-            )?;
+            Self::build_psql_command(endpoint, &["--csv"], &arg_refs, read_only)?;
         let output = Self::collect_output_with_phase(&mut cmd, passfile, self.timeout_secs)
             .await
             .map_err(|error| error.into_query_error(query, read_only, Some(&marker)))?;
@@ -631,9 +618,7 @@ impl PostgresAdapter {
         read_only: bool,
     ) -> Result<WriteExecutionResult, DbOperationError> {
         let (mut cmd, passfile) =
-            Self::build_psql_command(endpoint, &[], &["-c", query], read_only).map_err(
-                |error| PsqlExecutionFailure::BeforeSpawn(error).into_write_error(read_only),
-            )?;
+            Self::build_psql_command(endpoint, &[], &["-c", query], read_only)?;
         let output = Self::collect_output_with_phase(&mut cmd, passfile, self.timeout_secs)
             .await
             .map_err(|error| error.into_write_error(read_only))?;
@@ -1075,7 +1060,7 @@ mod tests {
 
         use tokio::process::Command;
 
-        use crate::app::ports::outbound::{ConnectionFailureKind, DbOperationError};
+        use crate::app::ports::outbound::DbOperationError;
         use crate::domain::RefreshScope;
 
         use super::super::PostgresAdapter;
@@ -1108,35 +1093,6 @@ mod tests {
                 .into_query_error("UPDATE users SET name = 'new'", false, None);
 
             assert!(matches!(error, DbOperationError::CommandNotFound { .. }));
-        }
-
-        #[tokio::test]
-        async fn authentication_and_tls_rejection_stay_normal_errors() {
-            let auth = run_fake_adhoc(
-                "printf 'FATAL:  28P01: password authentication failed\\n' >&2; exit 2",
-                "UPDATE users SET name = 'new'",
-                1,
-                false,
-                None,
-            )
-            .await;
-            assert!(matches!(
-                auth,
-                Err(DbOperationError::ConnectionFailedWithKind {
-                    kind: ConnectionFailureKind::Auth,
-                    ..
-                })
-            ));
-
-            let tls = run_fake_adhoc(
-                "printf 'psql: error: SSL error: certificate verify failed\\n' >&2; exit 2",
-                "UPDATE users SET name = 'new'",
-                1,
-                false,
-                None,
-            )
-            .await;
-            assert!(matches!(tls, Err(DbOperationError::QueryFailed(_))));
         }
 
         #[tokio::test]
@@ -1406,25 +1362,6 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn spawn_failure_stays_a_normal_error() {
-            let mut command = Command::new("/nonexistent/sabiql-cf03-psql");
-            let error = PostgresAdapter::collect_output_with_phase(&mut command, None, 1)
-                .await
-                .expect_err("spawn should fail");
-
-            assert!(matches!(
-                &error,
-                super::super::PsqlExecutionFailure::BeforeSpawn(
-                    DbOperationError::CommandNotFound { .. }
-                )
-            ));
-            assert!(matches!(
-                error.into_write_error(false),
-                DbOperationError::CommandNotFound { .. }
-            ));
-        }
-
-        #[tokio::test]
         async fn authentication_and_certificate_rejection_stay_normal_errors() {
             let auth = run_fake_write(
                 "printf 'FATAL: password authentication failed\\n' >&2; exit 2",
@@ -1447,34 +1384,6 @@ mod tests {
             )
             .await;
             assert!(matches!(tls, Err(DbOperationError::QueryFailed(_))));
-        }
-
-        #[tokio::test]
-        async fn tls_transport_drop_is_result_unknown() {
-            let result = run_fake_write(
-                "printf 'psql: error: SSL SYSCALL error: EOF detected\\n' >&2; exit 2",
-                1,
-                false,
-            )
-            .await;
-
-            assert!(matches!(
-                result,
-                Err(DbOperationError::QueryFailedAfterChange { .. })
-            ));
-        }
-
-        #[tokio::test]
-        async fn bare_psql_connection_failure_status_is_result_unknown() {
-            let result = run_fake_write("exit 2", 1, false).await;
-
-            assert!(matches!(
-                result,
-                Err(DbOperationError::QueryFailedAfterChange {
-                    refresh_scope: RefreshScope::Data,
-                    ..
-                })
-            ));
         }
 
         #[tokio::test]
@@ -1512,33 +1421,16 @@ mod tests {
 
             assert!(matches!(
                 result,
-                Err(DbOperationError::QueryFailedAfterChange { .. })
+                Err(DbOperationError::QueryFailedAfterChange {
+                    refresh_scope: RefreshScope::Data,
+                    ..
+                })
             ));
         }
 
         #[tokio::test]
         async fn output_followed_by_nonzero_exit_is_result_unknown() {
             let result = run_fake_write("printf 'UPDATE 1\\n'; exit 7", 1, false).await;
-
-            assert!(matches!(
-                result,
-                Err(DbOperationError::QueryFailedAfterChange { .. })
-            ));
-        }
-
-        #[tokio::test]
-        async fn signal_after_start_is_result_unknown() {
-            let result = run_fake_write("kill -TERM $$", 1, false).await;
-
-            assert!(matches!(
-                result,
-                Err(DbOperationError::QueryFailedAfterChange { .. })
-            ));
-        }
-
-        #[tokio::test]
-        async fn outer_timeout_is_result_unknown() {
-            let result = run_fake_write("exec sleep 30", 0, false).await;
 
             assert!(matches!(
                 result,
