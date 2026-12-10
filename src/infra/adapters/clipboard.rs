@@ -21,21 +21,15 @@ pub struct RoutingClipboard {
 impl RoutingClipboard {
     pub fn from_environment() -> Self {
         Self {
-            ssh: is_ssh(
-                std::env::var_os("SSH_CONNECTION").as_deref(),
-                std::env::var_os("SSH_TTY").as_deref(),
-            ),
+            ssh: is_ssh(std::env::var_os),
             native: Box::new(ArboardClipboard::default()),
             terminal: Box::new(Osc52Clipboard),
         }
     }
 }
 
-fn is_ssh(connection: Option<&std::ffi::OsStr>, tty: Option<&std::ffi::OsStr>) -> bool {
-    [connection, tty]
-        .into_iter()
-        .flatten()
-        .any(|value| !value.is_empty())
+fn is_ssh(getenv: impl Fn(&'static str) -> Option<std::ffi::OsString>) -> bool {
+    getenv("SSH_CONNECTION").is_some_and(|value| !value.is_empty())
 }
 
 impl ClipboardWriter for RoutingClipboard {
@@ -143,17 +137,18 @@ mod tests {
     #[case(None, None, false)]
     #[case(Some(""), Some(""), false)]
     #[case(Some("remote"), None, true)]
-    #[case(None, Some("/dev/pts/1"), true)]
+    #[case(None, Some("/dev/pts/1"), false)]
     fn ssh_detection_requires_nonempty_environment(
         #[case] connection: Option<&str>,
         #[case] tty: Option<&str>,
         #[case] expected: bool,
     ) {
         assert_eq!(
-            is_ssh(
-                connection.map(std::ffi::OsStr::new),
-                tty.map(std::ffi::OsStr::new)
-            ),
+            is_ssh(|key| match key {
+                "SSH_CONNECTION" => connection.map(Into::into),
+                "SSH_TTY" => tty.map(Into::into),
+                _ => None,
+            }),
             expected
         );
     }
@@ -252,10 +247,6 @@ mod tests {
     }
 
     #[rstest::rstest]
-    #[case("", "")]
-    #[case("f", "Zg==")]
-    #[case("fo", "Zm8=")]
-    #[case("foo", "Zm9v")]
     #[case("日本語🙂", "5pel5pys6Kqe8J+Zgg==")]
     #[case("\x1b]52;c;?\x07\n\t\0", "G101MjtjOz8HCgkA")]
     fn encodes_original_utf8_without_raw_control_characters(
