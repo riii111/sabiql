@@ -104,10 +104,10 @@ pub(in crate::cmd) async fn save_and_connect(
             Some(Err(error)) => return Err(ConnectionSaveError::Store(error.to_string())),
         };
         Ok(Some(SavedConnection {
+            cleanup_warning,
             target,
             mysql_lower_case_table_names,
             metadata,
-            cleanup_warning,
         }))
     }
     .await;
