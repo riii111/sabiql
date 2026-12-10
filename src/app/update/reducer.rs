@@ -2041,6 +2041,7 @@ mod tests {
                 Action::ConnectionSaved {
                     run_id,
                     outcome: Ok(SavedConnection {
+                        cleanup_warning: None,
                         target: ConnectionTarget {
                             id: ConnectionId::new(),
                             name: "Test Connection".to_string(),

@@ -95,15 +95,20 @@ pub(in crate::cmd) async fn save_and_connect(
             })
         })
         .await;
-        match saved {
-            None => Ok(None),
-            Some(Err(error)) => Err(ConnectionSaveError::Store(error.to_string())),
-            Some(Ok(())) => Ok(Some(SavedConnection {
-                target,
-                mysql_lower_case_table_names,
-                metadata,
-            })),
-        }
+        let cleanup_warning = match saved {
+            None => return Ok(None),
+            Some(Ok(())) => None,
+            Some(Err(error @ ConnectionStoreError::CleanupIncomplete(_))) => {
+                Some(error.to_string())
+            }
+            Some(Err(error)) => return Err(ConnectionSaveError::Store(error.to_string())),
+        };
+        Ok(Some(SavedConnection {
+            cleanup_warning,
+            target,
+            mysql_lower_case_table_names,
+            metadata,
+        }))
     }
     .await;
     outcome
@@ -287,6 +292,7 @@ mod tests {
         use super::super::PasswordUpdate;
         use super::super::save_if_active;
         use super::*;
+        use crate::ports::outbound::connection_store::SecretStoreFailure;
         use crate::update::action::SavedConnection;
         use mockall::predicate::eq;
         use std::fs;
@@ -657,8 +663,15 @@ mod tests {
             }
         }
 
+        #[rstest::rstest]
+        #[case(ConnectionStoreError::ConcurrentModification)]
+        #[case(ConnectionStoreError::CleanupIncomplete(SecretStoreFailure::TimedOut))]
         #[tokio::test]
-        async fn postgres_store_failure_does_not_emit_save_completion() {
+        async fn postgres_store_failure_reports_whether_save_committed(
+            #[case] error: ConnectionStoreError,
+        ) {
+            let committed = matches!(error, ConnectionStoreError::CleanupIncomplete(_));
+            let message = error.to_string();
             let endpoint = ConnectionEndpoint::from(&postgres_config());
             let mut provider = MockMetadataProvider::new();
             provider
@@ -668,11 +681,10 @@ mod tests {
                 .returning(|_| Ok(DatabaseMetadata::new("app".to_string())));
 
             let mut store = MockConnectionStore::new();
-            store.expect_save().once().returning(|_, _| {
-                Err(ConnectionStoreError::Io(Arc::new(std::io::Error::other(
-                    "save failed",
-                ))))
-            });
+            store
+                .expect_save()
+                .once()
+                .return_once(move |_, _| Err(error));
             let (tx, mut rx) = mpsc::channel(8);
             let runner = test_fixtures::make_runner(
                 Arc::new(provider),
@@ -698,10 +710,19 @@ mod tests {
             .await
             .unwrap();
 
-            assert!(matches!(
-                run.actions.into_iter().next(),
-                Some(Action::ConnectionSaved { run_id: 1, outcome: Err(ConnectionSaveError::Store(error)) }) if error == "IO error: save failed"
-            ));
+            let Some(Action::ConnectionSaved { outcome, .. }) = run.actions.first() else {
+                panic!("expected a save result");
+            };
+            if committed {
+                assert_eq!(
+                    outcome.as_ref().unwrap().cleanup_warning.as_ref(),
+                    Some(&message)
+                );
+            } else {
+                assert!(
+                    matches!(outcome, Err(ConnectionSaveError::Store(error)) if error == &message)
+                );
+            }
         }
 
         #[test]
