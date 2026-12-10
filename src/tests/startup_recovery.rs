@@ -41,7 +41,6 @@ fn failed_saved_credentials_stop_startup_without_first_run_or_secret_echo() {
     for error in [
         ConnectionStoreError::SecretStore(SecretStoreFailure::Unavailable),
         ConnectionStoreError::SecretStore(SecretStoreFailure::TimedOut),
-        ConnectionStoreError::InvalidPasswordReference("synthetic-secret".into()),
         ConnectionStoreError::DuplicatePasswordReference("synthetic-secret".into()),
         ConnectionStoreError::VersionMismatch {
             found: 99,

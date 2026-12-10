@@ -333,36 +333,14 @@ fn replace_entry(entries: &mut Vec<ConnectionConfigEntry>, entry: ConnectionConf
 
 fn validate_password_refs(config: &ConnectionConfigFile) -> Result<(), ConnectionStoreError> {
     let mut references = HashSet::new();
-    for entry in &config.connections {
-        let Some(reference) = entry.password_ref.as_deref() else {
-            continue;
-        };
-        if entry.password().is_none() {
-            return Err(ConnectionStoreError::InvalidPasswordReference(
-                reference.to_string(),
-            ));
-        }
-        let stable_prefix = format!("connection:{}", entry.id);
-        let owned = reference == stable_prefix
-            || reference
-                .strip_prefix(&format!("{stable_prefix}:"))
-                .is_some_and(|suffix| Uuid::parse_str(suffix).is_ok());
-        if !owned {
-            return Err(ConnectionStoreError::InvalidPasswordReference(
-                reference.to_string(),
-            ));
-        }
+    for reference in config
+        .connections
+        .iter()
+        .filter_map(|entry| entry.password_ref.as_deref())
+    {
         if !references.insert(reference) {
             return Err(ConnectionStoreError::DuplicatePasswordReference(
-                reference.to_string(),
-            ));
-        }
-        if entry
-            .password()
-            .is_some_and(|password| !password.is_empty())
-        {
-            return Err(ConnectionStoreError::InvalidPasswordReference(
-                reference.to_string(),
+                reference.to_owned(),
             ));
         }
     }
@@ -1055,29 +1033,20 @@ ssl_mode = "prefer"
         }
 
         #[test]
-        fn rejects_password_reference_owned_by_another_connection() {
-            let temp_dir = TempDir::new().unwrap();
-            let config_path = temp_dir.path().join(CONFIG_FILE_NAME);
-            fs::write(
-                &config_path,
-                r#"version = 3
+        fn edited_id_can_still_open_the_saved_password() {
+            let dir = TempDir::new().unwrap();
+            let store = store_with_test_secret_store(dir.path().to_path_buf());
+            let profile = make_test_profile("Production");
+            store.save(&profile, PasswordUpdate::UseInput).unwrap();
 
-[[connections]]
-id = "first"
-name = "First"
-password_ref = "connection:second"
-"#,
-            )
-            .unwrap();
-            let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
+            let mut config = store.read::<ConnectionStoreError>().unwrap().unwrap();
+            let new_id = ConnectionId::new();
+            config.connections[0].id = new_id.to_string();
+            store.write_config(&config).unwrap();
 
-            let result = store.list_profiles();
-
-            assert!(matches!(
-                result,
-                Err(ConnectionStoreError::InvalidPasswordReference(reference))
-                    if reference == "connection:second"
-            ));
+            assert_eq!(store.list_profiles().unwrap()[0].id, new_id);
+            let selected = store.find_by_id(&new_id).unwrap().unwrap();
+            assert_eq!(selected.profile.config, profile.config);
         }
 
         #[test]
@@ -1094,7 +1063,7 @@ name = "First"
 password_ref = "connection:same"
 
 [[connections]]
-id = "same"
+id = "other"
 name = "Second"
 password_ref = "connection:same"
 "#,
