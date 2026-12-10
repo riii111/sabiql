@@ -14,7 +14,7 @@ pub(super) fn take_uri_password(dsn: &str) -> Result<(String, Option<String>), &
         .find(['/', '?', '#'])
         .map_or(dsn.len(), |offset| authority_start + offset);
     let authority = &dsn[authority_start..authority_end];
-    if let Some(at_offset) = authority_path.rfind('@')
+    if let Some(at_offset) = authority_path.find('@')
         && authority_path[..at_offset].contains(['?', '#'])
     {
         return Err(
@@ -129,6 +129,14 @@ fn decode_uri_component(value: &str) -> Result<String, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_pathless_query_password_containing_at_sign() {
+        let (connection, password) =
+            take_uri_password("postgresql://user@host?password=p@ss").unwrap();
+        assert_eq!(connection, "postgresql://user@host?password=");
+        assert_eq!(password.as_deref(), Some("p@ss"));
+    }
 
     mod uri_password_file {
         use super::*;

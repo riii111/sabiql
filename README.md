@@ -100,8 +100,10 @@ sabiql --connection-env DATABASE_URL
 ```
 
 Supported URI schemes are `postgres://`, `postgresql://`, and `mysql://`.
-A MySQL URI accepts one database name and an optional trailing slash.
+A MySQL URI requires one database name and accepts an optional trailing slash.
 For example, `/accounts/` selects `accounts`, while `/accounts/archive` is rejected.
+For a Unix socket, you can omit the host, as in
+`mysql:///accounts?transport=UNIX_SOCKET&transport-path=%2Ftmp%2Fmysql.sock`.
 Passing a URI with credentials can expose the secret in shell history and
 process arguments; `--connection-env` avoids putting the URI in the command
 line. The connection profile is not saved, but query history and CSV exports

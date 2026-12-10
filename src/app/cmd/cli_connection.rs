@@ -1,5 +1,5 @@
 use crate::domain::connection::{
-    ConnectionEndpoint, MySqlConnectionConfig, MySqlSslMode, PostgresEndpoint,
+    ConnectionEndpoint, MySqlConnectionConfig, MySqlSslMode, MySqlTransport, PostgresEndpoint,
     normalize_mysql_host, postgres_secret_key,
 };
 use url::Url;
@@ -37,6 +37,8 @@ pub enum CliConnectionResolveError {
     UnsupportedFormat,
     #[error("Invalid {0} connection URI")]
     InvalidUri(&'static str),
+    #[error("MySQL connection URI requires a database name")]
+    MissingMySqlDatabase,
     #[error("Invalid {0} connection URI: encode unescaped '?' or '#' as %3F or %23")]
     AmbiguousUri(&'static str),
     #[error("Connection environment variable {0} is not set or empty")]
@@ -98,7 +100,7 @@ fn parse_mysql_dsn(
     remainder: &str,
 ) -> Result<MySqlConnectionConfig, CliConnectionResolveError> {
     let invalid = || CliConnectionResolveError::InvalidUri("MySQL");
-    let host = url.host_str().ok_or_else(invalid)?;
+    let host = url.host_str().filter(|host| !host.is_empty());
     // URL parsing normalizes dot segments. Validate the supplied database path before that can select a different database.
     let authority_and_path = remainder.split(['?', '#']).next().unwrap_or_default();
     let path = authority_and_path
@@ -108,13 +110,13 @@ fn parse_mysql_dsn(
     if path == "/" || database_name.contains('/') {
         return Err(invalid());
     }
-    let database = (!database_name.is_empty())
-        .then(|| decode_url_component(database_name))
-        .transpose()?;
+    if database_name.is_empty() {
+        return Err(CliConnectionResolveError::MissingMySqlDatabase);
+    }
     let mut config = MySqlConnectionConfig::new(
-        normalize_mysql_host(host),
+        normalize_mysql_host(host.unwrap_or("localhost")),
         url.port().unwrap_or(3306),
-        database,
+        Some(decode_url_component(database_name)?),
         decode_url_component(url.username())?,
         decode_url_component(url.password().unwrap_or_default())?,
         MySqlSslMode::default(),
@@ -141,6 +143,15 @@ fn parse_mysql_dsn(
             _ => return Err(invalid()),
         }
     }
+    if host.is_none()
+        && (config.transport != MySqlTransport::UnixSocket
+            || config
+                .transport_path
+                .as_deref()
+                .is_none_or(|path| path.trim().is_empty()))
+    {
+        return Err(invalid());
+    }
     if !config.ssl_mode.uses_ca() {
         config.ssl_ca = None;
     }
@@ -165,7 +176,7 @@ fn reject_ambiguous_uri_delimiters(
         .find('/')
         .map_or(dsn.len(), |offset| authority_start + offset);
     let authority = &dsn[authority_start..authority_end];
-    if let Some(at) = authority.rfind('@')
+    if let Some(at) = authority.find('@')
         && authority[..at].contains(['?', '#'])
     {
         return Err(CliConnectionResolveError::AmbiguousUri(label));
@@ -376,7 +387,7 @@ mod tests {
     #[case("oauth_client_%73ecret")]
     fn pathless_uri_query_password_is_redacted_from_debug_and_identity(#[case] key: &str) {
         let first = resolve_cli_connection_target(
-            &format!("postgresql://user@localhost?{key}=first-secret"),
+            &format!("postgresql://user@localhost?{key}=first@secret"),
             &AcceptingValidator,
         )
         .unwrap();
@@ -391,7 +402,7 @@ mod tests {
         };
 
         assert_eq!(first.id, second.id);
-        assert!(!format!("{first:?}").contains("first-secret"));
+        assert!(!format!("{first:?}").contains("first@secret"));
     }
 
     #[test]
@@ -502,6 +513,39 @@ mod tests {
             resolve_cli_connection_target(&uri, &AcceptingValidator),
             Err(CliConnectionResolveError::InvalidUri("MySQL"))
         ));
+    }
+
+    #[test]
+    fn accepts_hostless_mysql_socket_with_a_path() {
+        let target = CliUriTarget::parse(
+            "mysql:///app?transport=UNIX_SOCKET&transport-path=%2Ftmp%2Fmysql.sock",
+        )
+        .unwrap();
+        let ConnectionEndpoint::MySQL(config) = target.endpoint else {
+            panic!("expected MySQL");
+        };
+        assert_eq!(config.database.as_deref(), Some("app"));
+        assert_eq!(config.transport, MySqlTransport::UnixSocket);
+        assert_eq!(config.transport_path.as_deref(), Some("/tmp/mysql.sock"));
+    }
+
+    #[rstest::rstest]
+    #[case("mysql:///app")]
+    #[case("mysql:///app?transport=UNIX_SOCKET")]
+    #[case("mysql:///app?transport=TCP&transport-path=%2Ftmp%2Fmysql.sock")]
+    fn rejects_hostless_mysql_uri_without_a_socket(#[case] uri: &str) {
+        assert_eq!(
+            CliUriTarget::parse(uri),
+            Err(CliConnectionResolveError::InvalidUri("MySQL"))
+        );
+    }
+
+    #[test]
+    fn requires_mysql_database_at_startup() {
+        assert_eq!(
+            CliUriTarget::parse("mysql://root@localhost"),
+            Err(CliConnectionResolveError::MissingMySqlDatabase)
+        );
     }
 
     #[test]
