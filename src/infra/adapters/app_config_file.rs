@@ -203,11 +203,12 @@ mod tests {
             .env("SABIQL_CONFIG_FILE_CHILD", "1")
             .output()
             .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success(),
+            output.status.success() && stdout.contains("1 passed; 0 failed"),
             "isolated test failed: {:?}\n{}\n{}",
             output.status,
-            String::from_utf8_lossy(&output.stdout),
+            stdout,
             String::from_utf8_lossy(&output.stderr)
         );
     }

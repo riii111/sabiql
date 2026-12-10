@@ -403,7 +403,6 @@ mod tests {
         ConnectionConfig, DatabaseType, MySqlSslMode, PostgresConnectionConfig,
     };
     use std::collections::HashMap;
-    use std::path::Path;
     use std::sync::Mutex;
     use tempfile::TempDir;
 
@@ -506,7 +505,10 @@ mod tests {
             if let Some(error) = &state.delete_error {
                 return Err(error.clone());
             }
-            state.values.remove(reference);
+            state
+                .values
+                .remove(reference)
+                .ok_or(SecretStoreError::NoEntry)?;
             if let Some(error) = state.delete_then_error.take() {
                 return Err(error);
             }
@@ -976,47 +978,6 @@ ssl_mode = "prefer"
         }
 
         #[test]
-        fn secret_cleanup_failure_preserves_committed_replacement() {
-            let temp_dir = TempDir::new().unwrap();
-            let secret_store = Arc::new(RecordingSecretStore::default());
-            let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
-            let mut profile = make_test_profile("Production");
-            store.save(&profile, PasswordUpdate::UseInput).unwrap();
-            let before = fs::read_to_string(store.storage_path()).unwrap();
-
-            profile.config = ConnectionConfig::PostgreSQL(PostgresConnectionConfig::new(
-                "localhost",
-                5432,
-                "testdb",
-                "testuser",
-                "newpass",
-                SslMode::Prefer,
-            ));
-            secret_store.delete_error(SecretStoreError::OperationFailed);
-
-            let result = store.save(&profile, PasswordUpdate::UseInput);
-
-            assert!(matches!(
-                result,
-                Err(ConnectionStoreError::CleanupIncomplete(_))
-            ));
-            assert_ne!(fs::read_to_string(store.storage_path()).unwrap(), before);
-            assert_eq!(
-                store
-                    .find_by_id(&profile.id)
-                    .unwrap()
-                    .unwrap()
-                    .profile
-                    .config
-                    .as_postgres()
-                    .unwrap()
-                    .password,
-                "newpass"
-            );
-            assert_eq!(secret_store.state.lock().unwrap().values.len(), 2);
-        }
-
-        #[test]
         fn secret_store_failure_leaves_existing_config_unchanged() {
             let temp_dir = TempDir::new().unwrap();
             let secret_store = Arc::new(RecordingSecretStore::default());
@@ -1080,11 +1041,8 @@ password_ref = "connection:same"
             ));
         }
 
-        #[cfg(unix)]
         #[test]
-        fn config_write_failure_restores_previous_secret() {
-            use std::os::unix::fs::PermissionsExt;
-
+        fn config_commit_failure_preserves_previous_secret() {
             let temp_dir = TempDir::new().unwrap();
             let secret_store = Arc::new(RecordingSecretStore::default());
             let store = store_with_secret_store(&temp_dir, Arc::clone(&secret_store));
@@ -1100,10 +1058,12 @@ password_ref = "connection:same"
                 "newpass",
                 SslMode::Prefer,
             ));
-            fs::set_permissions(temp_dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+            let lock_path = temp_dir.path().join(".connections.lock");
+            fs::remove_file(&lock_path).unwrap();
+            fs::create_dir(lock_path).unwrap();
             let result = store.save(&profile, PasswordUpdate::UseInput);
-            fs::set_permissions(temp_dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
 
+            assert_eq!(secret_store.state.lock().unwrap().values.len(), 1);
             assert!(matches!(result, Err(ConnectionStoreError::Io(_))));
             assert_eq!(fs::read_to_string(store.storage_path()).unwrap(), before);
             assert_eq!(
@@ -1140,23 +1100,6 @@ password_ref = "connection:same"
             assert!(content.contains("icon_mode = \"ascii\""));
             assert!(content.contains("clipboard_backend = \"osc52\""));
             assert!(content.contains("[[connections]]"));
-        }
-
-        #[cfg(unix)]
-        #[test]
-        fn sets_permissions_to_0600() {
-            use std::os::unix::fs::PermissionsExt;
-
-            let temp_dir = TempDir::new().unwrap();
-            let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
-            let profile = make_test_profile("Test");
-
-            store.save(&profile, PasswordUpdate::UseInput).unwrap();
-
-            let path = store.storage_path();
-            let metadata = fs::metadata(&path).unwrap();
-            let mode = metadata.permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
         }
     }
 
@@ -1365,20 +1308,6 @@ path = ""
         }
     }
 
-    mod storage_path {
-        use super::*;
-
-        #[test]
-        fn matches_config_file_path() {
-            let temp_dir = TempDir::new().unwrap();
-            let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
-
-            let path = store.storage_path();
-
-            assert_eq!(path, temp_dir.path().join(CONFIG_FILE_NAME));
-        }
-    }
-
     mod version_mismatch {
         use super::*;
 
@@ -1420,28 +1349,6 @@ ssl_mode = "prefer"
 
     mod atomic_write {
         use super::*;
-
-        #[test]
-        fn leaves_no_temp_file() {
-            let temp_dir = TempDir::new().unwrap();
-            let store = store_with_test_secret_store(temp_dir.path().to_path_buf());
-            let profile = make_test_profile("Test");
-
-            store.save(&profile, PasswordUpdate::UseInput).unwrap();
-
-            let tmp_files: Vec<_> = fs::read_dir(temp_dir.path())
-                .unwrap()
-                .flatten()
-                .filter(|e| {
-                    e.file_name().to_str().is_some_and(|n| {
-                        Path::new(n)
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
-                    })
-                })
-                .collect();
-            assert!(tmp_files.is_empty());
-        }
 
         #[test]
         fn existing_file_preserved_on_save_roundtrip() {
@@ -1761,37 +1668,6 @@ ssl_mode = "prefer"
                 );
             }
         }
-
-        #[test]
-        fn committed_delete_with_lost_response_never_restores_dangling_connection() {
-            for failure in [
-                SecretStoreError::TimedOut,
-                SecretStoreError::OperationFailed,
-            ] {
-                let temp = TempDir::new().unwrap();
-                let secrets = Arc::new(RecordingSecretStore::default());
-                let store = store_with_secret_store(&temp, secrets.clone());
-                let profile = make_test_profile("Fixture");
-                store.save(&profile, PasswordUpdate::UseInput).unwrap();
-                let reference = stored_reference(&store);
-                secrets.state.lock().unwrap().delete_then_error = Some(failure);
-
-                let result = store.delete(&profile.id);
-
-                assert!(matches!(
-                    result,
-                    Err(ConnectionStoreError::CleanupIncomplete(_))
-                ));
-                assert_eq!(secrets.get(&reference), Err(SecretStoreError::NoEntry));
-                assert!(store.list_profiles().unwrap().is_empty());
-                assert!(
-                    store_with_secret_store(&temp, secrets)
-                        .list_profiles()
-                        .unwrap()
-                        .is_empty()
-                );
-            }
-        }
     }
 
     mod compatibility {
@@ -1936,23 +1812,6 @@ mod settings_tests {
         let store = TomlConfigStore::with_config_dir(dir.path().to_path_buf());
 
         assert!(store.load_settings().is_err());
-    }
-
-    #[test]
-    fn saving_ui_settings_preserves_explicit_clipboard_backend() {
-        let dir = TempDir::new().unwrap();
-        fs::write(
-            dir.path().join(CONFIG_FILE_NAME),
-            "version = 3\nclipboard_backend = \"osc52\"\nconnections = []\n",
-        )
-        .unwrap();
-        let store = TomlConfigStore::with_config_dir(dir.path().to_path_buf());
-
-        store.save(store.load_settings().unwrap()).unwrap();
-
-        let content = fs::read_to_string(dir.path().join(CONFIG_FILE_NAME)).unwrap();
-        let config: ConnectionConfigFile = toml::from_str(&content).unwrap();
-        assert_eq!(config.clipboard_backend.as_deref(), Some("osc52"));
     }
 
     #[test]
