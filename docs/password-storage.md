@@ -17,8 +17,12 @@ see [MySQL support](mysql.md).
 ## Recovery
 
 The connection list opens without reading passwords. Opening or editing a
-saved connection reads only its credential. If that read fails, check the
-store's lock, permissions, service, and login session, then retry the connection.
+saved connection reads only its credential. If that read fails, press `e` in the
+selector to edit with an empty password field. Leave the field untouched to keep
+its saved reference while using alternative authentication on this machine. To
+unlink the password, press Backspace in the empty Password field and save. The
+old credential remains in the unavailable store and can be removed there later.
+Entering a new password still requires working secure storage.
 If a credential is missing, set a new password. Editing unrelated fields keeps
 its existing reference. Copying configuration to another machine does not copy
 OS-store credentials.

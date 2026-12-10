@@ -11,7 +11,7 @@ use super::app_config_file::{
 use crate::app::model::shared::settings::{ClipboardBackend, IconMode, KeymapPreset};
 use crate::app::model::shared::theme_id::ThemeId;
 use crate::app::ports::outbound::connection_store::{
-    ConnectionStore, ConnectionStoreError, PasswordUpdate, StoredProfile,
+    ConnectionStore, ConnectionStoreError, PasswordUpdate, SecretStoreFailure, StoredProfile,
 };
 use crate::app::ports::outbound::{self, AppSettings, SettingsStoreError};
 use crate::config::{
@@ -124,7 +124,7 @@ impl TomlConfigStore {
     fn password_for_entry(
         &self,
         entry: &ConnectionConfigEntry,
-    ) -> Result<String, ConnectionStoreError> {
+    ) -> Result<String, SecretStoreFailure> {
         if entry.password().is_none() {
             return Ok(String::new());
         }
@@ -188,11 +188,16 @@ impl ConnectionStore for TomlConfigStore {
             .as_ref()
             .and_then(|entry| entry.password_ref.clone());
         let mut new_ref = None;
-        let keep_reference = if let PasswordUpdate::KeepStored(expected) = password_update {
+        let expected = match &password_update {
+            PasswordUpdate::KeepStored(reference) => Some(reference.as_deref()),
+            PasswordUpdate::Unreadable { reference, .. } => Some(Some(reference.as_str())),
+            PasswordUpdate::UseInput => None,
+        };
+        let keep_reference = if let Some(expected) = expected {
             let previous = existing
                 .as_ref()
                 .ok_or(ConnectionStoreError::ConcurrentModification)?;
-            if expected != old_ref
+            if expected != old_ref.as_deref()
                 || (old_ref.is_none()
                     && previous
                         .password()
@@ -202,6 +207,10 @@ impl ConnectionStore for TomlConfigStore {
                 return Err(ConnectionStoreError::ConcurrentModification);
             }
             Self::password(profile).is_some()
+                && !matches!(
+                    password_update,
+                    PasswordUpdate::Unreadable { edited: true, .. }
+                )
         } else {
             false
         };
@@ -249,11 +258,17 @@ impl ConnectionStore for TomlConfigStore {
         }
         if entry.password_ref != old_ref
             && let Some(reference) = old_ref
-            && let Err(error) = self.delete_secret(&reference)
         {
-            // The delete may have committed before its acknowledgement was lost.
-            // Keep the committed reference and replacement secret; rollback could lose both.
-            return Err(ConnectionStoreError::CleanupIncomplete(error.into()));
+            if entry.password_ref.is_none()
+                && let PasswordUpdate::Unreadable { reason, .. } = password_update
+            {
+                return Err(ConnectionStoreError::CleanupIncomplete(reason));
+            }
+            if let Err(error) = self.delete_secret(&reference) {
+                // The delete may have committed before its acknowledgement was lost.
+                // Keep the committed reference and replacement secret; rollback could lose both.
+                return Err(ConnectionStoreError::CleanupIncomplete(error.into()));
+            }
         }
         Ok(())
     }
@@ -268,13 +283,17 @@ impl ConnectionStore for TomlConfigStore {
             .iter()
             .find(|entry| entry.id == id.as_str())
             .map(|entry| {
-                let password = self.password_for_entry(entry)?;
+                let (password, password_read_failure) = match self.password_for_entry(entry) {
+                    Ok(password) => (password, None),
+                    Err(reason) => (String::new(), Some(reason)),
+                };
                 let profile = entry
                     .to_profile_with_password(password)
                     .map_err(ConnectionStoreError::InvalidProfile)?;
                 Ok(StoredProfile {
                     profile,
                     credential_revision: entry.password_ref.clone(),
+                    password_read_failure,
                 })
             })
             .transpose()
@@ -1277,9 +1296,46 @@ password_ref = "connection:same"
             secret_store.get_error(SecretStoreError::OperationFailed);
 
             assert_eq!(store.list_profiles().unwrap()[0].id, profile.id);
-            let result = store.find_by_id(&profile.id);
+            let selected = store.find_by_id(&profile.id).unwrap().unwrap();
+            assert_eq!(selected.profile.config.as_postgres().unwrap().password, "");
+            let reason = selected.password_read_failure.unwrap();
+            let reference = selected.credential_revision.unwrap();
+            let mut edited = selected.profile;
+            edited.name = ConnectionName::new("Renamed").unwrap();
+            secret_store.state.lock().unwrap().calls.clear();
 
-            assert!(matches!(result, Err(ConnectionStoreError::SecretStore(_))));
+            store
+                .save(
+                    &edited,
+                    PasswordUpdate::Unreadable {
+                        reference: reference.clone(),
+                        reason,
+                        edited: false,
+                    },
+                )
+                .unwrap();
+            assert_eq!(stored_reference(&store), reference);
+            let result = store.save(
+                &edited,
+                PasswordUpdate::Unreadable {
+                    reference,
+                    reason,
+                    edited: true,
+                },
+            );
+            assert!(matches!(
+                result,
+                Err(ConnectionStoreError::CleanupIncomplete(_))
+            ));
+            assert!(
+                store
+                    .find_by_id(&edited.id)
+                    .unwrap()
+                    .unwrap()
+                    .credential_revision
+                    .is_none()
+            );
+            assert!(secret_store.state.lock().unwrap().calls.is_empty());
         }
 
         #[test]
@@ -1383,7 +1439,6 @@ ssl_mode = "prefer"
     }
     mod responsiveness {
         use super::*;
-        use crate::app::ports::outbound::connection_store::SecretStoreFailure;
         use std::sync::mpsc;
         use std::time::Duration;
 
@@ -1554,7 +1609,14 @@ ssl_mode = "prefer"
                     }),
                 };
                 let worker = std::thread::spawn(move || match operation {
-                    "get" => store.find_by_id(&profile.id).map(|_| ()),
+                    "get" => {
+                        let loaded = store.find_by_id(&profile.id)?.unwrap();
+                        assert_eq!(
+                            loaded.password_read_failure,
+                            Some(SecretStoreFailure::TimedOut)
+                        );
+                        Ok(())
+                    }
                     "set" => store.save(&profile, PasswordUpdate::UseInput),
                     _ => store.delete(&profile.id),
                 });
@@ -1591,12 +1653,16 @@ ssl_mode = "prefer"
                     ));
                     assert!(config.connections.is_empty());
                 } else {
-                    assert!(matches!(
-                        result,
-                        Err(ConnectionStoreError::SecretStore(
-                            SecretStoreFailure::TimedOut
-                        ))
-                    ));
+                    if operation == "get" {
+                        result.unwrap();
+                    } else {
+                        assert!(matches!(
+                            result,
+                            Err(ConnectionStoreError::SecretStore(
+                                SecretStoreFailure::TimedOut
+                            ))
+                        ));
+                    }
                     assert_eq!(
                         config.connections[0].password_ref.as_deref(),
                         Some(reference.as_str())

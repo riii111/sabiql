@@ -36,12 +36,12 @@ pub(in crate::update) fn open_modal_connection_setup(state: &mut AppState) -> Ve
 pub(in crate::update) fn connection_edit_loaded(
     state: &mut AppState,
     profile: &ConnectionProfile,
-    credential_revision: Option<String>,
+    password_update: PasswordUpdate,
 ) -> Vec<Effect> {
     state.session.cancel_connection_save_and_disconnect();
     let cancel_effects = cancel_connection_task_effects(state);
     state.connection_setup = ConnectionSetupState::from(profile);
-    state.connection_setup.password_update = PasswordUpdate::KeepStored(credential_revision);
+    state.connection_setup.password_update = password_update;
     state.modal.set_mode(InputMode::ConnectionSetup);
     cancel_effects
 }
@@ -229,7 +229,10 @@ fn edit_form_input<R>(
     let previous_len = input.char_count();
     let result = input.edit_with_viewport(CONNECTION_INPUT_VISIBLE_WIDTH, edit);
     if is_password && input.char_count() != previous_len {
-        setup.password_update = PasswordUpdate::UseInput;
+        match &mut setup.password_update {
+            PasswordUpdate::Unreadable { edited, .. } => *edited = true,
+            update => *update = PasswordUpdate::UseInput,
+        }
     }
     Some(result)
 }
@@ -261,6 +264,15 @@ pub(in crate::update) fn edit_text(
     yank_text: Option<&str>,
 ) -> String {
     let setup = &mut state.connection_setup;
+    if setup.focused_field() == ConnectionField::Password
+        && matches!(
+            edit,
+            TextEdit::Backspace | TextEdit::Delete | TextEdit::Kill(_)
+        )
+        && let PasswordUpdate::Unreadable { edited, .. } = &mut setup.password_update
+    {
+        *edited = true;
+    }
     match edit {
         TextEdit::Insert(ch) => {
             insert_form_value(setup, ch.encode_utf8(&mut [0; 4]));
@@ -969,7 +981,11 @@ mod tests {
         fn editing_a_name_preserves_the_password_and_clearing_the_password_replaces_it() {
             let profile = create_profile("Original");
             let mut state = AppState::new("test".into());
-            connection_edit_loaded(&mut state, &profile, Some("revision".into()));
+            connection_edit_loaded(
+                &mut state,
+                &profile,
+                PasswordUpdate::KeepStored(Some("revision".into())),
+            );
             state.connection_setup.focused_field = ConnectionField::Name;
             insert_form_value(&mut state.connection_setup, "2");
             let effects = connection_setup_save(&mut state);
@@ -1354,7 +1370,11 @@ mod tests {
         fn loading_edit_clears_pending_probe() {
             let mut state = state_with_pending_mysql_probe();
 
-            let effects = connection_edit_loaded(&mut state, &create_profile("edited"), None);
+            let effects = connection_edit_loaded(
+                &mut state,
+                &create_profile("edited"),
+                PasswordUpdate::KeepStored(None),
+            );
 
             assert!(state.session.pending_mysql_connection_probe().is_none());
             assert!(matches!(effects.as_slice(), [Effect::CancelConnectionTask]));
@@ -1364,7 +1384,11 @@ mod tests {
         fn loading_edit_retries_interrupted_table_detail() {
             let mut state = state_with_interrupted_table_detail();
 
-            let effects = connection_edit_loaded(&mut state, &create_profile("edited"), None);
+            let effects = connection_edit_loaded(
+                &mut state,
+                &create_profile("edited"),
+                PasswordUpdate::KeepStored(None),
+            );
 
             assert!(state.session.pending_mysql_connection_probe().is_none());
             assert_table_detail_retry(&effects);
