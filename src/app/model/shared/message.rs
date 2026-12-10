@@ -141,6 +141,20 @@ mod tests {
     }
 
     #[test]
+    fn delayed_opener_failure_keeps_success_detail_after_expiry() {
+        let mut state = MessageState::default();
+        let now = fixed_instant();
+        state.set_success_at("Saved".to_string(), now);
+        let revision = state.revision();
+        state.clear_expired_at(now + Duration::from_mins(1));
+
+        state.keep_success_with_detail(revision, "Saved; opener failed".to_string());
+
+        assert_eq!(state.last_success(), Some("Saved; opener failed"));
+        assert!(state.expires_at().is_none());
+    }
+
+    #[test]
     fn cleared_notification_rejects_delayed_success_detail() {
         let mut state = MessageState::default();
         state.set_success_at("Saved".to_string(), fixed_instant());
