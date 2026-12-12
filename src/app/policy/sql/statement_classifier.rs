@@ -287,20 +287,8 @@ fn matching_close_paren(
     let mut in_string = false;
     while cursor < chars.len() && chars[cursor].0 < end_byte {
         let (byte_pos, ch) = chars[cursor];
-        if let Some(next) = skip_line_comment(chars, cursor, ch) {
+        if let Some(next) = skip_comment_or_string(chars, cursor, ch, &mut in_string) {
             cursor = next;
-            continue;
-        }
-        if let Some(next) = skip_block_comment(chars, cursor, ch) {
-            cursor = next;
-            continue;
-        }
-        if let Some(next) = advance_single_quote(chars, cursor, ch, &mut in_string) {
-            cursor = next;
-            continue;
-        }
-        if in_string {
-            cursor += 1;
             continue;
         }
         if let Some(next) = skip_double_quoted_identifier(chars, cursor, ch) {
