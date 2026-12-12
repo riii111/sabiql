@@ -11,15 +11,14 @@ use crate::app::model::app_state::AppState;
 use crate::app::model::explain_context::ExplainLineLayout;
 use crate::app::model::shared::flash_timer::FlashId;
 use crate::app::model::shared::render_output::ExplainViewport;
-use crate::app::model::shared::text_input::TextInputState;
-use crate::app::model::sql_editor::modal::{HIGH_RISK_INPUT_VISIBLE_WIDTH, SqlModalStatus};
+use crate::app::model::sql_editor::modal::SqlModalStatus;
 use crate::app::policy::write::sql_risk::ConfirmationReason;
 use crate::app::policy::{FeaturePolicy, FeatureRequirement};
 use crate::app::update::input::keymap::{HintSurface, KeyContext, sql_view_hints};
 use crate::domain::DatabaseType;
 use crate::domain::explain_plan::ExplainPlan;
 use crate::domain::sqlite_sql::SQLITE_EXPLAIN_QUERY_PLAN_PREFIX;
-use crate::primitives::atoms::{apply_yank_flash, text_cursor_spans};
+use crate::primitives::atoms::apply_yank_flash;
 use crate::theme::ThemePalette;
 
 use super::scroll::{measure_line, render_lines};
@@ -42,35 +41,19 @@ pub(super) fn render(
         return None;
     }
 
-    // Inline EXPLAIN ANALYZE confirmation for destructive DML
-    if let SqlModalStatus::ConfirmingAnalyzeHigh {
-        query,
-        input,
-        target_name,
-        ..
-    } = state.sql_modal.status()
-    {
-        let lines = build_analyze_confirm_lines(
-            area,
-            query,
-            input,
-            target_name,
-            state.sql_modal.confirmation_reason(),
-            theme,
-        );
-        render_scrolled(frame, area, lines, state.explain.confirm_scroll_offset());
-        return None;
-    }
-
-    if let SqlModalStatus::ConfirmingAnalyzeRisk { query, .. } = state.sql_modal.status() {
+    if let SqlModalStatus::ConfirmingAnalyze(confirmation) = state.sql_modal.status() {
         let lines = build_analyze_acknowledge_lines(
             area,
-            query,
+            &confirmation.query,
             state.sql_modal.confirmation_reason(),
             theme,
         );
-        render_scrolled(frame, area, lines, state.explain.confirm_scroll_offset());
-        return None;
+        return Some(super::scroll::render_confirmation(
+            frame,
+            area,
+            lines,
+            state.explain.confirm_scroll_offset(),
+        ));
     }
 
     if let Some(error) = state.explain.error() {
@@ -218,79 +201,6 @@ pub(super) fn format_actual_metrics(plan: Option<&ExplainPlan>) -> String {
     };
 
     format!("Actual: time={start:.3}..{end:.3} ms rows={rows} loops={loops}")
-}
-
-fn render_scrolled(frame: &mut Frame, area: Rect, lines: Vec<Line>, scroll_offset: usize) {
-    let max_scroll = lines.len().saturating_sub(area.height as usize);
-    let clamped = scroll_offset.min(max_scroll);
-    let visible: Vec<Line> = lines.into_iter().skip(clamped).collect();
-    frame.render_widget(Paragraph::new(visible).wrap(Wrap { trim: false }), area);
-}
-
-fn build_analyze_confirm_lines<'a>(
-    area: Rect,
-    query: &'a str,
-    input: &'a TextInputState,
-    name: &'a str,
-    reason: ConfirmationReason,
-    theme: &ThemePalette,
-) -> Vec<Line<'a>> {
-    let mut lines = Vec::new();
-
-    let header_style = Style::default()
-        .fg(theme.semantic.status.error)
-        .add_modifier(Modifier::BOLD);
-
-    lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled(
-        " \u{26a0} EXPLAIN ANALYZE",
-        header_style,
-    )));
-    lines.push(Line::raw(""));
-
-    let sep = "\u{2500}".repeat(area.width.saturating_sub(2) as usize);
-    lines.push(Line::styled(format!(" {sep}"), theme.modal_border_style()));
-    lines.push(Line::raw(""));
-
-    for message in super::confirmation::messages(reason, true) {
-        lines.push(Line::from(Span::styled(
-            format!(" {message}"),
-            header_style,
-        )));
-    }
-    lines.push(Line::raw(""));
-
-    let full_query = query;
-    for line in full_query.lines() {
-        lines.push(Line::from(Span::styled(
-            format!("  {line}"),
-            Style::default().fg(theme.semantic.text.dim),
-        )));
-    }
-    lines.push(Line::raw(""));
-
-    let is_match = input.content() == name;
-    let prompt = format!(" Type \"{name}\" to confirm: > ");
-    let mut prompt_spans = vec![Span::styled(
-        prompt,
-        Style::default().fg(theme.semantic.text.secondary),
-    )];
-    prompt_spans.extend(text_cursor_spans(
-        input.content(),
-        input.cursor(),
-        input.viewport_offset(),
-        HIGH_RISK_INPUT_VISIBLE_WIDTH,
-        theme,
-    ));
-    if is_match {
-        prompt_spans.push(Span::styled(
-            " \u{2713}",
-            Style::default().fg(theme.semantic.status.success),
-        ));
-    }
-    lines.push(Line::from(prompt_spans));
-
-    lines
 }
 
 fn build_analyze_acknowledge_lines<'a>(

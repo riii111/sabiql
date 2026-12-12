@@ -1057,39 +1057,18 @@ help: 0 / $ / w / b / Home / End: Move by word or line boundary
 help: gg / G / H / M / L: Jump by buffer or viewport
 help: Esc: Close editor
 palette: see Normal
-## SqlModal confirm high
+## SqlModal confirm
+Scroll { target: SqlConfirmation, direction: Down, amount: Line }: Down, ⇧Down
+Scroll { target: SqlConfirmation, direction: Up, amount: Line }: Up, ⇧Up
 SqlModalCancelConfirm: Esc, ^Esc, ⌥Esc, ^⌥Esc, ⇧Esc, ^⇧Esc
-SqlModalConfirmExecute: Enter, ⇧Enter
-TextBackspace { target: SqlModalHighRisk }: ^'h', Backspace, ⇧Backspace
-TextDelete { target: SqlModalHighRisk }: ^'d', Delete, ⇧Delete
-TextInput { target: SqlModalHighRisk }: ' ', ⌥' ', ^⌥' ', ⇧' ', '!', ⌥'!', ^⌥'!', ⇧'!', '"', ⌥'"', ^⌥'"', ⇧'"', '#', ⌥'#', ^⌥'#', ⇧'#', '$', ⌥'$', ^⌥'$', ⇧'$', '%', ⌥'%', ^⌥'%', ⇧'%', '&', ⌥'&', ^⌥'&', ⇧'&', '\'', ⌥'\'', ^⌥'\'', ⇧'\'', '(', ⌥'(', ^⌥'(', ⇧'(', ')', ⌥')', ^⌥')', ⇧')', '*', ⌥'*', ^⌥'*', ⇧'*', '+', ⌥'+', ^⌥'+', ⇧'+', ',', ⌥',', ^⌥',', ⇧',', '-', ⌥'-', ^⌥'-', ⇧'-', '.', ⌥'.', ^⌥'.', ⇧'.', '/', ⌥'/', ^⌥'/', ⇧'/', '0', ⌥'0', ^⌥'0', ⇧'0', '1', ⌥'1', ^⌥'1', ⇧'1', '2', ⌥'2', ^⌥'2', ⇧'2', '3', ⌥'3', ^⌥'3', ⇧'3', '4', ⌥'4', ^⌥'4', ⇧'4', '5', ⌥'5', ^⌥'5', ⇧'5', '6', ⌥'6', ^⌥'6', ⇧'6', '7', ⌥'7', ^⌥'7', ⇧'7', '8', ⌥'8', ^⌥'8', ⇧'8', '9', ⌥'9', ^⌥'9', ⇧'9', ':', ⌥':', ^⌥':', ⇧':', ';', ⌥';', ^⌥';', ⇧';', '<', ⌥'<', ^⌥'<', ⇧'<', '=', ⌥'=', ^⌥'=', ⇧'=', '>', ⌥'>', ^⌥'>', ⇧'>', '?', ⌥'?', ^⌥'?', ⇧'?', '@', ⌥'@', ^⌥'@', ⇧'@', 'A', ⌥'A', ^⌥'A', ⇧'A', 'B', ⌥'B', ^⌥'B', ⇧'B', 'C', ⌥'C', ^⌥'C', ⇧'C', 'D', ⌥'D', ^⌥'D', ⇧'D', 'E', ⌥'E', ^⌥'E', ⇧'E', 'F', ⌥'F', ^⌥'F', ⇧'F', 'G', ⌥'G', ^⌥'G', ⇧'G', 'H', ⌥'H', ^⌥'H', ⇧'H', 'I', ⌥'I', ^⌥'I', ⇧'I', 'J', ⌥'J', ^⌥'J', ⇧'J', 'K', ⌥'K', ^⌥'K', ⇧'K', 'L', ⌥'L', ^⌥'L', ⇧'L', 'M', ⌥'M', ^⌥'M', ⇧'M', 'N', ⌥'N', ^⌥'N', ⇧'N', 'O', ⌥'O', ^⌥'O', ⇧'O', 'P', ⌥'P', ^⌥'P', ⇧'P', 'Q', ⌥'Q', ^⌥'Q', ⇧'Q', 'R', ⌥'R', ^⌥'R', ⇧'R', 'S', ⌥'S', ^⌥'S', ⇧'S', 'T', ⌥'T', ^⌥'T', ⇧'T', 'U', ⌥'U', ^⌥'U', ⇧'U', 'V', ⌥'V', ^⌥'V', ⇧'V', 'W', ⌥'W', ^⌥'W', ⇧'W', 'X', ⌥'X', ^⌥'X', ⇧'X', 'Y', ⌥'Y', ^⌥'Y', ⇧'Y', 'Z', ⌥'Z', ^⌥'Z', ⇧'Z', '[', ⌥'[', ^⌥'[', ⇧'[', '\\', ⌥'\\', ^⌥'\\', ⇧'\\', ']', ⌥']', ^⌥']', ⇧']', '^', ⌥'^', ^⌥'^', ⇧'^', '_', ⌥'_', ^⌥'_', ⇧'_', '`', ⌥'`', ^⌥'`', ⇧'`', 'a', ⌥'a', ^⌥'a', ⇧'a', 'b', ^⌥'b', ⇧'b', 'c', ⌥'c', ^⌥'c', ⇧'c', 'd', ^⌥'d', ⇧'d', 'e', ⌥'e', ^⌥'e', ⇧'e', 'f', ^⌥'f', ⇧'f', 'g', ⌥'g', ^⌥'g', ⇧'g', 'h', ⌥'h', ^⌥'h', ⇧'h', 'i', ⌥'i', ^⌥'i', ⇧'i', 'j', ⌥'j', ^⌥'j', ⇧'j', 'k', ⌥'k', ^⌥'k', ⇧'k', 'l', ⌥'l', ^⌥'l', ⇧'l', 'm', ⌥'m', ^⌥'m', ⇧'m', 'n', ⌥'n', ^⌥'n', ⇧'n', 'o', ⌥'o', ^⌥'o', ⇧'o', 'p', ⌥'p', ^⌥'p', ⇧'p', 'q', ⌥'q', ^⌥'q', ⇧'q', 'r', ⌥'r', ^⌥'r', ⇧'r', 's', ⌥'s', ^⌥'s', ⇧'s', 't', ⌥'t', ^⌥'t', ⇧'t', 'u', ⌥'u', ^⌥'u', ⇧'u', 'v', ⌥'v', ^⌥'v', ⇧'v', 'w', ⌥'w', ^⌥'w', ⇧'w', 'x', ⌥'x', ^⌥'x', ⇧'x', 'y', ⌥'y', ^⌥'y', ⇧'y', 'z', ⌥'z', ^⌥'z', ⇧'z', '{', ⌥'{', ^⌥'{', ⇧'{', '|', ⌥'|', ^⌥'|', ⇧'|', '}', ⌥'}', ^⌥'}', ⇧'}', '~', ⌥'~', ^⌥'~', ⇧'~'
-TextKill { target: SqlModalHighRisk, direction: ReadlinePreviousWhitespace }: ^'w'
-TextKill { target: SqlModalHighRisk, direction: ReadlineWordEnd }: ⌥'d'
-TextKill { target: SqlModalHighRisk, direction: ToLineEnd }: ^'k'
-TextKill { target: SqlModalHighRisk, direction: ToLineStart }: ^'u'
-TextMoveCursor { target: SqlModalHighRisk, direction: Left }: ^'b', Left, ^Left, ⌥Left, ^⌥Left, ⇧Left, ^⇧Left
-TextMoveCursor { target: SqlModalHighRisk, direction: LineEnd }: ^'e', End, ^End, ⌥End, ^⌥End, ⇧End, ^⇧End
-TextMoveCursor { target: SqlModalHighRisk, direction: LineStart }: ^'a', Home, ^Home, ⌥Home, ^⌥Home, ⇧Home, ^⇧Home
-TextMoveCursor { target: SqlModalHighRisk, direction: ReadlineWordEnd }: ⌥'f'
-TextMoveCursor { target: SqlModalHighRisk, direction: ReadlineWordStart }: ⌥'b'
-TextMoveCursor { target: SqlModalHighRisk, direction: Right }: ^'f', Right, ^Right, ⌥Right, ^⌥Right, ⇧Right, ^⇧Right
-TextYank { target: SqlModalHighRisk }: ^'y'
+SqlModalConfirmExecute: 'y'
 footer: 
-help: Enter: Execute the confirmed statement
-help: Esc: Cancel and return to editor
-help: type: Type confirmation name
-palette: see Normal
-## SqlModal confirm analyze high
-footer: 
-palette: see Normal
-## SqlModal confirm risk
-SqlModalCancelConfirm: Esc, ^Esc, ⌥Esc, ^⌥Esc, ⇧Esc, ^⇧Esc
-SqlModalConfirmExecute: Enter, ⇧Enter
-footer: 
-help: Enter: Execute the confirmed statement
+help: y: Execute the confirmed statement
 help: Esc: Cancel and return to editor
 palette: see Normal
-## SqlModal confirm analyze risk
+## SqlModal confirm analyze
+Scroll { target: SqlConfirmation, direction: Down, amount: Line }: Down, ⇧Down
+Scroll { target: SqlConfirmation, direction: Up, amount: Line }: Up, ⇧Up
 footer: 
 palette: see Normal
 ## JsonDetail search

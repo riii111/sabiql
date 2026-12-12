@@ -42,7 +42,7 @@ pub(in crate::update) fn scroll(
         ScrollTarget::ConfirmDialog => scroll_confirm_dialog(state, direction, amount),
         ScrollTarget::ExplainPlan => scroll_explain_plan(state, direction, amount),
         ScrollTarget::ExplainCompare => scroll_explain_compare(state, direction, amount),
-        ScrollTarget::ExplainConfirm => scroll_explain_confirm(state, direction, amount),
+        ScrollTarget::SqlConfirmation => scroll_explain_confirm(state, direction, amount),
         ScrollTarget::Explorer => scroll_explorer(state, direction, amount),
         ScrollTarget::CellDetail => scroll_cell_detail(state, direction, amount),
         ScrollTarget::SqliteDiagnostics => scroll_sqlite_diagnostics(state, direction, amount),
@@ -179,9 +179,6 @@ pub(in crate::update) fn paste(
 ) -> Vec<Effect> {
     match target {
         InputTarget::SqlModal => sql_editor::editing::paste_sql_modal(state, text, now),
-        InputTarget::SqlModalHighRisk | InputTarget::SqlModalAnalyzeHighRisk => {
-            sql_editor::high_risk::paste_text(state, target, text)
-        }
         InputTarget::ResultCellEdit => browse::navigation::input::paste_cell_edit(state, text),
         InputTarget::ConnectionSetup => connection::setup::paste_connection_setup(state, text),
         InputTarget::CommandLine => browse::navigation::input::paste_command_line(state, text),

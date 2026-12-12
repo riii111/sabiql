@@ -9,18 +9,22 @@ pub(in crate::update) fn scroll_explain_confirm(
 ) {
     match amount {
         ScrollAmount::Line => {
-            // blank + title + blank + separator + blank + warning(2) + blank = 8
-            const CONFIRM_HEADER_LINES: usize = 8;
-            let content_lines =
-                CONFIRM_HEADER_LINES + state.sql_modal.editor.content().lines().count();
+            let content_lines = state
+                .sql_modal
+                .editor
+                .content()
+                .chars()
+                .count()
+                .saturating_add(32);
             let modal_inner = ExplainContext::modal_inner_height(state.ui.terminal_height);
             let max = content_lines.saturating_sub(modal_inner);
+            let max = state.explain.confirmation_max_scroll(max);
             let offset = &mut state.explain.confirm_scroll_offset;
             offset.scroll(direction, 1, max);
         }
         _ => debug_assert!(
             false,
-            "unsupported ExplainConfirm scroll: {direction:?} {amount:?}"
+            "unsupported SqlConfirmation scroll: {direction:?} {amount:?}"
         ),
     }
 }

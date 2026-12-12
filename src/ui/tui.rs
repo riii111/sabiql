@@ -149,7 +149,12 @@ impl TuiRunner {
                     CrosstermEvent::Key(key)
                         if key.kind == KeyEventKind::Press || key.kind == KeyEventKind::Repeat =>
                     {
-                        InputEvent::Key(super::event::key_translator::translate(key))
+                        let combo = super::event::key_translator::translate(key);
+                        if key.kind == KeyEventKind::Repeat {
+                            InputEvent::KeyRepeat(combo)
+                        } else {
+                            InputEvent::Key(combo)
+                        }
                     }
                     CrosstermEvent::Mouse(mouse) => {
                         match super::event::mouse_translator::translate(mouse) {

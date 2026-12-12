@@ -1,4 +1,4 @@
-use crate::model::sql_editor::modal::ConfirmationNotice;
+use crate::model::sql_editor::modal::SqlModalStatus;
 use crate::test_support::endpoint;
 use std::sync::Arc;
 use std::time::Instant;
@@ -9,7 +9,6 @@ use crate::model::browse::json_detail::JsonDetailState;
 use crate::model::connection::setup::ConnectionField;
 use crate::model::shared::detail_view::ReadOnlyDetailState;
 use crate::model::shared::input_mode::InputMode;
-use crate::model::sql_editor::modal::SqlModalStatus;
 use crate::update::action::DetailTarget;
 use crate::update::action::SearchStep;
 use crate::update::action::{Action, CursorMove, InputTarget, ModalKind, TextKillDirection};
@@ -130,10 +129,8 @@ const JSON_EDIT_CASES: [Case; 9] = [
 
 const SELECTION_BEFORE_EDIT: usize = 1;
 
-const TARGETS: [InputTarget; 13] = [
+const TARGETS: [InputTarget; 11] = [
     InputTarget::SqlModal,
-    InputTarget::SqlModalHighRisk,
-    InputTarget::SqlModalAnalyzeHighRisk,
     InputTarget::ResultCellEdit,
     InputTarget::ConnectionSetup,
     InputTarget::CommandLine,
@@ -186,22 +183,6 @@ fn state_for(target: InputTarget) -> AppState {
             type_text(&mut state, target, "ab cd");
             dispatch(&mut state, Action::SqlModalEnterNormal);
             let _ = state.sql_modal.consume_completion_debounce();
-        }
-        InputTarget::SqlModalHighRisk => {
-            state.modal.set_mode(InputMode::SqlModal);
-            state
-                .sql_modal
-                .begin_confirming_high("users".to_string(), ConfirmationNotice::default());
-            type_text(&mut state, target, "ab cd");
-        }
-        InputTarget::SqlModalAnalyzeHighRisk => {
-            state.modal.set_mode(InputMode::SqlModal);
-            state.sql_modal.begin_confirming_analyze_high(
-                "EXPLAIN ANALYZE DELETE FROM users".to_string(),
-                "users".to_string(),
-                ConfirmationNotice::default(),
-            );
-            type_text(&mut state, target, "ab cd");
         }
         InputTarget::ResultCellEdit => {
             state.modal.set_mode(InputMode::CellEdit);
@@ -331,9 +312,7 @@ fn cases_for(target: InputTarget) -> Vec<Case> {
                 )
             })
             .collect(),
-        InputTarget::SqlModalHighRisk
-        | InputTarget::SqlModalAnalyzeHighRisk
-        | InputTarget::ResultCellEdit
+        InputTarget::ResultCellEdit
         | InputTarget::ConnectionSetup
         | InputTarget::CommandLine
         | InputTarget::Filter
@@ -354,14 +333,6 @@ fn edited_text(state: &AppState, target: InputTarget) -> Option<(&str, usize)> {
             let editor = state.json_detail.editor();
             return Some((editor.content(), editor.cursor()));
         }
-        InputTarget::SqlModalHighRisk => match state.sql_modal.status() {
-            SqlModalStatus::ConfirmingHigh { input, .. } => input,
-            _ => return None,
-        },
-        InputTarget::SqlModalAnalyzeHighRisk => match state.sql_modal.status() {
-            SqlModalStatus::ConfirmingAnalyzeHigh { input, .. } => input,
-            _ => return None,
-        },
         InputTarget::ResultCellEdit => state.result_interaction.cell_edit().input(),
         InputTarget::ConnectionSetup => state.connection_setup.focused_input()?,
         InputTarget::CommandLine => &state.command_line_input,
@@ -443,9 +414,7 @@ fn assert_side_effects(state: &AppState, target: InputTarget, step: Step, contex
             cell_detail_search_matches(step),
             "{context}: matches"
         ),
-        InputTarget::SqlModalHighRisk
-        | InputTarget::SqlModalAnalyzeHighRisk
-        | InputTarget::ResultCellEdit
+        InputTarget::ResultCellEdit
         | InputTarget::ConnectionSetup
         | InputTarget::CommandLine
         | InputTarget::HelpFilter => {}

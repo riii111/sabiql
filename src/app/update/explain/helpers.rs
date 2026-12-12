@@ -67,7 +67,7 @@ pub(super) fn finish_explain_unsupported_analyze(state: &mut AppState) {
     apply_explain_unsupported_analyze_state(state);
     if matches!(
         state.sql_modal.status(),
-        SqlModalStatus::ConfirmingAnalyzeHigh { .. } | SqlModalStatus::ConfirmingAnalyzeRisk { .. }
+        SqlModalStatus::ConfirmingAnalyze(_)
     ) {
         state.sql_modal.cancel_confirmation();
     }

@@ -238,3 +238,20 @@ pub fn with_current_result(state: &mut AppState) {
         .query
         .set_current_result(Arc::new(fixtures::sample_query_result()));
 }
+
+pub fn begin_sql_confirmation(
+    state: &mut AppState,
+    notice: sabiql_app::model::sql_editor::modal::ConfirmationNotice,
+    analyze: bool,
+) {
+    use sabiql_app::model::sql_editor::modal::Confirmation;
+    let confirmation = Confirmation {
+        notice,
+        query: state.sql_modal.editor().content().trim().to_string(),
+        editor_revision: state.sql_modal.editor().content_revision(),
+        database_generation: state.session.database_generation(),
+        endpoint: state.session.endpoint().cloned(),
+        read_only: state.session.is_read_only(),
+    };
+    state.sql_modal.begin_confirmation(confirmation, analyze);
+}

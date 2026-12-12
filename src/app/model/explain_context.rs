@@ -92,6 +92,7 @@ pub struct ExplainContext {
     plan_viewport: Option<ExplainViewport>,
     compare_viewport: Option<ExplainViewport>,
     pub(crate) confirm_scroll_offset: ScrollOffset,
+    confirm_viewport: Option<ExplainViewport>,
 }
 
 impl ExplainContext {
@@ -198,6 +199,22 @@ impl ExplainContext {
             .as_ref()
             .map(|v| &v.layout)
             .filter(|l| l.width() == width)
+    }
+
+    pub(super) fn set_confirm_viewport(&mut self, viewport: ExplainViewport) {
+        self.confirm_scroll_offset.clamp(viewport.max_scroll);
+        self.confirm_viewport = Some(viewport);
+    }
+
+    pub(crate) fn reset_confirmation_viewport(&mut self) {
+        self.confirm_scroll_offset.set(0);
+        self.confirm_viewport = None;
+    }
+
+    pub(crate) fn confirmation_max_scroll(&self, fallback: usize) -> usize {
+        self.confirm_viewport
+            .as_ref()
+            .map_or(fallback, |viewport| viewport.max_scroll)
     }
 
     pub(super) fn set_plan_viewport(&mut self, viewport: ExplainViewport) {

@@ -4,10 +4,10 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::flash_timer::FlashId;
+use crate::app::model::shared::render_output::ExplainViewport;
 use crate::app::model::sql_editor::modal::SqlModalStatus;
 use crate::primitives::atoms::{
     CursorKind, ModalTextSurface, apply_yank_flash, build_modal_text_surface_lines,
@@ -22,14 +22,11 @@ pub(super) fn render_editor(
     state: &AppState,
     now: Instant,
     theme: &ThemePalette,
-) {
+) -> Option<ExplainViewport> {
     let content = state.sql_modal.editor().content();
 
     // Cursor and highlight are omitted to reinforce that the SQL is not editable here.
-    if matches!(
-        state.sql_modal.status(),
-        SqlModalStatus::ConfirmingHigh { .. } | SqlModalStatus::ConfirmingRisk { .. }
-    ) {
+    if matches!(state.sql_modal.status(), SqlModalStatus::Confirming(_)) {
         let lines: Vec<Line> = content
             .lines()
             .map(|line| {
@@ -39,14 +36,12 @@ pub(super) fn render_editor(
                 ))
             })
             .collect();
-        let scroll_row = state.sql_modal.editor().scroll_row() as u16;
-        frame.render_widget(
-            Paragraph::new(lines)
-                .wrap(Wrap { trim: false })
-                .scroll((scroll_row, 0)),
+        return Some(super::scroll::render_confirmation(
+            frame,
             area,
-        );
-        return;
+            lines,
+            state.explain.confirm_scroll_offset(),
+        ));
     }
 
     let is_normal = matches!(
@@ -114,4 +109,5 @@ pub(super) fn render_editor(
     apply_yank_flash(&mut lines, flash_active, theme);
 
     render_modal_text_surface_window(frame, area, surface, lines, paragraph_scroll_row);
+    None
 }

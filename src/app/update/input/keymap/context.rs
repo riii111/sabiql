@@ -28,7 +28,6 @@ pub struct KeyContext {
     pub(super) is_sql_editing: bool,
     pub(super) browse: BrowseScope,
     pub(super) sql_confirmation: Option<SqlConfirmation>,
-    pub(super) is_sql_confirmation_matched: bool,
     pub(super) is_sql_completion_visible: bool,
     pub(super) can_open_history: bool,
     pub(super) sql_tab: Option<SqlModalTab>,
@@ -75,7 +74,6 @@ enum Scope {
     },
     SqlConfirmation {
         kind: SqlConfirmation,
-        matched: bool,
     },
     SqlEditing {
         completion_visible: bool,
@@ -125,10 +123,8 @@ pub(super) enum BrowsePane {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SqlConfirmation {
-    High,
-    Risk,
-    AnalyzeHigh,
-    AnalyzeRisk,
+    Execute,
+    Analyze,
 }
 
 impl KeyContext {
@@ -225,8 +221,6 @@ impl KeyContext {
             Scope::SqlConfirmation { kind, .. } => Some(kind),
             _ => None,
         };
-        let is_sql_confirmation_matched =
-            matches!(scope, Scope::SqlConfirmation { matched: true, .. });
         let is_sql_completion_visible = matches!(
             scope,
             Scope::SqlEditing {
@@ -349,7 +343,6 @@ impl KeyContext {
             is_sql_editing,
             browse,
             sql_confirmation,
-            is_sql_confirmation_matched,
             is_sql_completion_visible,
             can_open_history,
             sql_tab,
@@ -435,22 +428,10 @@ fn browse_scope(state: &AppState) -> Scope {
 }
 
 fn sql_confirmation_scope(status: &SqlModalStatus) -> Option<Scope> {
-    let (kind, matched) = match status {
-        SqlModalStatus::ConfirmingHigh {
-            input, target_name, ..
-        } => (
-            SqlConfirmation::High,
-            input.content() == target_name.as_str(),
-        ),
-        SqlModalStatus::ConfirmingRisk { .. } => (SqlConfirmation::Risk, true),
-        SqlModalStatus::ConfirmingAnalyzeHigh {
-            input, target_name, ..
-        } => (
-            SqlConfirmation::AnalyzeHigh,
-            input.content() == target_name.as_str(),
-        ),
-        SqlModalStatus::ConfirmingAnalyzeRisk { .. } => (SqlConfirmation::AnalyzeRisk, true),
+    let kind = match status {
+        SqlModalStatus::Confirming(_) => SqlConfirmation::Execute,
+        SqlModalStatus::ConfirmingAnalyze(_) => SqlConfirmation::Analyze,
         _ => return None,
     };
-    Some(Scope::SqlConfirmation { kind, matched })
+    Some(Scope::SqlConfirmation { kind })
 }

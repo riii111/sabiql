@@ -5,21 +5,15 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::app::model::app_state::AppState;
-use crate::app::model::shared::text_input::TextInputState;
-use crate::app::model::sql_editor::modal::{
-    AdhocSuccessSnapshot, HIGH_RISK_INPUT_VISIBLE_WIDTH, SqlModalStatus,
-};
+use crate::app::model::sql_editor::modal::{AdhocSuccessSnapshot, SqlModalStatus};
 use crate::app::policy::write::sql_risk::ConfirmationReason;
 use crate::domain::{CommandTag, DatabaseDiagnostic, DiagnosticLevel};
-use crate::primitives::atoms::{spinner_char, text_cursor_spans};
-use crate::primitives::utils::text_utils::{truncate_to_width_with, wrapped_line_count};
+use crate::primitives::atoms::spinner_char;
+use crate::primitives::utils::text_utils::wrapped_line_count;
 use crate::theme::ThemePalette;
 
 pub(super) fn status_height(state: &AppState, width: u16) -> u16 {
-    if matches!(
-        state.sql_modal.status(),
-        SqlModalStatus::ConfirmingHigh { .. } | SqlModalStatus::ConfirmingRisk { .. }
-    ) {
+    if matches!(state.sql_modal.status(), SqlModalStatus::Confirming(_)) {
         let warnings = super::confirmation::messages(
             state.sql_modal.confirmation_reason(),
             state.sql_modal.confirmation_executes_analyze(),
@@ -27,14 +21,7 @@ pub(super) fn status_height(state: &AppState, width: u16) -> u16 {
         .iter()
         .map(|message| wrapped_line_count(&format!("⚠ {message}"), width))
         .sum::<u16>();
-        return if matches!(
-            state.sql_modal.status(),
-            SqlModalStatus::ConfirmingHigh { .. }
-        ) {
-            warnings.max(2).saturating_add(1)
-        } else {
-            warnings.max(3)
-        };
+        return warnings.max(3);
     }
     let SqlModalStatus::Success(snapshot) = state.sql_modal.status() else {
         return 1;
@@ -54,23 +41,7 @@ pub(super) fn status_height(state: &AppState, width: u16) -> u16 {
 }
 
 pub(super) fn render_status(frame: &mut Frame, area: Rect, state: &AppState, theme: &ThemePalette) {
-    if let SqlModalStatus::ConfirmingHigh {
-        input, target_name, ..
-    } = state.sql_modal.status()
-    {
-        render_confirming_high_status(
-            frame,
-            area,
-            state.sql_modal.confirmation_reason(),
-            state.sql_modal.confirmation_executes_analyze(),
-            input,
-            target_name,
-            theme,
-        );
-        return;
-    }
-
-    if let SqlModalStatus::ConfirmingRisk { .. } = state.sql_modal.status() {
+    if let SqlModalStatus::Confirming(_) = state.sql_modal.status() {
         render_confirming_risk_status(
             frame,
             area,
@@ -148,27 +119,17 @@ pub(super) fn render_status(frame: &mut Frame, area: Rect, state: &AppState, the
                     .add_modifier(Modifier::BOLD),
             )
         }
-        SqlModalStatus::ConfirmingAnalyzeHigh { .. } => (
+        SqlModalStatus::ConfirmingAnalyze(_) => (
             "[CONFIRM]",
             Style::default()
-                .fg(theme.semantic.status.error)
-                .add_modifier(Modifier::BOLD),
-            "Confirm ANALYZE".to_string(),
-            Style::default()
-                .fg(theme.semantic.status.error)
-                .add_modifier(Modifier::BOLD),
-        ),
-        SqlModalStatus::ConfirmingAnalyzeRisk { .. } => (
-            "[CONFIRM]",
-            Style::default()
-                .fg(theme.semantic.status.error)
+                .fg(theme.semantic.status.warning)
                 .add_modifier(Modifier::BOLD),
             "Execute ANALYZE".to_string(),
             Style::default()
-                .fg(theme.semantic.status.error)
+                .fg(theme.semantic.status.warning)
                 .add_modifier(Modifier::BOLD),
         ),
-        SqlModalStatus::ConfirmingHigh { .. } | SqlModalStatus::ConfirmingRisk { .. } => {
+        SqlModalStatus::Confirming(_) => {
             unreachable!()
         }
     };
@@ -187,58 +148,6 @@ pub(super) fn render_status(frame: &mut Frame, area: Rect, state: &AppState, the
         Paragraph::new(status_line).alignment(ratatui::layout::Alignment::Right),
         status_area,
     );
-}
-
-fn render_confirming_high_status(
-    frame: &mut Frame,
-    area: Rect,
-    reason: ConfirmationReason,
-    executes_analyze: bool,
-    input: &TextInputState,
-    name: &str,
-    theme: &ThemePalette,
-) {
-    let error_style = Style::default().fg(theme.semantic.status.error);
-
-    let is_match = input.content() == name;
-    let warning_lines: Vec<_> = super::confirmation::messages(reason, executes_analyze)
-        .into_iter()
-        .map(|message| Line::styled(format!("⚠ {message}"), error_style))
-        .collect();
-
-    let prompt_fixed_len = "Confirm \"\": > ".len();
-    let max_name_display =
-        (area.width as usize).saturating_sub(prompt_fixed_len + HIGH_RISK_INPUT_VISIBLE_WIDTH + 2);
-    let display_name = truncate_to_width_with(name, max_name_display, "\u{2026}");
-    let prompt = format!("Confirm \"{display_name}\": > ");
-    let visible_width = HIGH_RISK_INPUT_VISIBLE_WIDTH;
-    let cursor_spans = text_cursor_spans(
-        input.content(),
-        input.cursor(),
-        input.viewport_offset(),
-        visible_width,
-        theme,
-    );
-    let mut line2_spans = vec![Span::styled(
-        prompt,
-        Style::default().fg(theme.semantic.text.secondary),
-    )];
-    line2_spans.extend(cursor_spans);
-    if is_match {
-        line2_spans.push(Span::styled(
-            " \u{2713}",
-            Style::default().fg(theme.semantic.status.success),
-        ));
-    }
-    let line2 = Line::from(line2_spans);
-
-    let [warning_area, prompt_area] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
-    frame.render_widget(
-        Paragraph::new(warning_lines).wrap(Wrap { trim: false }),
-        warning_area,
-    );
-    frame.render_widget(Paragraph::new(line2), prompt_area);
 }
 
 fn render_confirming_risk_status(

@@ -10,6 +10,17 @@ pub fn handle_event(event: InputEvent, state: &AppState) -> Action {
         InputEvent::Init => Action::Render,
         InputEvent::Resize(w, h) => Action::Resize(w, h),
         InputEvent::Key(combo) => handle_key_event(combo, state),
+        InputEvent::KeyRepeat(combo) => {
+            let action = handle_key_event(combo, state);
+            if matches!(
+                action,
+                Action::SqlModalConfirmExecute | Action::ExplainAnalyzeConfirm
+            ) {
+                Action::None
+            } else {
+                action
+            }
+        }
         InputEvent::Mouse(input) => mouse::handle_mouse_event(input, state),
         InputEvent::Paste(text) => paste_target(&KeyContext::from_state(state))
             .map_or(Action::None, |target| Action::Paste { target, text }),
@@ -24,7 +35,6 @@ fn handle_key_event(combo: KeyCombo, state: &AppState) -> Action {
 mod tests {
     use super::*;
     use crate::model::shared::input_mode::InputMode;
-    use crate::model::sql_editor::modal::ConfirmationNotice;
     use crate::ports::inbound::Key;
     use crate::test_support::endpoint;
     use crate::update::action::DetailTarget;
@@ -152,8 +162,6 @@ mod tests {
         ErFilter,
         QueryHistoryFilter,
         ConnectionSetup,
-        SqlModalHighRisk,
-        SqlModalAnalyzeHighRisk,
         JsonSearch,
         CellDetailSearch,
         HelpFilter,
@@ -192,27 +200,6 @@ mod tests {
                 state.connection_setup.focus_next_field();
                 InputTarget::ConnectionSetup
             }
-            FormSurface::SqlModalHighRisk => {
-                state.modal.set_mode(InputMode::SqlModal);
-                state
-                    .sql_modal
-                    .begin_confirming_high("users".to_string(), ConfirmationNotice::default());
-                InputTarget::SqlModalHighRisk
-            }
-            FormSurface::SqlModalAnalyzeHighRisk => {
-                use crate::update::test_fixtures;
-                test_fixtures::activate_postgres_connection(
-                    &mut state,
-                    "postgres://localhost/test",
-                );
-                state.modal.set_mode(InputMode::SqlModal);
-                state.sql_modal.begin_confirming_analyze_high(
-                    "EXPLAIN DELETE FROM users".to_string(),
-                    "users".to_string(),
-                    ConfirmationNotice::default(),
-                );
-                InputTarget::SqlModalAnalyzeHighRisk
-            }
             FormSurface::JsonSearch => {
                 use crate::update::test_fixtures;
                 test_fixtures::activate_postgres_connection(
@@ -244,8 +231,6 @@ mod tests {
     #[case(FormSurface::ErFilter)]
     #[case(FormSurface::QueryHistoryFilter)]
     #[case(FormSurface::ConnectionSetup)]
-    #[case(FormSurface::SqlModalHighRisk)]
-    #[case(FormSurface::SqlModalAnalyzeHighRisk)]
     #[case(FormSurface::JsonSearch)]
     #[case(FormSurface::CellDetailSearch)]
     #[case(FormSurface::HelpFilter)]

@@ -1,54 +1,38 @@
 use std::sync::LazyLock;
 
-use crate::ports::inbound::Key;
-use crate::update::action::{Action, InputTarget, ScrollAmount, ScrollDirection, ScrollTarget};
+use crate::ports::inbound::{Key, KeyCombo};
+use crate::update::action::{Action, ScrollAmount, ScrollDirection, ScrollTarget};
 
-use super::common::confirmation_text_field;
 use super::context::SqlConfirmation;
 use super::model::{Binding, Row, hints};
 use super::{Hint, HintSurface, KeyContext};
 
-pub(super) static HIGH: LazyLock<Vec<Row>> = LazyLock::new(|| rows(false, true));
-pub(super) static RISK: LazyLock<Vec<Row>> = LazyLock::new(|| rows(false, false));
-pub(super) static ANALYZE_HIGH: LazyLock<Vec<Row>> = LazyLock::new(|| rows(true, true));
-pub(super) static ANALYZE_RISK: LazyLock<Vec<Row>> = LazyLock::new(|| rows(true, false));
+pub(super) static EXECUTE: LazyLock<Vec<Row>> = LazyLock::new(|| rows(false));
+pub(super) static ANALYZE: LazyLock<Vec<Row>> = LazyLock::new(|| rows(true));
 
-fn rows(analyze: bool, typed: bool) -> Vec<Row> {
-    let (confirm, cancel, confirm_label, cancel_label) = if analyze {
-        (
-            Action::ExplainAnalyzeConfirm,
-            Action::ExplainAnalyzeCancel,
-            if typed { "Confirm" } else { "Execute" },
-            "Cancel",
-        )
+fn rows(analyze: bool) -> Vec<Row> {
+    let (confirm, cancel) = if analyze {
+        (Action::ExplainAnalyzeConfirm, Action::ExplainAnalyzeCancel)
     } else {
         (
             Action::SqlModalConfirmExecute,
             Action::SqlModalCancelConfirm,
-            "Execute",
-            "Back",
         )
     };
-    let mut rows = vec![
-        Row {
-            bindings: vec![Binding::no_ctrl_alt(confirm, Key::Enter)],
-            short: confirm_label,
-            description: "Execute the confirmed statement",
-
-            dynamic_label: None,
-            visible: Some(|context, surface| {
-                surface != HintSurface::Border || context.is_sql_confirmation_matched
-            }),
-            surfaces: [
+    vec![
+        Row::new(
+            vec![Binding::action(confirm, &[KeyCombo::plain(Key::Char('y'))])],
+            "Execute",
+            "Execute the confirmed statement",
+            &[
                 HintSurface::Border,
                 HintSurface::Current,
                 HintSurface::Editing,
-            ]
-            .to_vec(),
-        },
+            ],
+        ),
         Row::new(
             vec![Binding::any_modifiers(cancel, Key::Esc)],
-            cancel_label,
+            "Back",
             "Cancel and return to editor",
             &[
                 HintSurface::Border,
@@ -56,13 +40,11 @@ fn rows(analyze: bool, typed: bool) -> Vec<Row> {
                 HintSurface::Editing,
             ],
         ),
-    ];
-    if analyze {
-        rows.push(Row::new(
+        Row::new(
             vec![
                 Binding::no_ctrl_alt(
                     Action::Scroll {
-                        target: ScrollTarget::ExplainConfirm,
+                        target: ScrollTarget::SqlConfirmation,
                         direction: ScrollDirection::Down,
                         amount: ScrollAmount::Line,
                     },
@@ -70,7 +52,7 @@ fn rows(analyze: bool, typed: bool) -> Vec<Row> {
                 ),
                 Binding::no_ctrl_alt(
                     Action::Scroll {
-                        target: ScrollTarget::ExplainConfirm,
+                        target: ScrollTarget::SqlConfirmation,
                         direction: ScrollDirection::Up,
                         amount: ScrollAmount::Line,
                     },
@@ -79,32 +61,19 @@ fn rows(analyze: bool, typed: bool) -> Vec<Row> {
             ],
             "Scroll",
             "Scroll confirmation",
-            &[HintSurface::Current, HintSurface::Navigation],
-        ));
-    }
-    if typed {
-        let target = if analyze {
-            InputTarget::SqlModalAnalyzeHighRisk
-        } else {
-            InputTarget::SqlModalHighRisk
-        };
-        rows.extend(confirmation_text_field(target));
-        rows.push(Row::new(
-            vec![Binding::text(target)],
-            "Type",
-            "Type confirmation name",
-            &[HintSurface::Current, HintSurface::Editing],
-        ));
-    }
-    rows
+            &[
+                HintSurface::Border,
+                HintSurface::Current,
+                HintSurface::Navigation,
+            ],
+        ),
+    ]
 }
 
 pub(super) fn active_rows(context: &KeyContext) -> Option<&'static [Row]> {
     Some(match context.sql_confirmation? {
-        SqlConfirmation::High => &HIGH,
-        SqlConfirmation::Risk => &RISK,
-        SqlConfirmation::AnalyzeHigh => &ANALYZE_HIGH,
-        SqlConfirmation::AnalyzeRisk => &ANALYZE_RISK,
+        SqlConfirmation::Execute => &EXECUTE,
+        SqlConfirmation::Analyze => &ANALYZE,
     })
 }
 

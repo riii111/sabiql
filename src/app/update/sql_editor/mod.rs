@@ -1,7 +1,7 @@
 pub(in crate::update) mod completion;
+pub(in crate::update) mod confirmation;
 pub(in crate::update) mod editing;
 mod helpers;
-pub(in crate::update) mod high_risk;
 pub(in crate::update) mod mode;
 pub(in crate::update) mod submit;
 pub(in crate::update) mod yank;
@@ -14,7 +14,7 @@ mod tests {
     use crate::model::browse::query_execution::PostDeleteRowSelection;
     use crate::model::shared::input_mode::InputMode;
     use crate::model::sql_editor::modal::{
-        AdhocSuccessSnapshot, ConfirmationNotice, SqlModalStatus, SqlModalTab,
+        AdhocSuccessSnapshot, Confirmation, ConfirmationNotice, SqlModalStatus, SqlModalTab,
     };
     use crate::policy::write::sql_risk::ConfirmationReason;
     use crate::ports::inbound::InputEvent;
@@ -127,16 +127,18 @@ mod tests {
                 .sql_modal
                 .editor
                 .set_content("DROP TABLE users".to_string());
-            state
-                .sql_modal
-                .begin_confirming_high("users".to_string(), ConfirmationNotice::default());
+            crate::test_support::begin_sql_confirmation(
+                &mut state,
+                ConfirmationNotice::default(),
+                false,
+            );
 
             paste_event(&mut state, "injected");
 
             assert_eq!(state.sql_modal.editor.content(), "DROP TABLE users");
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingHigh { .. }
+                SqlModalStatus::Confirming(_)
             ));
         }
     }
@@ -198,12 +200,14 @@ mod tests {
     mod confirming_high {
         use super::*;
 
-        fn confirming_high_state(content: &str, target: &str) -> AppState {
+        fn confirming_high_state(content: &str, _target: &str) -> AppState {
             let mut state = sql_modal_state();
             state.sql_modal.editor.set_content(content.to_string());
-            state
-                .sql_modal
-                .begin_confirming_high(target.to_string(), ConfirmationNotice::default());
+            crate::test_support::begin_sql_confirmation(
+                &mut state,
+                ConfirmationNotice::default(),
+                false,
+            );
             state
         }
 
@@ -219,10 +223,7 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingHigh {
-                    target_name,
-                    ..
-                } if target_name == "users"
+                SqlModalStatus::Confirming(_)
             ));
         }
 
@@ -243,22 +244,9 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingHigh {
-                    target_name,
-                    ..
-                } if target_name == "users"
+                SqlModalStatus::Confirming(_)
             ));
 
-            for c in "users".chars() {
-                edit_text(
-                    &mut state,
-                    &Action::TextInput {
-                        target: InputTarget::SqlModalHighRisk,
-                        ch: c,
-                    },
-                    Instant::now(),
-                );
-            }
             let effects =
                 reduce_sql_modal(&mut state, &Action::SqlModalConfirmExecute, Instant::now());
             assert!(matches!(
@@ -281,13 +269,13 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingRisk {
+                SqlModalStatus::Confirming(Confirmation {
                     notice: ConfirmationNotice {
                         reason: ConfirmationReason::UnknownEffect,
                         ..
                     },
                     ..
-                }
+                })
             ));
         }
 
@@ -304,13 +292,13 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingRisk {
+                SqlModalStatus::Confirming(Confirmation {
                     notice: ConfirmationNotice {
                         reason: ConfirmationReason::UnknownEffect,
                         ..
                     },
                     ..
-                }
+                })
             ));
         }
 
@@ -329,7 +317,7 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingHigh { .. }
+                SqlModalStatus::Confirming(_)
             ));
             assert!(state.sql_modal.confirmation_executes_analyze());
             assert_eq!(
@@ -351,13 +339,13 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingRisk {
+                SqlModalStatus::Confirming(Confirmation {
                     notice: ConfirmationNotice {
                         reason: ConfirmationReason::DropTable,
                         ..
                     },
                     ..
-                }
+                })
             ));
         }
 
@@ -373,13 +361,13 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingRisk {
+                SqlModalStatus::Confirming(Confirmation {
                     notice: ConfirmationNotice {
                         reason: ConfirmationReason::NonAtomic,
                         ..
                     },
                     ..
-                }
+                })
             ));
         }
 
@@ -415,44 +403,8 @@ mod tests {
         }
 
         #[test]
-        fn high_risk_confirm_executes_on_match() {
-            let mut state = confirming_high_state("DROP TABLE users", "users");
-            test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
-            for c in "users".chars() {
-                edit_text(
-                    &mut state,
-                    &Action::TextInput {
-                        target: InputTarget::SqlModalHighRisk,
-                        ch: c,
-                    },
-                    Instant::now(),
-                );
-            }
-
-            let effects =
-                reduce_sql_modal(&mut state, &Action::SqlModalConfirmExecute, Instant::now());
-
-            assert!(matches!(state.sql_modal.status(), SqlModalStatus::Running));
-            assert!(state.query.is_running());
-            assert!(matches!(
-                effects.as_slice(),
-                [Effect::ExecuteAdhoc { run_id: 1, .. }]
-            ));
-        }
-
-        #[test]
         fn high_risk_confirm_without_dsn_sets_error() {
             let mut state = confirming_high_state("DROP TABLE users", "users");
-            for c in "users".chars() {
-                edit_text(
-                    &mut state,
-                    &Action::TextInput {
-                        target: InputTarget::SqlModalHighRisk,
-                        ch: c,
-                    },
-                    Instant::now(),
-                );
-            }
 
             let effects =
                 reduce_sql_modal(&mut state, &Action::SqlModalConfirmExecute, Instant::now());
@@ -465,62 +417,12 @@ mod tests {
         }
 
         #[test]
-        fn high_risk_confirm_blocked_on_mismatch() {
-            let mut state = confirming_high_state("DROP TABLE users", "users");
-            edit_text(
-                &mut state,
-                &Action::TextInput {
-                    target: InputTarget::SqlModalHighRisk,
-                    ch: 'x',
-                },
-                Instant::now(),
-            );
-
-            reduce_sql_modal(&mut state, &Action::SqlModalConfirmExecute, Instant::now());
-
-            assert!(matches!(
-                state.sql_modal.status(),
-                SqlModalStatus::ConfirmingHigh { .. }
-            ));
-        }
-
-        #[test]
         fn cancel_from_confirming_high_returns_to_normal() {
             let mut state = confirming_high_state("DROP TABLE users", "users");
 
             reduce_sql_modal(&mut state, &Action::SqlModalCancelConfirm, Instant::now());
 
             assert!(matches!(state.sql_modal.status(), SqlModalStatus::Normal));
-        }
-
-        #[test]
-        fn high_risk_move_cursor_works() {
-            let mut state = confirming_high_state("DROP TABLE users", "users");
-            for c in "ab".chars() {
-                edit_text(
-                    &mut state,
-                    &Action::TextInput {
-                        target: InputTarget::SqlModalHighRisk,
-                        ch: c,
-                    },
-                    Instant::now(),
-                );
-            }
-
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::SqlModalHighRisk,
-                    direction: CursorMove::Left,
-                },
-                Instant::now(),
-            );
-
-            if let SqlModalStatus::ConfirmingHigh { input, .. } = state.sql_modal.status() {
-                assert_eq!(input.cursor(), 1);
-            } else {
-                panic!("expected ConfirmingHigh");
-            }
         }
 
         #[test]
@@ -535,10 +437,7 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingHigh {
-                    target_name,
-                    ..
-                } if target_name == "users"
+                SqlModalStatus::Confirming(_)
             ));
         }
 
@@ -554,10 +453,7 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingHigh {
-                    target_name,
-                    ..
-                } if target_name == "users"
+                SqlModalStatus::Confirming(_)
             ));
         }
 
@@ -573,29 +469,7 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingHigh {
-                    target_name,
-                    ..
-                } if target_name == "users"
-            ));
-        }
-
-        #[test]
-        fn submit_drop_schema_qualified_preserves_full_name() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("DROP TABLE my_schema.very_long_table_name".to_string());
-
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
-
-            assert!(matches!(
-                state.sql_modal.status(),
-                SqlModalStatus::ConfirmingHigh {
-                    target_name,
-                    ..
-                } if target_name == "my_schema.very_long_table_name"
+                SqlModalStatus::Confirming(_)
             ));
         }
 
@@ -615,33 +489,6 @@ mod tests {
                 SqlModalStatus::Error(error)
                     if error == "Statements require different confirmations; run them separately"
             ));
-        }
-
-        #[test]
-        fn high_risk_confirm_matches_full_name_not_truncated() {
-            let full_name = "my_schema.very_long_table_name";
-            let mut state = confirming_high_state(&format!("DROP TABLE {full_name}"), full_name);
-            test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
-            for c in full_name.chars() {
-                edit_text(
-                    &mut state,
-                    &Action::TextInput {
-                        target: InputTarget::SqlModalHighRisk,
-                        ch: c,
-                    },
-                    Instant::now(),
-                );
-            }
-
-            let effects =
-                reduce_sql_modal(&mut state, &Action::SqlModalConfirmExecute, Instant::now());
-
-            assert!(matches!(state.sql_modal.status(), SqlModalStatus::Running));
-            assert!(
-                effects
-                    .iter()
-                    .any(|ef| matches!(ef, Effect::ExecuteAdhoc { .. }))
-            );
         }
     }
 
@@ -742,14 +589,16 @@ mod tests {
             let mut state = sql_modal_state();
             state.sql_modal.editor.set_content(content.to_string());
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
-            state
-                .sql_modal
-                .begin_confirming_risk(ConfirmationNotice::default());
+            crate::test_support::begin_sql_confirmation(
+                &mut state,
+                ConfirmationNotice::default(),
+                false,
+            );
             state
         }
 
         #[test]
-        fn enter_executes_acknowledged_statement() {
+        fn confirmation_executes_acknowledged_statement() {
             let mut state = confirming_risk_state("DO $$ BEGIN RAISE NOTICE 'hi'; END $$");
 
             let effects =
@@ -840,7 +689,7 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingHigh { .. }
+                SqlModalStatus::Confirming(_)
             ));
         }
     }
