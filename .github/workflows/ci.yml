@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -65,7 +69,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - &rust-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Caches saved on PR merge refs cannot be reused by other PRs.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check normal build warnings
         run: cargo check --workspace
         env:
@@ -82,7 +90,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - *rust-cache
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: nextest,cargo-insta
@@ -121,11 +129,17 @@ jobs:
           if ($LASTEXITCODE -eq 0 -and ($stable -split ' ')[1] -ceq $pin) {
             $env:RUSTUP_TOOLCHAIN = 'stable'
             'RUSTUP_TOOLCHAIN=stable' >> $env:GITHUB_ENV
+          } else {
+            rustup toolchain install $pin --profile minimal --no-self-update
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            rustup override set $pin
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           rustc --version --verbose
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: nextest
@@ -161,6 +175,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-release-build
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Keep release dependency artifacts compatible with the main-branch cache.
       - name: Build the PR binary with Thin LTO
         if: github.event_name == 'pull_request'
@@ -183,6 +198,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: integration-workspace-target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: nextest
@@ -212,7 +228,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - *rust-cache
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: nextest
@@ -261,7 +277,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - *rust-cache
       - run: cargo build --workspace --release
 
   audit:
