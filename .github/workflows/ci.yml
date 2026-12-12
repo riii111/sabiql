@@ -109,7 +109,12 @@ jobs:
         run: cargo insta test --unreferenced=reject -p sabiql
 
   windows-test:
-    name: Windows Test
+    name: ${{ matrix.check == 'compat' && 'Windows Compatibility' || 'Windows Test' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep both feature sets in the cache saved by the main branch.
+        check: ${{ fromJSON(github.event_name == 'pull_request' && '["all-features","compat"]' || '["combined"]') }}
     runs-on: windows-latest
     env:
       CARGO_INCREMENTAL: 0
@@ -158,9 +163,12 @@ jobs:
           Expand-Archive -Path $sqliteArchive -DestinationPath $sqliteTools
           $sqliteTools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & (Join-Path $sqliteTools 'sqlite3.exe') --version
-      - run: cargo nextest run --workspace --profile ci-all --all-features --show-progress=none --status-level=fail --final-status-level=fail
-      - run: cargo nextest run -p sabiql --profile ci-no-default --no-default-features --show-progress=none --status-level=fail --final-status-level=fail
-      - run: cargo run --all-features -- --version
+      - if: matrix.check != 'compat'
+        run: cargo nextest run --workspace --profile ci-all --all-features --show-progress=none --status-level=fail --final-status-level=fail
+      - if: matrix.check != 'all-features'
+        run: cargo nextest run -p sabiql --profile ci-no-default --no-default-features --show-progress=none --status-level=fail --final-status-level=fail
+      - if: matrix.check != 'all-features'
+        run: cargo run --all-features -- --version
 
   windows-release-build:
     name: Windows Release Build
@@ -179,7 +187,8 @@ jobs:
       # Keep release dependency artifacts compatible with the main-branch cache.
       - name: Build the PR binary with Thin LTO
         if: github.event_name == 'pull_request'
-        run: cargo rustc --release --bin sabiql --features self-update --target x86_64-pc-windows-msvc -- -C lto=thin -C codegen-units=16
+        # A direct rustc opt-level override can enable debug assertions, so set it in the Cargo profile.
+        run: cargo rustc --config profile.release.package.sabiql.opt-level=0 --release --bin sabiql --features self-update --target x86_64-pc-windows-msvc -- -C lto=thin -C codegen-units=16
       - if: github.event_name != 'pull_request'
         run: cargo build --release --features self-update --target x86_64-pc-windows-msvc
 
