@@ -2136,7 +2136,7 @@ mod tests {
         use crate::model::browse::query_execution::PostDeleteRowSelection;
         use crate::model::shared::confirm_dialog::ConfirmIntent;
         use crate::policy::write::write_guardrails::{
-            GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
+            GuardrailDecision, TargetSummary, WriteOperation, WritePreview,
         };
         use crate::update::action::WriteOutcome;
 
@@ -2183,16 +2183,13 @@ mod tests {
                 operation: WriteOperation::Delete,
                 sql: delete_sql.clone(),
                 target_summary: TargetSummary {
-                    schema: "public".to_string(),
                     table: "users".to_string(),
                     key_values: vec![("id".to_string(), QueryValue::text("2"))],
                 },
                 diff: vec![],
                 guardrail: GuardrailDecision {
-                    risk_level: RiskLevel::Low,
                     blocked: false,
                     reason: None,
-                    target_summary: None,
                 },
             });
             state.query.set_delete_refresh_target(0, Some(499), 1);
@@ -2255,16 +2252,13 @@ mod tests {
                 operation: WriteOperation::Delete,
                 sql: "DELETE FROM t WHERE id='1'".to_string(),
                 target_summary: TargetSummary {
-                    schema: "public".to_string(),
                     table: "t".to_string(),
                     key_values: vec![],
                 },
                 diff: vec![],
                 guardrail: GuardrailDecision {
-                    risk_level: RiskLevel::Low,
                     blocked: false,
                     reason: None,
-                    target_summary: None,
                 },
             });
             state.confirm_dialog.open(

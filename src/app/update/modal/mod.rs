@@ -412,7 +412,7 @@ mod tests {
         mod confirm {
             use super::*;
             use crate::policy::write::write_guardrails::{
-                GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
+                GuardrailDecision, TargetSummary, WriteOperation, WritePreview,
             };
 
             #[test]
@@ -447,16 +447,13 @@ mod tests {
                     operation: WriteOperation::Update,
                     sql: "UPDATE t SET x=1".to_string(),
                     target_summary: TargetSummary {
-                        schema: "public".to_string(),
                         table: "t".to_string(),
                         key_values: vec![],
                     },
                     diff: vec![],
                     guardrail: GuardrailDecision {
-                        risk_level: RiskLevel::Low,
                         blocked: false,
                         reason: None,
-                        target_summary: None,
                     },
                 });
                 state.confirm_dialog.open(
@@ -516,16 +513,13 @@ mod tests {
                     operation: WriteOperation::Update,
                     sql: "UPDATE t SET x=1".to_string(),
                     target_summary: TargetSummary {
-                        schema: "public".to_string(),
                         table: "t".to_string(),
                         key_values: vec![],
                     },
                     diff: vec![],
                     guardrail: GuardrailDecision {
-                        risk_level: RiskLevel::High,
                         blocked: true,
                         reason: Some("too risky".to_string()),
-                        target_summary: None,
                     },
                 });
                 state.query.set_delete_refresh_target(0, None, 1);
@@ -731,7 +725,7 @@ mod tests {
         mod cancel {
             use super::*;
             use crate::policy::write::write_guardrails::{
-                GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
+                GuardrailDecision, TargetSummary, WriteOperation, WritePreview,
             };
 
             #[test]
@@ -764,16 +758,13 @@ mod tests {
                     operation: WriteOperation::Delete,
                     sql: "DELETE FROM users WHERE id = 4".to_string(),
                     target_summary: TargetSummary {
-                        schema: "public".to_string(),
                         table: "users".to_string(),
                         key_values: vec![],
                     },
                     diff: vec![],
                     guardrail: GuardrailDecision {
-                        risk_level: RiskLevel::Low,
                         blocked: false,
                         reason: None,
-                        target_summary: None,
                     },
                 });
                 state.confirm_dialog.open(

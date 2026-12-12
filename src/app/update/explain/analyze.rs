@@ -81,7 +81,7 @@ pub(in crate::update) fn explain_analyze_request(
     };
 
     match risk.confirmation {
-        ConfirmationType::TableNameInput { .. } | ConfirmationType::Acknowledge { .. } => {
+        ConfirmationType::Acknowledge | ConfirmationType::Unknown => {
             let confirmation = confirmation(state, notice);
             state.sql_modal.begin_confirmation(confirmation, true);
         }

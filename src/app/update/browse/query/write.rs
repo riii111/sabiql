@@ -94,7 +94,6 @@ fn build_update_preview(state: &AppState) -> Result<WritePreview, EditGuardrailE
         reject_sqlite_null_pk(state.session.active_database_type_or_default(), pairs)?;
     }
     let target = TargetSummary {
-        schema: state.query.pagination.schema().to_string(),
         table: state.query.pagination.table().to_string(),
         key_values: identity_pairs.clone().unwrap_or_default(),
     };
@@ -102,7 +101,7 @@ fn build_update_preview(state: &AppState) -> Result<WritePreview, EditGuardrailE
         .as_ref()
         .is_some_and(|pairs| !pairs.is_empty());
     let has_stable_row_identity = identity_pairs.is_some();
-    let guardrail = evaluate_guardrails(has_where, has_stable_row_identity, Some(target.clone()));
+    let guardrail = evaluate_guardrails(has_where, has_stable_row_identity);
     if guardrail.blocked {
         let reason = guardrail
             .reason
@@ -115,7 +114,7 @@ fn build_update_preview(state: &AppState) -> Result<WritePreview, EditGuardrailE
         .active_database_type_or_default()
         .dialect()
         .update_sql(
-            &target.schema,
+            state.query.pagination.schema(),
             &target.table,
             &column_name,
             &new_value,
@@ -388,7 +387,7 @@ mod tests {
         DeleteRefreshTarget, PREVIEW_PAGE_SIZE, PostDeleteRowSelection,
     };
     use crate::policy::write::write_guardrails::{
-        GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
+        GuardrailDecision, TargetSummary, WriteOperation, WritePreview,
     };
     use crate::ports::outbound::DbOperationError;
     use crate::update::action::Action;
@@ -1393,16 +1392,13 @@ mod tests {
                 operation: WriteOperation::Delete,
                 sql: "DELETE FROM \"public\".\"users\"\nWHERE \"id\" = '2';".to_string(),
                 target_summary: TargetSummary {
-                    schema: "public".to_string(),
                     table: "users".to_string(),
                     key_values: vec![("id".to_string(), QueryValue::text("2"))],
                 },
                 diff: vec![],
                 guardrail: GuardrailDecision {
-                    risk_level: RiskLevel::Low,
                     blocked: false,
                     reason: None,
-                    target_summary: None,
                 },
             }
         }

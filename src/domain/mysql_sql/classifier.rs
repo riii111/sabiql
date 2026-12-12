@@ -580,7 +580,7 @@ mod tests {
             statement.kind(),
             &MySqlStatementKind::DropTable { temporary: false }
         );
-        assert_eq!(statement.target(), Some("users"));
+        assert_eq!(statement.target.as_deref(), Some("users"));
         assert_eq!(statement.target_database.as_deref(), None);
         assert!(
             validate_mysql_statements_with_lower_case_table_names(&[statement], Some("app"), 0)
@@ -668,7 +668,7 @@ mod tests {
                 expected_database,
                 "{sql}"
             );
-            assert_eq!(statement.target(), Some(expected_target), "{sql}");
+            assert_eq!(statement.target.as_deref(), Some(expected_target), "{sql}");
         }
 
         assert!(classify_mysql_statement("UPDATE 123 SET value = 1").is_err());
@@ -697,7 +697,7 @@ mod tests {
             "DROP TABLE café /*!80000 RESTRICT */",
         ] {
             let statement = classify_mysql_statement(sql).expect(sql);
-            assert_eq!(statement.target(), Some("café"), "{sql}");
+            assert_eq!(statement.target.as_deref(), Some("café"), "{sql}");
         }
 
         for sql in [

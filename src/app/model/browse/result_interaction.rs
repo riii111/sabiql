@@ -441,16 +441,13 @@ mod tests {
             operation: WriteOperation::Update,
             sql: "UPDATE t SET x=1".to_string(),
             target_summary: TargetSummary {
-                schema: "public".to_string(),
                 table: "t".to_string(),
                 key_values: vec![],
             },
             diff: vec![],
             guardrail: GuardrailDecision {
-                risk_level: RiskLevel::Low,
                 blocked: false,
                 reason: None,
-                target_summary: None,
             },
         }
     }

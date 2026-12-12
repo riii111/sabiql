@@ -12,16 +12,13 @@ fn make_update_preview_with_key(diff: Vec<ColumnDiff>, sql: String, id: &str) ->
         operation: WriteOperation::Update,
         sql,
         target_summary: TargetSummary {
-            schema: "public".to_string(),
             table: "users".to_string(),
             key_values: vec![("id".to_string(), QueryValue::text(id))],
         },
         diff,
         guardrail: GuardrailDecision {
-            risk_level: RiskLevel::Low,
             blocked: false,
             reason: None,
-            target_summary: None,
         },
     }
 }
@@ -105,7 +102,7 @@ fn confirm_dialog_update_preview_rich() {
 }
 
 #[test]
-fn confirm_dialog_delete_preview_low_risk() {
+fn confirm_dialog_delete_preview() {
     let mut state = postgres_connected_state();
     let mut terminal = create_test_terminal();
 
@@ -118,16 +115,13 @@ fn confirm_dialog_delete_preview_low_risk() {
         operation: WriteOperation::Delete,
         sql: sql.clone(),
         target_summary: TargetSummary {
-            schema: "public".to_string(),
             table: "users".to_string(),
             key_values: vec![("id".to_string(), QueryValue::text("3"))],
         },
         diff: vec![],
         guardrail: GuardrailDecision {
-            risk_level: RiskLevel::Low,
             blocked: false,
             reason: None,
-            target_summary: None,
         },
     });
     open_write_confirm(&mut state, "Confirm DELETE: users", &sql);

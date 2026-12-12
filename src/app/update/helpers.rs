@@ -267,11 +267,10 @@ pub(in crate::update) fn build_bulk_delete_preview(
     );
 
     let target = TargetSummary {
-        schema: state.query.pagination.schema().to_string(),
         table: state.query.pagination.table().to_string(),
         key_values: target_pairs,
     };
-    let guardrail = evaluate_guardrails(true, true, Some(target.clone()));
+    let guardrail = evaluate_guardrails(true, true);
 
     Ok(BulkDeletePreviewResult {
         preview: WritePreview {

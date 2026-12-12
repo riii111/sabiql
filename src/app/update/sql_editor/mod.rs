@@ -437,7 +437,7 @@ mod tests {
         }
 
         #[test]
-        fn submit_medium_risk_executes_immediately() {
+        fn submit_filtered_update_executes_immediately() {
             let mut state = sql_modal_state();
             state
                 .sql_modal
@@ -451,7 +451,7 @@ mod tests {
         }
 
         #[test]
-        fn submit_medium_risk_without_dsn_sets_error() {
+        fn submit_filtered_update_without_dsn_sets_error() {
             let mut state = sql_modal_state();
             state
                 .sql_modal

@@ -18,7 +18,7 @@ use sabiql_app::model::sql_editor::completion::{CompletionCandidate, CompletionK
 use sabiql_app::model::sql_editor::modal::{AdhocSuccessSnapshot, SqlModalTab};
 use sabiql_app::policy::json::json_diff::compute_json_diff;
 use sabiql_app::policy::write::write_guardrails::{
-    ColumnDiff, GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
+    ColumnDiff, GuardrailDecision, TargetSummary, WriteOperation, WritePreview,
 };
 use sabiql_app::ports::outbound::{ConnectionFailureKind, DbOperationError};
 use sabiql_domain::test_support::endpoint;

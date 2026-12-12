@@ -86,7 +86,7 @@ fn handle_allowed_query(
     };
     match risk.confirmation {
         ConfirmationType::Immediate => start_adhoc_if_connected(state, query, now),
-        ConfirmationType::Acknowledge { .. } | ConfirmationType::TableNameInput { .. } => {
+        ConfirmationType::Acknowledge | ConfirmationType::Unknown => {
             let mut confirmation = confirmation(state, notice);
             confirmation.statement_notices = notices;
             state.explain.reset_confirmation_viewport();
