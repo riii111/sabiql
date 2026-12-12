@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use super::render_output::PickerLayout;
 use super::text_input::TextInputState;
 use crate::model::shared::text_input::{TextEdit, apply_filter_edit};
 
@@ -41,6 +42,14 @@ impl PickerState {
     pub fn set_filter_visible_width(&mut self, width: usize) {
         self.filter_visible_width = width;
         self.filter_input.update_viewport(width);
+    }
+
+    pub(in crate::model) fn apply_layout(&mut self, layout: PickerLayout) {
+        self.set_pane_height(layout.pane_height);
+        self.set_filter_visible_width(layout.filter_visible_width);
+        if let Some(count) = layout.filtered_item_count {
+            self.set_filtered_item_count(count);
+        }
     }
 
     pub fn visible_items(&self) -> usize {
