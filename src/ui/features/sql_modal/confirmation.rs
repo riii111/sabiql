@@ -18,6 +18,9 @@ pub(super) fn explanation(reason: ConfirmationReason) -> &'static str {
         ConfirmationReason::CteUpdate => "A CTE may update rows; review the SQL.",
         ConfirmationReason::CteDelete => "A CTE may delete rows; review the SQL.",
         ConfirmationReason::CteWrite => "A CTE may change data; review the SQL.",
+        ConfirmationReason::CteWriteAndDelete => {
+            "The statement may change data and delete rows; review the SQL."
+        }
         ConfirmationReason::UnknownEffect => {
             "The effects are unknown; review the SQL before executing."
         }
