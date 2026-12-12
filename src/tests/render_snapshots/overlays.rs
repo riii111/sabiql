@@ -533,6 +533,28 @@ fn sql_modal_explain_analyze_shows_execution_and_write_effect() {
 }
 
 #[test]
+fn sql_modal_explain_options_describe_possible_execution() {
+    let mut state = create_test_state();
+    let mut terminal = create_test_terminal();
+    state.modal.set_mode(InputMode::SqlModal);
+    state.sql_modal.begin_confirming_high(
+        AdhocRiskDecision {
+            risk_level: RiskLevel::High,
+            label: "DELETE",
+        },
+        "users".to_string(),
+    );
+    state
+        .sql_modal
+        .set_confirmation_reason(ConfirmationReason::AnalyzeConditional, false);
+
+    let output = render_modal_to_string(&mut terminal, &mut state);
+
+    assert!(output.contains("If ANALYZE is enabled, the statement executes and may change data."));
+    assert!(!output.contains("all rows will be deleted"));
+}
+
+#[test]
 fn help_overlay() {
     let mut state = postgres_connected_state();
     let mut terminal = create_test_terminal();

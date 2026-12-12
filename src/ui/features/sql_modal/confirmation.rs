@@ -12,6 +12,9 @@ pub(super) fn explanation(reason: ConfirmationReason) -> &'static str {
         ConfirmationReason::AlterTable => "The table definition or data may change.",
         ConfirmationReason::NonAtomic => "Some changes may remain if the script fails.",
         ConfirmationReason::Analyze => "EXPLAIN ANALYZE executes the statement.",
+        ConfirmationReason::AnalyzeConditional => {
+            "If ANALYZE is enabled, the statement executes and may change data."
+        }
         ConfirmationReason::CteUpdate => "A CTE may update rows; review the SQL.",
         ConfirmationReason::CteDelete => "A CTE may delete rows; review the SQL.",
         ConfirmationReason::CteWrite => "A CTE may change data; review the SQL.",

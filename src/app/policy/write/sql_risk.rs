@@ -34,6 +34,7 @@ pub enum ConfirmationReason {
     AlterTable,
     NonAtomic,
     Analyze,
+    AnalyzeConditional,
     CteUpdate,
     CteDelete,
     CteWrite,
@@ -99,123 +100,34 @@ fn confirmation_reason(sql: &str, kind: &StatementKind) -> ConfirmationReason {
     }
 }
 
-fn explain_analyze_target(sql: &str) -> Option<(&str, bool)> {
-    let clean_sql = without_postgres_comments(sql);
-    let chars: Vec<(usize, char)> = clean_sql.char_indices().collect();
-    let positioned = collect_top_level_tokens(&clean_sql, &chars);
-    if !positioned
-        .first()
-        .is_some_and(|(_, token)| token.eq_ignore_ascii_case("explain"))
+fn explain_analyze_target(sql: &str) -> Option<&str> {
+    let chars: Vec<_> = sql.char_indices().collect();
+    let tokens = collect_top_level_tokens(sql, &chars);
+    let [
+        (explain_pos, explain),
+        (analyze_pos, analyze),
+        (target_pos, target),
+        ..,
+    ] = tokens.as_slice()
+    else {
+        return None;
+    };
+    if !explain.eq_ignore_ascii_case("explain")
+        || !analyze.eq_ignore_ascii_case("analyze")
+        || !sql[explain_pos + explain.len()..*analyze_pos]
+            .trim()
+            .is_empty()
+        || !sql[analyze_pos + analyze.len()..*target_pos]
+            .trim()
+            .is_empty()
+        || !matches!(
+            target.to_ascii_lowercase().as_str(),
+            "select" | "insert" | "update" | "delete" | "merge" | "with" | "execute"
+        )
     {
         return None;
     }
-    let (start, _) = positioned.iter().skip(1).find(|(_, token)| {
-        matches!(
-            token.to_ascii_lowercase().as_str(),
-            "select" | "insert" | "update" | "delete" | "merge" | "with" | "execute"
-        )
-    })?;
-    let options_sql = clean_sql[..*start].replace(['(', ')'], " ");
-    let option_chars: Vec<_> = options_sql.char_indices().collect();
-    let positioned_options = collect_top_level_tokens(&options_sql, &option_chars);
-    let options: Vec<_> = positioned_options
-        .iter()
-        .map(|(_, token)| token.to_ascii_lowercase())
-        .collect();
-    let analyzes = options
-        .iter()
-        .position(|token| token == "analyze")
-        .is_some_and(|i| {
-            let value_start = positioned_options[i].0 + positioned_options[i].1.len();
-            let value = options_sql[value_start..]
-                .split(',')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .trim_start_matches('=')
-                .trim_start();
-            let value = value
-                .strip_prefix("E'")
-                .or_else(|| value.strip_prefix("e'"))
-                .map_or(value, |_| &value[1..]);
-            if let Some(quoted) = value.strip_prefix('\'') {
-                return quoted.split('\'').next().is_some_and(postgres_boolean_true);
-            }
-            if value.starts_with('$')
-                && let Some(tag_end) = value[1..].find('$')
-            {
-                let tag = &value[..tag_end + 2];
-                return value[tag.len()..]
-                    .split(tag)
-                    .next()
-                    .is_some_and(postgres_boolean_true);
-            }
-            !value.contains(['\'', '"', '$'])
-                && !options.get(i + 1).is_some_and(|token| {
-                    matches!(
-                        token.as_str(),
-                        "f" | "fa" | "fal" | "fals" | "false" | "of" | "off" | "0" | "n" | "no"
-                    )
-                })
-        });
-    Some((&sql[*start..], analyzes))
-}
-
-fn postgres_boolean_true(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "t" | "tr" | "tru" | "true" | "on" | "1" | "y" | "ye" | "yes"
-    )
-}
-
-fn without_postgres_comments(sql: &str) -> String {
-    let chars: Vec<_> = sql.char_indices().collect();
-    let mut bytes = sql.as_bytes().to_vec();
-    let mut i = 0;
-    let mut in_string = false;
-    while i < chars.len() {
-        let (byte, ch) = chars[i];
-        if !in_string {
-            if let Some(next) = skip_dollar_quoted_string(sql, &chars, i, byte, ch)
-                .or_else(|| skip_double_quoted_identifier(&chars, i, ch))
-            {
-                i = next;
-                continue;
-            }
-            if let Some(next) = skip_line_comment(&chars, i, ch) {
-                let end = chars.get(next).map_or(sql.len(), |(pos, _)| *pos);
-                bytes[byte..end].fill(b' ');
-                i = next;
-                continue;
-            }
-            if ch == '/' && chars.get(i + 1).is_some_and(|(_, next)| *next == '*') {
-                let mut depth = 1usize;
-                let mut next = i + 2;
-                while next + 1 < chars.len() && depth > 0 {
-                    let pair = (chars[next].1, chars[next + 1].1);
-                    if pair == ('/', '*') {
-                        depth += 1;
-                        next += 2;
-                    } else if pair == ('*', '/') {
-                        depth -= 1;
-                        next += 2;
-                    } else {
-                        next += 1;
-                    }
-                }
-                let end = chars.get(next).map_or(sql.len(), |(pos, _)| *pos);
-                bytes[byte..end].fill(b' ');
-                i = next;
-                continue;
-            }
-        }
-        if let Some(next) = advance_single_quote(&chars, i, ch, &mut in_string) {
-            i = next;
-        } else {
-            i += 1;
-        }
-    }
-    String::from_utf8(bytes).expect("replacing comments with ASCII preserves UTF-8")
+    Some(&sql[*target_pos..])
 }
 
 // Why the statement cannot be confirmed via typed target name.
@@ -558,18 +470,19 @@ pub fn evaluate_sql_risk_for_database(
     if matches!(decision.confirmation, ConfirmationType::Immediate) {
         return decision;
     }
-    let explain = if first_keyword(sql).as_deref() == Some("EXPLAIN") {
+    let is_explain = first_keyword(sql).as_deref() == Some("EXPLAIN");
+    let explain = if is_explain {
         explain_analyze_target(sql)
     } else {
         None
     };
-    match explain {
-        Some((target, true)) => {
-            decision.confirmation_reason = confirmation_reason(target, kind);
-            decision.executes_analyze = true;
-        }
-        Some((_, false)) => {}
-        None => decision.confirmation_reason = confirmation_reason(sql, kind),
+    if let Some(target) = explain {
+        decision.confirmation_reason = confirmation_reason(target, kind);
+        decision.executes_analyze = true;
+    } else if is_explain {
+        decision.confirmation_reason = ConfirmationReason::AnalyzeConditional;
+    } else {
+        decision.confirmation_reason = confirmation_reason(sql, kind);
     }
     decision
 }
@@ -1172,34 +1085,10 @@ mod tests {
     #[rstest]
     #[case("EXPLAIN ANALYZE DELETE FROM users", ConfirmationReason::DeleteAllRows)]
     #[case(
-        "EXPLAIN (ANALYZE E't') DELETE FROM users",
-        ConfirmationReason::DeleteAllRows
-    )]
-    #[case(
-        "EXPLAIN (ANALYZE $$true$$) DELETE FROM users",
-        ConfirmationReason::DeleteAllRows
-    )]
-    #[case(
-        "EXPLAIN (ANALYZE /* run today's check */ TRUE) DELETE FROM users",
-        ConfirmationReason::DeleteAllRows
-    )]
-    #[case(
-        "EXPLAIN (ANALYZE /* outer /* nested, ' */ end */ TRUE) DELETE FROM users",
-        ConfirmationReason::DeleteAllRows
-    )]
-    #[case(
         "EXPLAIN ANALYZE EXECUTE report_query",
         ConfirmationReason::UnknownEffect
     )]
-    #[case(
-        "EXPLAIN (ANALYZE 'true') DELETE FROM users",
-        ConfirmationReason::DeleteAllRows
-    )]
-    #[case(
-        "EXPLAIN (ANALYZE, BUFFERS) UPDATE users SET score = 1",
-        ConfirmationReason::UpdateAllRows
-    )]
-    fn postgres_explain_analyze_reports_execution_and_effect(
+    fn postgres_simple_explain_analyze_reports_execution_and_effect(
         #[case] sql: &str,
         #[case] expected: ConfirmationReason,
     ) {
@@ -1214,19 +1103,33 @@ mod tests {
     }
 
     #[rstest]
-    #[case("EXPLAIN DELETE FROM users")]
-    #[case("EXPLAIN (ANALYZE FALSE) DELETE FROM users")]
-    #[case("EXPLAIN (ANALYZE OFF, BUFFERS OFF) DELETE FROM users")]
-    #[case("EXPLAIN (ANALYZE 'false') DELETE FROM users")]
-    #[case("EXPLAIN (ANALYZE f) DELETE FROM users")]
+    #[case("EXPLAIN (ANALYZE FALSE, ANALYZE TRUE) DELETE FROM users")]
+    #[case("EXPLAIN (ANALYZE TRUE, ANALYZE FALSE) DELETE FROM users")]
+    #[case("EXPLAIN (ANALYZE \"true\") DELETE FROM users")]
     #[case("EXPLAIN (ANALYZE /* plan, only */ 'false') DELETE FROM users")]
-    fn postgres_explain_without_analyze_does_not_claim_execution(#[case] sql: &str) {
+    fn postgres_explain_options_are_described_conditionally(#[case] sql: &str) {
         let MultiStatementDecision::Allow { risk, .. } =
             evaluate_multi_statement_for_database(DatabaseType::PostgreSQL, sql)
         else {
+            panic!("statement should be accepted for confirmation");
+        };
+        assert!(!matches!(risk.confirmation, ConfirmationType::Immediate));
+        assert!(!risk.executes_analyze);
+        assert_eq!(
+            risk.confirmation_reason,
+            ConfirmationReason::AnalyzeConditional
+        );
+    }
+
+    #[test]
+    fn postgres_plain_explain_does_not_confirm() {
+        let MultiStatementDecision::Allow { risk, .. } = evaluate_multi_statement_for_database(
+            DatabaseType::PostgreSQL,
+            "EXPLAIN DELETE FROM users",
+        ) else {
             panic!("statement should be accepted");
         };
-        assert!(!risk.executes_analyze);
+        assert!(matches!(risk.confirmation, ConfirmationType::Immediate));
     }
 
     fn evaluate_sql_risk(kind: &StatementKind, sql: &str) -> SqlRiskDecision {
