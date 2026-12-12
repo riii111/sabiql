@@ -72,7 +72,7 @@ fn handle_allowed_query(
 
     state
         .sql_modal
-        .set_confirmation_reason(risk.confirmation_reason);
+        .set_confirmation_reason(risk.confirmation_reason, risk.executes_analyze);
     match risk.confirmation {
         ConfirmationType::Immediate => start_adhoc_if_connected(state, query, now),
         ConfirmationType::Acknowledge { reason, label } => {

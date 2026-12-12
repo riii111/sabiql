@@ -12,9 +12,23 @@ pub(super) fn explanation(reason: ConfirmationReason) -> &'static str {
         ConfirmationReason::AlterTable => "The table definition or data may change.",
         ConfirmationReason::NonAtomic => "Some changes may remain if the script fails.",
         ConfirmationReason::Analyze => "EXPLAIN ANALYZE executes the statement.",
+        ConfirmationReason::CteUpdate => "A CTE may update rows; review the SQL.",
+        ConfirmationReason::CteDelete => "A CTE may delete rows; review the SQL.",
+        ConfirmationReason::CteWrite => "A CTE may change data; review the SQL.",
         ConfirmationReason::UnknownEffect => {
             "The effects are unknown; review the SQL before executing."
         }
         ConfirmationReason::Review => "Review the SQL before executing.",
     }
+}
+
+pub(super) fn messages(reason: ConfirmationReason, executes_analyze: bool) -> Vec<&'static str> {
+    let mut messages = Vec::new();
+    if executes_analyze {
+        messages.push(explanation(ConfirmationReason::Analyze));
+    }
+    if !executes_analyze || reason != ConfirmationReason::Analyze {
+        messages.push(explanation(reason));
+    }
+    messages
 }

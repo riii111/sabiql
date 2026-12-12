@@ -149,7 +149,7 @@ fn sql_modal_unknown_risk_acknowledge() {
         .begin_confirming_risk(AcknowledgeReason::UnknownRisk, "DO".to_string());
     state
         .sql_modal
-        .set_confirmation_reason(ConfirmationReason::UnknownEffect);
+        .set_confirmation_reason(ConfirmationReason::UnknownEffect, false);
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -171,7 +171,7 @@ fn sql_modal_high_risk_without_target_acknowledge() {
         .begin_confirming_risk(AcknowledgeReason::TargetNameUnavailable, "DROP".to_string());
     state
         .sql_modal
-        .set_confirmation_reason(ConfirmationReason::DropTable);
+        .set_confirmation_reason(ConfirmationReason::DropTable, false);
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -194,7 +194,7 @@ fn sql_modal_non_atomic_transaction_acknowledge() {
     );
     state
         .sql_modal
-        .set_confirmation_reason(ConfirmationReason::NonAtomic);
+        .set_confirmation_reason(ConfirmationReason::NonAtomic, false);
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -213,7 +213,7 @@ fn sql_modal_analyze_unknown_risk_acknowledge() {
     );
     state
         .sql_modal
-        .set_confirmation_reason(ConfirmationReason::UnknownEffect);
+        .set_confirmation_reason(ConfirmationReason::UnknownEffect, false);
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -232,7 +232,7 @@ fn sql_modal_analyze_read_only_acknowledge() {
     );
     state
         .sql_modal
-        .set_confirmation_reason(ConfirmationReason::Analyze);
+        .set_confirmation_reason(ConfirmationReason::Analyze, false);
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -464,7 +464,7 @@ fn sql_modal_confirming_high_matched() {
     );
     state
         .sql_modal
-        .set_confirmation_reason(ConfirmationReason::DropTable);
+        .set_confirmation_reason(ConfirmationReason::DropTable, false);
     *state.sql_modal.confirming_high_input_mut().unwrap() = input;
 
     let output = render_modal_to_string(&mut terminal, &mut state);
@@ -493,12 +493,43 @@ fn sql_modal_confirming_high_unmatched() {
     );
     state
         .sql_modal
-        .set_confirmation_reason(ConfirmationReason::DropTable);
+        .set_confirmation_reason(ConfirmationReason::DropTable, false);
     *state.sql_modal.confirming_high_input_mut().unwrap() = input;
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
+}
+
+#[test]
+fn sql_modal_explain_analyze_shows_execution_and_write_effect() {
+    let mut state = create_test_state();
+    let mut terminal = create_test_terminal();
+    state.modal.set_mode(InputMode::SqlModal);
+    state
+        .sql_modal
+        .editor_mut_for_input()
+        .set_content("EXPLAIN ANALYZE DELETE FROM users".to_string());
+    state.sql_modal.begin_confirming_high(
+        AdhocRiskDecision {
+            risk_level: RiskLevel::High,
+            label: "DELETE",
+        },
+        "users".to_string(),
+    );
+    state
+        .sql_modal
+        .set_confirmation_reason(ConfirmationReason::DeleteAllRows, true);
+
+    let output = render_modal_to_string(&mut terminal, &mut state);
+
+    assert_eq!(
+        output
+            .matches("EXPLAIN ANALYZE executes the statement.")
+            .count(),
+        1
+    );
+    assert!(output.contains("No WHERE clause: all rows will be deleted."));
 }
 
 #[test]

@@ -113,14 +113,7 @@ impl SqlModal {
             ..inner
         };
 
-        let status_height = if matches!(
-            state.sql_modal.status(),
-            SqlModalStatus::ConfirmingHigh { .. } | SqlModalStatus::ConfirmingRisk { .. }
-        ) {
-            3
-        } else {
-            status::status_height(state, content_area.width)
-        };
+        let status_height = status::status_height(state, content_area.width);
 
         let [main_area, separator_area, status_area] = Layout::vertical([
             Constraint::Min(1),

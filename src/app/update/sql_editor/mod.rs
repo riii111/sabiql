@@ -316,6 +316,30 @@ mod tests {
         }
 
         #[test]
+        fn submit_explain_analyze_retains_execution_and_effect_for_display() {
+            use crate::policy::write::sql_risk::ConfirmationReason;
+
+            let mut state = sql_modal_state();
+            state
+                .sql_modal
+                .editor
+                .set_content("EXPLAIN ANALYZE DELETE FROM users".to_string());
+            test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
+
+            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+
+            assert!(matches!(
+                state.sql_modal.status(),
+                SqlModalStatus::ConfirmingHigh { .. }
+            ));
+            assert!(state.sql_modal.confirmation_executes_analyze());
+            assert_eq!(
+                state.sql_modal.confirmation_reason(),
+                ConfirmationReason::DeleteAllRows
+            );
+        }
+
+        #[test]
         fn submit_drop_without_target_enters_risk_acknowledge() {
             let mut state = sql_modal_state();
             state

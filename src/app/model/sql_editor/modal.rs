@@ -90,6 +90,7 @@ pub struct SqlModalContext {
     pub(crate) completion: CompletionState,
     pub(crate) completion_debounce: Option<Instant>,
     confirmation_reason: ConfirmationReason,
+    confirmation_executes_analyze: bool,
     active_tab: SqlModalTab,
     highlight_tokens: RefCell<Option<SqlHighlightTokenCache>>,
 }
@@ -99,8 +100,13 @@ impl SqlModalContext {
         self.confirmation_reason
     }
 
-    pub fn set_confirmation_reason(&mut self, reason: ConfirmationReason) {
+    pub fn confirmation_executes_analyze(&self) -> bool {
+        self.confirmation_executes_analyze
+    }
+
+    pub fn set_confirmation_reason(&mut self, reason: ConfirmationReason, executes_analyze: bool) {
         self.confirmation_reason = reason;
+        self.confirmation_executes_analyze = executes_analyze;
     }
     pub fn editor(&self) -> &MultiLineInputState {
         &self.editor

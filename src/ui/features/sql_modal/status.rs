@@ -16,6 +16,26 @@ use crate::primitives::utils::text_utils::{truncate_to_width_with, wrapped_line_
 use crate::theme::ThemePalette;
 
 pub(super) fn status_height(state: &AppState, width: u16) -> u16 {
+    if matches!(
+        state.sql_modal.status(),
+        SqlModalStatus::ConfirmingHigh { .. } | SqlModalStatus::ConfirmingRisk { .. }
+    ) {
+        let warnings = super::confirmation::messages(
+            state.sql_modal.confirmation_reason(),
+            state.sql_modal.confirmation_executes_analyze(),
+        )
+        .iter()
+        .map(|message| wrapped_line_count(&format!("⚠ {message}"), width))
+        .sum::<u16>();
+        return if matches!(
+            state.sql_modal.status(),
+            SqlModalStatus::ConfirmingHigh { .. }
+        ) {
+            warnings.max(2).saturating_add(1)
+        } else {
+            warnings.max(3)
+        };
+    }
     let SqlModalStatus::Success(snapshot) = state.sql_modal.status() else {
         return 1;
     };
@@ -44,6 +64,7 @@ pub(super) fn render_status(frame: &mut Frame, area: Rect, state: &AppState, the
             frame,
             area,
             state.sql_modal.confirmation_reason(),
+            state.sql_modal.confirmation_executes_analyze(),
             input,
             target_name,
             theme,
@@ -52,7 +73,13 @@ pub(super) fn render_status(frame: &mut Frame, area: Rect, state: &AppState, the
     }
 
     if let SqlModalStatus::ConfirmingRisk { .. } = state.sql_modal.status() {
-        render_confirming_risk_status(frame, area, state.sql_modal.confirmation_reason(), theme);
+        render_confirming_risk_status(
+            frame,
+            area,
+            state.sql_modal.confirmation_reason(),
+            state.sql_modal.confirmation_executes_analyze(),
+            theme,
+        );
         return;
     }
 
@@ -168,6 +195,7 @@ fn render_confirming_high_status(
     frame: &mut Frame,
     area: Rect,
     reason: ConfirmationReason,
+    executes_analyze: bool,
     input: &TextInputState,
     name: &str,
     theme: &ThemePalette,
@@ -175,7 +203,10 @@ fn render_confirming_high_status(
     let error_style = Style::default().fg(theme.semantic.status.error);
 
     let is_match = input.content() == name;
-    let warning_text = format!("\u{26a0} {}", super::confirmation::explanation(reason));
+    let warning_lines: Vec<_> = super::confirmation::messages(reason, executes_analyze)
+        .into_iter()
+        .map(|message| Line::styled(format!("⚠ {message}"), error_style))
+        .collect();
 
     let prompt_fixed_len = "Confirm \"\": > ".len();
     let max_name_display =
@@ -204,9 +235,9 @@ fn render_confirming_high_status(
     let line2 = Line::from(line2_spans);
 
     let [warning_area, prompt_area] =
-        Layout::vertical([Constraint::Length(2), Constraint::Length(1)]).areas(area);
+        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
     frame.render_widget(
-        Paragraph::new(Line::styled(warning_text, error_style)).wrap(Wrap { trim: false }),
+        Paragraph::new(warning_lines).wrap(Wrap { trim: false }),
         warning_area,
     );
     frame.render_widget(Paragraph::new(line2), prompt_area);
@@ -216,13 +247,19 @@ fn render_confirming_risk_status(
     frame: &mut Frame,
     area: Rect,
     reason: ConfirmationReason,
+    executes_analyze: bool,
     theme: &ThemePalette,
 ) {
-    let line = Line::from(Span::styled(
-        format!("\u{26a0} {}", super::confirmation::explanation(reason)),
-        Style::default().fg(theme.semantic.status.warning),
-    ));
-    frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: false }), area);
+    let lines: Vec<_> = super::confirmation::messages(reason, executes_analyze)
+        .into_iter()
+        .map(|message| {
+            Line::styled(
+                format!("⚠ {message}"),
+                Style::default().fg(theme.semantic.status.warning),
+            )
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
 fn success_status_message(snapshot: &AdhocSuccessSnapshot) -> String {

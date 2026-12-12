@@ -251,14 +251,12 @@ fn build_analyze_confirm_lines<'a>(
     lines.push(Line::styled(format!(" {sep}"), theme.modal_border_style()));
     lines.push(Line::raw(""));
 
-    lines.push(Line::from(Span::styled(
-        " EXPLAIN ANALYZE executes the statement.",
-        header_style,
-    )));
-    lines.push(Line::from(Span::styled(
-        format!(" {}", super::confirmation::explanation(reason)),
-        header_style,
-    )));
+    for message in super::confirmation::messages(reason, true) {
+        lines.push(Line::from(Span::styled(
+            format!(" {message}"),
+            header_style,
+        )));
+    }
     lines.push(Line::raw(""));
 
     let full_query = query;
@@ -317,13 +315,9 @@ fn build_analyze_acknowledge_lines<'a>(
     lines.push(Line::styled(format!(" {sep}"), theme.modal_border_style()));
     lines.push(Line::raw(""));
 
-    lines.push(Line::from(Span::styled(
-        " EXPLAIN ANALYZE executes the statement.",
-        header_style,
-    )));
-    if reason != ConfirmationReason::Analyze {
+    for message in super::confirmation::messages(reason, true) {
         lines.push(Line::from(Span::styled(
-            format!(" {}", super::confirmation::explanation(reason)),
+            format!(" {message}"),
             header_style,
         )));
     }
