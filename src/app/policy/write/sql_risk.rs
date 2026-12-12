@@ -79,9 +79,6 @@ fn confirmation_reason(sql: &str, kind: &StatementKind) -> ConfirmationReason {
         }
         (Some("drop"), _) => match drop_subtype(statement).as_deref() {
             Some("table") => ConfirmationReason::DropTable,
-            Some("temporary") if tokens.get(2).is_some_and(|token| token == "table") => {
-                ConfirmationReason::DropTable
-            }
             Some(_) => ConfirmationReason::DropObject,
             None => ConfirmationReason::UnknownEffect,
         },
