@@ -1876,91 +1876,95 @@ mod tests {
             }));
         }
 
-        #[test]
-        fn mysql_table_reference_falls_back_to_unique_case_insensitive_match() {
-            let mut cache = TableDetailCache::default();
-            cache.insert(
-                "app.Foo".to_string(),
-                create_table("app", "Foo", &["fallback_column"]),
-            );
-            let e = CompletionEngine::new(&cache);
+        #[rstest::rstest]
+        #[case::unqualified("Foo", "SELECT f.fal", " FROM foo AS f", "fallback_column")]
+        #[case::qualified(
+            "Foo",
+            "SELECT f.qu",
+            " FROM app.foo AS f",
+            "qualified_fallback_column"
+        )]
+        #[case::unicode("ÄFoo", "SELECT f.uni", " FROM äfoo AS f", "unicode_column")]
+        fn unique_case_insensitive_match_completes_columns(
+            #[case] table: &str,
+            #[case] before: &str,
+            #[case] after: &str,
+            #[case] column: &str,
+        ) {
             let mut metadata = DatabaseMetadata::new("app".to_string());
             metadata.table_summaries = vec![TableSummary::new(
                 "app".to_string(),
-                "Foo".to_string(),
+                table.to_string(),
                 None,
             )];
 
-            let sql = "SELECT f.fal FROM foo AS f";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                "SELECT f.fal".chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
+            assert_alias_column(
+                &metadata,
+                table,
+                column,
+                &format!("{before}{after}"),
+                before.chars().count(),
             );
-
-            assert!(candidates.iter().any(|candidate| {
-                candidate.text == "`fallback_column`" && candidate.kind == CompletionKind::Column
-            }));
         }
 
-        #[test]
-        fn mysql_qualified_table_reference_falls_back_to_unique_case_insensitive_match() {
-            let mut cache = TableDetailCache::default();
-            cache.insert(
-                "app.Foo".to_string(),
-                create_table("app", "Foo", &["qualified_fallback_column"]),
-            );
-            let e = CompletionEngine::new(&cache);
+        #[rstest::rstest]
+        #[case::straight_join(
+            &["users"],
+            "orders",
+            "order_id",
+            "SELECT * FROM users u STRAIGHT_JOIN orders o WHERE o.ord"
+        )]
+        #[case::index_hint(
+            &["users"],
+            "orders",
+            "order_id",
+            "SELECT * FROM users u USE INDEX FOR JOIN (idx_users) STRAIGHT_JOIN orders o WHERE o.ord"
+        )]
+        #[case::partition(
+            &["users"],
+            "events",
+            "event_id",
+            "SELECT * FROM events PARTITION (p0) AS e WHERE e.eve"
+        )]
+        #[case::final_join(
+            &["users", "orders"],
+            "items",
+            "item_id",
+            "SELECT * FROM users u STRAIGHT_JOIN orders o ON u.id = o.user_id STRAIGHT_JOIN items i ON i.order_id = o.id WHERE i.ite"
+        )]
+        fn table_clause_preserves_alias_column_completion(
+            #[case] other_tables: &[&str],
+            #[case] table: &str,
+            #[case] column: &str,
+            #[case] sql: &str,
+        ) {
             let mut metadata = DatabaseMetadata::new("app".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "app".to_string(),
-                "Foo".to_string(),
-                None,
-            )];
+            metadata.table_summaries = other_tables
+                .iter()
+                .copied()
+                .chain([table])
+                .map(|name| TableSummary::new("app".to_string(), name.to_string(), None))
+                .collect();
 
-            let sql = "SELECT f.qu FROM app.foo AS f";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                "SELECT f.qu".chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
-
-            assert!(candidates.iter().any(|candidate| {
-                candidate.text == "`qualified_fallback_column`"
-                    && candidate.kind == CompletionKind::Column
-            }));
+            assert_alias_column(&metadata, table, column, sql, sql.chars().count());
         }
 
-        #[test]
-        fn mysql_straight_join_alias_completes_joined_table_columns() {
+        fn assert_alias_column(
+            metadata: &DatabaseMetadata,
+            table: &str,
+            column: &str,
+            sql: &str,
+            cursor: usize,
+        ) {
             let mut cache = TableDetailCache::default();
             cache.insert(
-                "app.orders".to_string(),
-                create_table("app", "orders", &["order_id"]),
+                format!("app.{table}"),
+                create_table("app", table, &[column]),
             );
-            let e = CompletionEngine::new(&cache);
-            let mut metadata = metadata();
-            metadata.table_summaries.push(TableSummary::new(
-                "app".to_string(),
-                "orders".to_string(),
-                None,
-            ));
-
-            let sql = "SELECT * FROM users u STRAIGHT_JOIN orders o WHERE o.ord";
-            let candidates = e.get_candidates_for_database(
+            let candidates = CompletionEngine::new(&cache).get_candidates_for_database(
                 sql,
-                sql.chars().count(),
-                Some(&metadata),
+                cursor,
+                Some(metadata),
                 None,
                 CompletionDatabaseScope {
                     database_type: DatabaseType::MySQL,
@@ -1968,136 +1972,13 @@ mod tests {
                 },
             );
 
-            assert!(candidates.iter().any(|candidate| {
-                candidate.text == "`order_id`" && candidate.kind == CompletionKind::Column
-            }));
-        }
-
-        #[test]
-        fn mysql_index_hint_for_join_preserves_straight_join_completion() {
-            let mut cache = TableDetailCache::default();
-            cache.insert(
-                "app.orders".to_string(),
-                create_table("app", "orders", &["order_id"]),
+            let expected = format!("`{column}`");
+            assert!(
+                candidates.iter().any(|candidate| {
+                    candidate.text == expected && candidate.kind == CompletionKind::Column
+                }),
+                "{sql}: missing column {expected}"
             );
-            let e = CompletionEngine::new(&cache);
-            let mut metadata = metadata();
-            metadata.table_summaries.push(TableSummary::new(
-                "app".to_string(),
-                "orders".to_string(),
-                None,
-            ));
-
-            let sql = "SELECT * FROM users u USE INDEX FOR JOIN (idx_users) STRAIGHT_JOIN orders o WHERE o.ord";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                sql.chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
-
-            assert!(candidates.iter().any(|candidate| {
-                candidate.text == "`order_id`" && candidate.kind == CompletionKind::Column
-            }));
-        }
-
-        #[test]
-        fn mysql_partition_alias_completes_table_columns() {
-            let mut cache = TableDetailCache::default();
-            cache.insert(
-                "app.events".to_string(),
-                create_table("app", "events", &["event_id"]),
-            );
-            let e = CompletionEngine::new(&cache);
-            let mut metadata = metadata();
-            metadata.table_summaries.push(TableSummary::new(
-                "app".to_string(),
-                "events".to_string(),
-                None,
-            ));
-
-            let sql = "SELECT * FROM events PARTITION (p0) AS e WHERE e.eve";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                sql.chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
-
-            assert!(candidates.iter().any(|candidate| {
-                candidate.text == "`event_id`" && candidate.kind == CompletionKind::Column
-            }));
-        }
-
-        #[test]
-        fn mysql_straight_join_after_condition_completes_final_alias_columns() {
-            let mut cache = TableDetailCache::default();
-            cache.insert(
-                "app.items".to_string(),
-                create_table("app", "items", &["item_id"]),
-            );
-            let e = CompletionEngine::new(&cache);
-            let mut metadata = metadata();
-            metadata.table_summaries.extend([
-                TableSummary::new("app".to_string(), "orders".to_string(), None),
-                TableSummary::new("app".to_string(), "items".to_string(), None),
-            ]);
-
-            let sql = "SELECT * FROM users u STRAIGHT_JOIN orders o ON u.id = o.user_id STRAIGHT_JOIN items i ON i.order_id = o.id WHERE i.ite";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                sql.chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
-
-            assert!(candidates.iter().any(|candidate| {
-                candidate.text == "`item_id`" && candidate.kind == CompletionKind::Column
-            }));
-        }
-
-        #[test]
-        fn mysql_unique_case_insensitive_fallback_supports_non_ascii_names() {
-            let mut cache = TableDetailCache::default();
-            cache.insert(
-                "app.ÄFoo".to_string(),
-                create_table("app", "ÄFoo", &["unicode_column"]),
-            );
-            let e = CompletionEngine::new(&cache);
-            let mut metadata = DatabaseMetadata::new("app".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "app".to_string(),
-                "ÄFoo".to_string(),
-                None,
-            )];
-
-            let sql = "SELECT f.uni FROM äfoo AS f";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                "SELECT f.uni".chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
-
-            assert!(candidates.iter().any(|candidate| {
-                candidate.text == "`unicode_column`" && candidate.kind == CompletionKind::Column
-            }));
         }
 
         #[test]

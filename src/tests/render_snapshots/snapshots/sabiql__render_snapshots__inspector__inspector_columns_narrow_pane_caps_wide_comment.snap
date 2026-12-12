@@ -2,42 +2,22 @@
 source: src/tests/render_snapshots/inspector.rs
 expression: output
 ---
-⌂ test_project ▸ Pg test_db ▸ -                                                connected | localhost:5432/test
-┌ [1] Explorer ────────────┐ Info  [Columns]  Indexes   Foreign keys   RLS   Triggers   DDL                   
-│▸ ▦ public.users          │┌ [2] Inspector ─────────────────────────────────────────────────────────────────┐
-│  ▦ public.posts          ││Type           Null   PK   Default   Comment                                    │
-│  ▦ public.comments       ││integer               ✓              Primary key, generated from the tenant...  │
-│                          ││varchar(255)                                                                    │
-│                          ││varchar(255)   ✓                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││ col  50% ◀︎─══════════════════════════════════════════════════════════════════▶︎ │
-│                          │└────────────────────────────────────────────────────────────────────────────────┘
-│                          │┌ [3] Result ────────────────────────────────────────────────────────────────────┐
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                           (select a table to preview)                          │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-│                          ││                                                                                │
-└──────────────────────────┘└────────────────────────────────────────────────────────────────────────────────┘
-^P:Tables  f:Focus  r:Reload  s:SQL  e:ER Diagram  c:Connections  ^R:Read-Only  ^O:History  Tab/⇧Tab:InsTabs
+ Info  [Columns]  Indexes   Foreign keys   RLS   Triggers   DDL
+┌ [2] Inspector ─────────────────────────────────────────────────────────────────┐
+│Type           Null   PK   Default   Comment                                    │
+│integer               ✓              Primary key, generated from the tenant...  │
+│varchar(255)                                                                    │
+│varchar(255)   ✓                                                                │
+│                                                                                │
+│                                                                                │
+│                                                                                │
+│                                                                                │
+│                                                                                │
+│                                                                                │
+│                                                                                │
+│                                                                                │
+│                                                                                │
+│                                                                                │
+│                                                                                │
+│ col  50% ◀︎─══════════════════════════════════════════════════════════════════▶︎ │
+└────────────────────────────────────────────────────────────────────────────────┘

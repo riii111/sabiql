@@ -11,7 +11,7 @@ use crate::update::action::{
 use super::common::{NavigationKey, NavigationLayout, navigation_binding};
 use super::context::BrowsePane;
 use super::global;
-use super::model::{Binding, Row, hints, indexed_hints, row_action};
+use super::model::{Binding, DynamicLabel, Row, hints, indexed_hints, row_action};
 use super::{Hint, HintSurface, KeyContext};
 
 pub(super) static EXPLORER: LazyLock<Vec<Row>> = LazyLock::new(|| rows(BrowsePane::Explorer));
@@ -20,26 +20,40 @@ pub(super) static RESULT_SCROLL: LazyLock<Vec<Row>> =
     LazyLock::new(|| rows(BrowsePane::ResultScroll));
 pub(super) static RESULT_CELL: LazyLock<Vec<Row>> = LazyLock::new(|| rows(BrowsePane::ResultCell));
 
+fn outside_draft(context: &KeyContext, surface: HintSurface) -> bool {
+    !matches!(surface, HintSurface::FooterAction | HintSurface::Current) || !context.browse.draft
+}
+
+fn without_pending_changes(context: &KeyContext, surface: HintSurface) -> bool {
+    !matches!(surface, HintSurface::FooterAction | HintSurface::Current)
+        || (!context.browse.staged_delete && !context.browse.draft)
+}
+
 fn rows(pane: BrowsePane) -> Vec<Row> {
+    let data_actions = &[
+        HintSurface::Current,
+        HintSurface::FooterAction,
+        HintSurface::DataActions,
+    ];
     let mut rows = global::ROWS.clone();
-    rows.push({
-        let mut row = Row {
-            visible: Some(|context, surface| {
-                surface != HintSurface::FooterAction
-                    || (!context.browse_focused && context.browse_pane != BrowsePane::ResultCell)
-            }),
-            ..row(
-                vec![
-                    Binding::action(Action::ConfirmSelection, &[KeyCombo::plain(Key::Enter)])
-                        .when(|context| context.browse_connection_error),
-                ],
-                "Error",
-                "Open connection error details",
-                &[HintSurface::Current, HintSurface::FooterAction],
-            )
-        };
-        row.surfaces.extend_from_slice(&[HintSurface::Connections]);
-        row
+    rows.push(Row {
+        visible: Some(|context, surface| {
+            surface != HintSurface::FooterAction
+                || (!context.browse.focused && context.browse.pane != BrowsePane::ResultCell)
+        }),
+        ..Row::new(
+            vec![
+                Binding::action(Action::ConfirmSelection, &[KeyCombo::plain(Key::Enter)])
+                    .when(|context| context.browse.connection_error),
+            ],
+            "Error",
+            "Open connection error details",
+            &[
+                HintSurface::Current,
+                HintSurface::FooterAction,
+                HintSurface::Connections,
+            ],
+        )
     });
     let mut pane_switch = Vec::new();
     for (key, target) in [
@@ -49,25 +63,21 @@ fn rows(pane: BrowsePane) -> Vec<Row> {
     ] {
         pane_switch.push(
             Binding::any_modifiers(Action::ToggleFocus, Key::Char(key))
-                .when(|context| context.browse_focused),
+                .when(|context| context.browse.focused),
         );
         pane_switch.push(
             Binding::any_modifiers(Action::SetFocusedPane(target), Key::Char(key))
-                .when(|context| !context.browse_focused),
+                .when(|context| !context.browse.focused),
         );
     }
-    rows.push({
-        let mut row = row(
-            pane_switch,
-            "Pane",
-            "Switch pane focus",
-            &[HintSurface::Current],
-        );
-        row.surfaces.extend_from_slice(&[HintSurface::OpenSwitch]);
-        row
-    });
+    rows.push(Row::new(
+        pane_switch,
+        "Pane",
+        "Switch pane focus",
+        &[HintSurface::Current, HintSurface::OpenSwitch],
+    ));
     for key in ['n', 'p'] {
-        rows.push(row(
+        rows.push(Row::new(
             vec![Binding::with_ctrl(Action::None, Key::Char(key)).consume()],
             "",
             "",
@@ -78,13 +88,13 @@ fn rows(pane: BrowsePane) -> Vec<Row> {
     rows.extend(navigation(pane));
     match pane {
         BrowsePane::Explorer => {
-            rows.push(row(
+            rows.push(Row::new(
                 vec![Binding::no_ctrl_alt(Action::ConfirmSelection, Key::Enter)],
                 "Select",
                 "Select table",
                 &[HintSurface::Current, HintSurface::Navigation],
             ));
-            rows.push(row(
+            rows.push(Row::new(
                 vec![Binding::no_ctrl_alt(Action::Escape, Key::Esc)],
                 "Back",
                 "Cancel",
@@ -92,55 +102,51 @@ fn rows(pane: BrowsePane) -> Vec<Row> {
             ));
         }
         BrowsePane::Inspector => {
-            rows.push(row(
+            rows.push(Row::new(
                 vec![Binding::no_ctrl_alt(Action::Escape, Key::Esc)],
                 "Back",
                 "Cancel",
                 &[HintSurface::Current, HintSurface::Navigation],
             ));
-            rows.push({
-                let mut row = Row {
-                    visible: Some(|context, surface| {
-                        surface != HintSurface::FooterAction
-                            || (!context.browse_focused
-                                && context.browse_pane != BrowsePane::ResultCell)
-                    }),
-                    ..row(
-                        vec![
-                            Binding::no_ctrl_alt(Action::DdlYank, Key::Char('y'))
-                                .when(|context| context.browse_inspector_ddl),
-                        ],
-                        "Yank",
-                        "Copy DDL to clipboard",
-                        &[HintSurface::Current, HintSurface::FooterAction],
-                    )
-                };
-                row.surfaces.extend_from_slice(&[HintSurface::DataActions]);
-                row
+            rows.push(Row {
+                visible: Some(|context, surface| {
+                    surface != HintSurface::FooterAction
+                        || (!context.browse.focused
+                            && context.browse.pane != BrowsePane::ResultCell)
+                }),
+                ..Row::new(
+                    vec![
+                        Binding::no_ctrl_alt(Action::DdlYank, Key::Char('y'))
+                            .when(|context| context.browse.inspector_ddl),
+                    ],
+                    "Yank",
+                    "Copy DDL to clipboard",
+                    data_actions,
+                )
             });
-            rows.push({
-                let mut row = Row {
-                    visible: Some(|context, surface| {
-                        surface != HintSurface::FooterNavigation
-                            || context.browse_multiple_inspector_tabs
-                    }),
-                    ..row(
-                        vec![
-                            Binding::any_modifiers(Action::InspectorNextTab, Key::Tab),
-                            Binding::any_modifiers(Action::InspectorPrevTab, Key::BackTab),
-                        ],
-                        "InsTabs",
-                        "Inspector prev/next tab",
-                        &[HintSurface::Current, HintSurface::FooterNavigation],
-                    )
-                };
-                row.surfaces.extend_from_slice(&[HintSurface::OpenSwitch]);
-                row
+            rows.push(Row {
+                visible: Some(|context, surface| {
+                    surface != HintSurface::FooterNavigation
+                        || context.browse.multiple_inspector_tabs
+                }),
+                ..Row::new(
+                    vec![
+                        Binding::any_modifiers(Action::InspectorNextTab, Key::Tab),
+                        Binding::any_modifiers(Action::InspectorPrevTab, Key::BackTab),
+                    ],
+                    "InsTabs",
+                    "Inspector prev/next tab",
+                    &[
+                        HintSurface::Current,
+                        HintSurface::FooterNavigation,
+                        HintSurface::OpenSwitch,
+                    ],
+                )
             });
         }
         BrowsePane::ResultScroll | BrowsePane::ResultCell => {
             if pane == BrowsePane::ResultScroll {
-                rows.push(row(
+                rows.push(Row::new(
                     vec![Binding::no_ctrl_alt(Action::ResultActivateCell, Key::Enter)],
                     "Select",
                     "Enter cell selection at the current viewport anchor",
@@ -150,227 +156,175 @@ fn rows(pane: BrowsePane) -> Vec<Row> {
                         HintSurface::Navigation,
                     ],
                 ));
-                rows.push({
-                    let mut row = Row {
-                        visible: Some(|context, surface| {
-                            surface != HintSurface::FooterClose || context.browse_staged_delete
-                        }),
-                        dynamic_label: Some(|context| {
-                            if context.browse_staged_delete {
-                                ("Clear Del", "Clear all staged row deletions")
-                            } else {
-                                ("Back", "Cancel")
-                            }
-                        }),
-                        ..row(
-                            vec![
-                                Binding::no_ctrl_alt(Action::ClearStagedDeletes, Key::Esc)
-                                    .when(|context| context.browse_staged_delete),
-                                Binding::no_ctrl_alt(Action::Escape, Key::Esc)
-                                    .when(|context| !context.browse_staged_delete),
-                            ],
-                            "Back",
-                            "Cancel",
-                            &[HintSurface::Current, HintSurface::FooterClose],
-                        )
-                    };
-                    row.surfaces.extend_from_slice(&[HintSurface::DataActions]);
-                    row
+                rows.push(Row {
+                    visible: Some(|context, surface| {
+                        surface != HintSurface::FooterClose || context.browse.staged_delete
+                    }),
+                    dynamic_label: Some(DynamicLabel {
+                        when: |context| context.browse.staged_delete,
+                        short: "Clear Del",
+                        description: "Clear all staged row deletions",
+                    }),
+                    ..Row::new(
+                        vec![
+                            Binding::no_ctrl_alt(Action::ClearStagedDeletes, Key::Esc)
+                                .when(|context| context.browse.staged_delete),
+                            Binding::no_ctrl_alt(Action::Escape, Key::Esc)
+                                .when(|context| !context.browse.staged_delete),
+                        ],
+                        "Back",
+                        "Cancel",
+                        &[
+                            HintSurface::Current,
+                            HintSurface::FooterClose,
+                            HintSurface::DataActions,
+                        ],
+                    )
                 });
-                rows.push(row(
+                rows.push(Row::new(
                     vec![Binding::no_ctrl_alt(Action::None, Key::Char('y')).consume()],
                     "",
                     "",
                     &[],
                 ));
             } else {
-                rows.push({
-                    let mut row = Row {
-                        visible: Some(|context, surface| {
-                            !matches!(surface, HintSurface::FooterAction | HintSurface::Current)
-                                || (!context.browse_staged_delete && !context.browse_draft)
-                        }),
-                        ..row(
-                            vec![Binding::no_ctrl_alt(
-                                Action::ResultOpenCellDetail,
-                                Key::Enter,
-                            )],
-                            "Detail",
-                            "Open active cell detail",
-                            &[HintSurface::Current, HintSurface::FooterAction],
-                        )
-                    };
-                    row.surfaces.extend_from_slice(&[HintSurface::DataActions]);
-                    row
+                rows.push(Row {
+                    visible: Some(without_pending_changes),
+                    ..Row::new(
+                        vec![Binding::no_ctrl_alt(
+                            Action::ResultOpenCellDetail,
+                            Key::Enter,
+                        )],
+                        "Detail",
+                        "Open active cell detail",
+                        data_actions,
+                    )
                 });
-                rows.push({
-                    let mut row = Row {
-                        dynamic_label: Some(|context| {
-                            if context.browse_draft {
-                                ("Discard", "Discard pending draft")
-                            } else {
-                                ("Back", "Exit cell selection")
-                            }
-                        }),
-                        ..row(
-                            vec![
-                                Binding::no_ctrl_alt(Action::ResultDiscardCellEdit, Key::Esc)
-                                    .when(|context| context.browse_draft),
-                                Binding::no_ctrl_alt(Action::ResultExitToScroll, Key::Esc)
-                                    .when(|context| !context.browse_draft),
-                            ],
-                            "Back",
-                            "Exit cell selection or discard draft",
-                            &[HintSurface::Current, HintSurface::FooterClose],
-                        )
-                    };
-                    row.surfaces.extend_from_slice(&[HintSurface::Editing]);
-                    row
+                rows.push(Row {
+                    dynamic_label: Some(DynamicLabel {
+                        when: |context| context.browse.draft,
+                        short: "Discard",
+                        description: "Discard pending draft",
+                    }),
+                    ..Row::new(
+                        vec![
+                            Binding::no_ctrl_alt(Action::ResultDiscardCellEdit, Key::Esc)
+                                .when(|context| context.browse.draft),
+                            Binding::no_ctrl_alt(Action::ResultExitToScroll, Key::Esc)
+                                .when(|context| !context.browse.draft),
+                        ],
+                        "Back",
+                        "Exit cell selection",
+                        &[
+                            HintSurface::Current,
+                            HintSurface::FooterClose,
+                            HintSurface::Editing,
+                        ],
+                    )
                 });
-                rows.push({
-                    let mut row = Row {
-                        visible: Some(|context, surface| {
-                            !matches!(surface, HintSurface::FooterAction | HintSurface::Current)
-                                || (!context.browse_staged_delete
-                                    && (context.browse_can_edit_cell || context.browse_draft))
-                        }),
-                        ..row(
-                            vec![Binding::no_ctrl_alt(
-                                Action::ResultEnterCellEdit,
-                                Key::Char('i'),
-                            )],
-                            "Edit",
-                            "Edit active cell",
-                            &[HintSurface::Current, HintSurface::FooterAction],
-                        )
-                    };
-                    row.surfaces.extend_from_slice(&[HintSurface::Editing]);
-                    row
+                rows.push(Row {
+                    visible: Some(|context, surface| {
+                        !matches!(surface, HintSurface::FooterAction | HintSurface::Current)
+                            || (!context.browse.staged_delete
+                                && (context.browse.can_edit_cell || context.browse.draft))
+                    }),
+                    ..Row::new(
+                        vec![Binding::no_ctrl_alt(
+                            Action::ResultEnterCellEdit,
+                            Key::Char('i'),
+                        )],
+                        "Edit",
+                        "Edit active cell",
+                        &[
+                            HintSurface::Current,
+                            HintSurface::FooterAction,
+                            HintSurface::Editing,
+                        ],
+                    )
                 });
-                rows.push({
-                    let mut row = Row {
-                        visible: Some(|context, surface| {
-                            !matches!(surface, HintSurface::FooterAction | HintSurface::Current)
-                                || (!context.browse_staged_delete && !context.browse_draft)
-                        }),
-                        ..row(
-                            vec![
-                                Binding::repeat(
-                                    Action::ResultRowYankOperatorPending,
-                                    Key::Char('y'),
-                                )
-                                .when(|context| !context.browse_yank_pending),
-                                Binding::repeat(Action::ResultRowYank, Key::Char('y'))
-                                    .when(|context| context.browse_yank_pending),
-                            ],
-                            "Yank Row",
-                            "Copy the active row values to clipboard (TSV)",
-                            &[HintSurface::Current, HintSurface::FooterAction],
-                        )
-                    };
-                    row.surfaces.extend_from_slice(&[HintSurface::DataActions]);
-                    row
+                rows.push(Row {
+                    visible: Some(without_pending_changes),
+                    ..Row::new(
+                        vec![
+                            Binding::repeat(Action::ResultRowYankOperatorPending, Key::Char('y'))
+                                .when(|context| !context.browse.yank_pending),
+                            Binding::repeat(Action::ResultRowYank, Key::Char('y'))
+                                .when(|context| context.browse.yank_pending),
+                        ],
+                        "Yank Row",
+                        "Copy the active row values to clipboard (TSV)",
+                        data_actions,
+                    )
                 });
-                rows.push({
-                    let mut row = Row {
-                        visible: Some(|context, surface| {
-                            !matches!(surface, HintSurface::FooterAction | HintSurface::Current)
-                                || (!context.browse_draft
-                                    && (context.browse_staged_delete || context.browse_can_write))
-                        }),
-                        ..row(
-                            vec![
-                                Binding::repeat(
-                                    Action::ResultDeleteOperatorPending,
-                                    Key::Char('d'),
-                                )
-                                .when(|context| !context.browse_delete_pending),
-                                Binding::repeat(Action::StageRowForDelete, Key::Char('d'))
-                                    .when(|context| context.browse_delete_pending),
-                            ],
-                            "Stage Del",
-                            "Stage the active row for deletion",
-                            &[HintSurface::Current, HintSurface::FooterAction],
-                        )
-                    };
-                    row.surfaces.extend_from_slice(&[HintSurface::DataActions]);
-                    row
+                rows.push(Row {
+                    visible: Some(|context, surface| {
+                        !matches!(surface, HintSurface::FooterAction | HintSurface::Current)
+                            || (!context.browse.draft
+                                && (context.browse.staged_delete || context.browse.can_write))
+                    }),
+                    ..Row::new(
+                        vec![
+                            Binding::repeat(Action::ResultDeleteOperatorPending, Key::Char('d'))
+                                .when(|context| !context.browse.delete_pending),
+                            Binding::repeat(Action::StageRowForDelete, Key::Char('d'))
+                                .when(|context| context.browse.delete_pending),
+                        ],
+                        "Stage Del",
+                        "Stage the active row for deletion",
+                        data_actions,
+                    )
                 });
             }
-            rows.push({
-                let mut row = Row {
-                    visible: Some(|context, surface| {
-                        !matches!(surface, HintSurface::FooterAction | HintSurface::Current)
-                            || !context.browse_draft
-                    }),
-                    ..row(
-                        vec![
-                            Binding::action(
-                                Action::OpenModal(ModalKind::RowDetail),
-                                &[KeyCombo::plain(Key::Char('K'))],
-                            )
-                            .when(|context| {
-                                !context.browse_staged_delete && context.browse_selected_row
-                            }),
-                        ],
-                        "Row Detail",
-                        "Open Row Detail",
-                        &[HintSurface::Current, HintSurface::FooterAction],
-                    )
-                };
-                row.surfaces.extend_from_slice(&[HintSurface::DataActions]);
-                row
+            rows.push(Row {
+                visible: Some(outside_draft),
+                ..Row::new(
+                    vec![
+                        Binding::action(
+                            Action::OpenModal(ModalKind::RowDetail),
+                            &[KeyCombo::plain(Key::Char('K'))],
+                        )
+                        .when(|context| {
+                            !context.browse.staged_delete && context.browse.selected_row
+                        }),
+                    ],
+                    "Row Detail",
+                    "Open Row Detail",
+                    data_actions,
+                )
             });
-            rows.push({
-                let mut row = Row {
-                    visible: Some(|context, surface| {
-                        !matches!(surface, HintSurface::FooterAction | HintSurface::Current)
-                            || !context.browse_draft
-                    }),
-                    ..row(
-                        vec![
-                            Binding::action(
-                                Action::ResultCellYank,
-                                &[KeyCombo::plain(Key::Char('Y'))],
-                            )
+            rows.push(Row {
+                visible: Some(outside_draft),
+                ..Row::new(
+                    vec![
+                        Binding::action(Action::ResultCellYank, &[KeyCombo::plain(Key::Char('Y'))])
                             .when(|context| {
-                                !context.browse_staged_delete && context.browse_selected_cell
+                                !context.browse.staged_delete && context.browse.selected_cell
                             }),
-                        ],
-                        "Yank Cell",
-                        "Copy the active cell value to clipboard",
-                        &[HintSurface::Current, HintSurface::FooterAction],
-                    )
-                };
-                row.surfaces.extend_from_slice(&[HintSurface::DataActions]);
-                row
+                    ],
+                    "Yank Cell",
+                    "Copy the active cell value to clipboard",
+                    data_actions,
+                )
             });
-            rows.push({
-                let mut row = Row {
-                    visible: Some(|context, surface| {
-                        !matches!(surface, HintSurface::FooterAction | HintSurface::Current)
-                            || !context.browse_draft
-                    }),
-                    ..row(
-                        vec![
-                            Binding::any_modifiers(Action::UnstageLastStagedRow, Key::Char('u'))
-                                .when(|context| context.browse_staged_delete),
-                        ],
-                        "Unstage",
-                        "Unstage the last staged row deletion",
-                        &[HintSurface::Current, HintSurface::FooterAction],
-                    )
-                };
-                row.surfaces.extend_from_slice(&[HintSurface::DataActions]);
-                row
+            rows.push(Row {
+                visible: Some(outside_draft),
+                ..Row::new(
+                    vec![
+                        Binding::any_modifiers(Action::UnstageLastStagedRow, Key::Char('u'))
+                            .when(|context| context.browse.staged_delete),
+                    ],
+                    "Unstage",
+                    "Unstage the last staged row deletion",
+                    data_actions,
+                )
             });
             rows.push(Row {
                 visible: Some(|context, surface| {
                     surface != HintSurface::FooterNavigation
-                        || (context.browse_pane == BrowsePane::ResultScroll
-                            && context.browse_can_paginate)
+                        || (context.browse.pane == BrowsePane::ResultScroll
+                            && context.browse.can_paginate)
                 }),
-                ..row(
+                ..Row::new(
                     vec![
                         Binding::any_modifiers(Action::ResultNextPage, Key::Char(']')),
                         Binding::any_modifiers(Action::ResultPrevPage, Key::Char('[')),
@@ -387,15 +341,6 @@ fn rows(pane: BrowsePane) -> Vec<Row> {
         }
     }
     rows
-}
-
-fn row(
-    bindings: Vec<Binding>,
-    short: &'static str,
-    description: &'static str,
-    surfaces: &'static [HintSurface],
-) -> Row {
-    Row::new(bindings, short, description, surfaces)
 }
 
 #[derive(Clone, Copy)]
@@ -447,7 +392,7 @@ fn navigation(pane: BrowsePane) -> Vec<Row> {
     };
     let navigation = &[HintSurface::Navigation];
     vec![
-        row(
+        Row::new(
             vec![
                 navigate(Down, NavigationKey::Down),
                 navigate(Up, NavigationKey::Up),
@@ -456,7 +401,7 @@ fn navigation(pane: BrowsePane) -> Vec<Row> {
             "Move down/up",
             navigation,
         ),
-        row(
+        Row::new(
             vec![
                 navigate(Left, NavigationKey::Left),
                 navigate(Right, NavigationKey::Right),
@@ -465,7 +410,7 @@ fn navigation(pane: BrowsePane) -> Vec<Row> {
             "Move left/right",
             navigation,
         ),
-        row(
+        Row::new(
             vec![
                 navigate(First, NavigationKey::First),
                 navigate(Last, NavigationKey::Last),
@@ -474,7 +419,7 @@ fn navigation(pane: BrowsePane) -> Vec<Row> {
             "First/last item",
             navigation,
         ),
-        row(
+        Row::new(
             vec![
                 navigate(Top, NavigationKey::Top),
                 navigate(Middle, NavigationKey::Middle),
@@ -488,7 +433,7 @@ fn navigation(pane: BrowsePane) -> Vec<Row> {
                 navigation
             },
         ),
-        row(
+        Row::new(
             vec![
                 bind(HalfDown, &[KeyCombo::ctrl(Key::Char('d'))]),
                 bind(HalfUp, &[KeyCombo::ctrl(Key::Char('u'))]),
@@ -497,7 +442,7 @@ fn navigation(pane: BrowsePane) -> Vec<Row> {
             "Scroll half page down/up",
             navigation,
         ),
-        row(
+        Row::new(
             vec![
                 bind(
                     PageDown,
@@ -515,7 +460,7 @@ fn navigation(pane: BrowsePane) -> Vec<Row> {
             "Scroll full page down/up",
             navigation,
         ),
-        row(
+        Row::new(
             vec![
                 seq(CenterCursor, 'z'),
                 seq(TopCursor, 't'),
@@ -608,7 +553,7 @@ fn navigation_action(pane: BrowsePane, movement: Movement) -> Option<Action> {
 }
 
 pub(super) fn active_rows(context: &KeyContext) -> &'static [Row] {
-    match context.browse_pane {
+    match context.browse.pane {
         BrowsePane::Explorer => &EXPLORER,
         BrowsePane::Inspector => &INSPECTOR,
         BrowsePane::ResultScroll => &RESULT_SCROLL,
@@ -635,7 +580,7 @@ pub fn browse_shortcut(shortcut: BrowseShortcut, context: &KeyContext) -> Option
                     matches!(action, Action::OpenModal(ModalKind::ConnectionSelector))
                 }
                 BrowseShortcut::ErrorDetails => {
-                    matches!(action, Action::ConfirmSelection) && context.browse_connection_error
+                    matches!(action, Action::ConfirmSelection) && context.browse.connection_error
                 }
             };
             matches.then_some(hint.key)

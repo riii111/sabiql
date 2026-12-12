@@ -13,6 +13,7 @@ use ratatui::style::Modifier;
 
 use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::connection::setup::ConnectionField;
+use sabiql_app::model::shared::render_output::PaneAreas;
 use sabiql_app::model::shared::text_input::TextInputState;
 use sabiql_app::update::action::{Action, ModalKind};
 use sabiql_app::update::reducer::reduce;
@@ -107,15 +108,42 @@ pub fn render_and_get_buffer_at_with_theme(
     now: Instant,
     theme: &ThemePalette,
 ) -> Buffer {
+    draw(terminal, state, now, theme);
+    terminal.backend().buffer().clone()
+}
+
+fn draw(
+    terminal: &mut Terminal<TestBackend>,
+    state: &mut AppState,
+    now: Instant,
+    theme: &ThemePalette,
+) -> PaneAreas {
+    let mut areas = PaneAreas::default();
     terminal
         .draw(|frame| {
             let output =
                 MainLayout::render_with_theme(frame, state, Some(FIXED_TIME_MS), now, theme);
+            areas = output.browse.pane_areas;
             state.apply_render_output(output);
         })
         .unwrap();
+    areas
+}
 
-    terminal.backend().buffer().clone()
+pub fn render_inspector_to_string(
+    terminal: &mut Terminal<TestBackend>,
+    state: &mut AppState,
+) -> String {
+    let pane = draw(
+        terminal,
+        state,
+        test_instant(),
+        palette_for(state.ui.theme_id),
+    )
+    .inspector
+    .expect("expected a visible inspector");
+    let area = Rect::new(pane.x, pane.y, pane.width, pane.height);
+    trim_line_endings(&area_to_string(terminal.backend().buffer(), area))
 }
 
 pub fn render_to_string(terminal: &mut Terminal<TestBackend>, state: &mut AppState) -> String {
@@ -162,6 +190,14 @@ pub fn render_footer_to_string(
         .nth_back(1)
         .expect("footer above command line");
     area_to_string(&buffer, footer).trim_end().to_string()
+}
+
+pub fn trim_line_endings(output: &str) -> String {
+    output
+        .lines()
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn area_to_string(buffer: &Buffer, area: Rect) -> String {

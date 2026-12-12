@@ -75,20 +75,8 @@ fn explain_executes_inner_statement(lower: &str, chars: &[(usize, char)]) -> Opt
     while i < chars.len() {
         let (byte_pos, ch) = chars[i];
 
-        if let Some(next_i) = skip_line_comment(chars, i, ch) {
+        if let Some(next_i) = skip_comment_or_string(chars, i, ch, &mut in_string) {
             i = next_i;
-            continue;
-        }
-        if let Some(next_i) = skip_block_comment(chars, i, ch) {
-            i = next_i;
-            continue;
-        }
-        if let Some(next_i) = advance_single_quote(chars, i, ch, &mut in_string) {
-            i = next_i;
-            continue;
-        }
-        if in_string {
-            i += 1;
             continue;
         }
         if let Some(next_i) = skip_double_quoted_identifier(chars, i, ch) {
@@ -299,20 +287,8 @@ fn matching_close_paren(
     let mut in_string = false;
     while cursor < chars.len() && chars[cursor].0 < end_byte {
         let (byte_pos, ch) = chars[cursor];
-        if let Some(next) = skip_line_comment(chars, cursor, ch) {
+        if let Some(next) = skip_comment_or_string(chars, cursor, ch, &mut in_string) {
             cursor = next;
-            continue;
-        }
-        if let Some(next) = skip_block_comment(chars, cursor, ch) {
-            cursor = next;
-            continue;
-        }
-        if let Some(next) = advance_single_quote(chars, cursor, ch, &mut in_string) {
-            cursor = next;
-            continue;
-        }
-        if in_string {
-            cursor += 1;
             continue;
         }
         if let Some(next) = skip_double_quoted_identifier(chars, cursor, ch) {
@@ -345,6 +321,18 @@ pub fn extract_target_name(sql: &str, kind: &StatementKind) -> Option<String> {
         StatementKind::Update { .. } => extract_update_table_name(original_trimmed, &chars),
         _ => None,
     }
+}
+
+fn skip_comment_or_string(
+    chars: &[(usize, char)],
+    i: usize,
+    ch: char,
+    in_string: &mut bool,
+) -> Option<usize> {
+    skip_line_comment(chars, i, ch)
+        .or_else(|| skip_block_comment(chars, i, ch))
+        .or_else(|| advance_single_quote(chars, i, ch, in_string))
+        .or_else(|| (*in_string).then_some(i + 1))
 }
 
 fn skip_quoted_identifier(chars: &[(usize, char)], i: usize, ch: char) -> Option<usize> {
@@ -425,20 +413,8 @@ fn classify_inner(lower: &str, chars: &[(usize, char)]) -> StatementKind {
     while i < chars.len() {
         let (byte_pos, ch) = chars[i];
 
-        if let Some(next_i) = skip_line_comment(chars, i, ch) {
+        if let Some(next_i) = skip_comment_or_string(chars, i, ch, &mut in_string) {
             i = next_i;
-            continue;
-        }
-        if let Some(next_i) = skip_block_comment(chars, i, ch) {
-            i = next_i;
-            continue;
-        }
-        if let Some(next_i) = advance_single_quote(chars, i, ch, &mut in_string) {
-            i = next_i;
-            continue;
-        }
-        if in_string {
-            i += 1;
             continue;
         }
         if let Some(next_i) = skip_quoted_identifier(chars, i, ch) {
@@ -577,20 +553,8 @@ fn scan_for_where(lower: &str, chars: &[(usize, char)], start: usize) -> bool {
     while i < chars.len() {
         let (byte_pos, ch) = chars[i];
 
-        if let Some(next_i) = skip_line_comment(chars, i, ch) {
+        if let Some(next_i) = skip_comment_or_string(chars, i, ch, &mut in_string) {
             i = next_i;
-            continue;
-        }
-        if let Some(next_i) = skip_block_comment(chars, i, ch) {
-            i = next_i;
-            continue;
-        }
-        if let Some(next_i) = advance_single_quote(chars, i, ch, &mut in_string) {
-            i = next_i;
-            continue;
-        }
-        if in_string {
-            i += 1;
             continue;
         }
         if let Some(next_i) = skip_quoted_identifier(chars, i, ch) {
@@ -635,20 +599,8 @@ pub(crate) fn collect_top_level_tokens(
     while i < chars.len() {
         let (byte_pos, ch) = chars[i];
 
-        if let Some(next_i) = skip_line_comment(chars, i, ch) {
+        if let Some(next_i) = skip_comment_or_string(chars, i, ch, &mut in_string) {
             i = next_i;
-            continue;
-        }
-        if let Some(next_i) = skip_block_comment(chars, i, ch) {
-            i = next_i;
-            continue;
-        }
-        if let Some(next_i) = advance_single_quote(chars, i, ch, &mut in_string) {
-            i = next_i;
-            continue;
-        }
-        if in_string {
-            i += 1;
             continue;
         }
 

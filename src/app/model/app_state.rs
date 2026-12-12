@@ -267,24 +267,10 @@ impl AppState {
             self.ui.set_connection_list_pane_height(height);
         }
         if let Some(table) = layouts.table {
-            self.ui
-                .table_picker_mut()
-                .set_pane_height(table.pane_height);
-            self.ui
-                .table_picker_mut()
-                .set_filter_visible_width(table.filter_visible_width);
-            if let Some(count) = table.filtered_item_count {
-                self.ui.table_picker_mut().set_filtered_item_count(count);
-            }
+            self.ui.table_picker_mut().apply_layout(table);
         }
         if let Some(er) = layouts.er {
-            self.ui.er_picker_mut().set_pane_height(er.pane_height);
-            self.ui
-                .er_picker_mut()
-                .set_filter_visible_width(er.filter_visible_width);
-            if let Some(count) = er.filtered_item_count {
-                self.ui.er_picker_mut().set_filtered_item_count(count);
-            }
+            self.ui.er_picker_mut().apply_layout(er);
         }
         if let Some(query_history) = layouts.query_history {
             self.query_history_picker

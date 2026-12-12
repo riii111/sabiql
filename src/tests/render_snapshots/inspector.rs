@@ -1,5 +1,5 @@
 use super::*;
-use harness::table_detail_loaded_state;
+use harness::{render_inspector_to_string, table_detail_loaded_state};
 use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::inspector_tab::InspectorTab;
 use sabiql_domain::{
@@ -36,7 +36,7 @@ fn inspector_columns_narrow_pane_keeps_horizontal_scroll() {
     state.ui.inspector_tab = InspectorTab::Columns;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -58,7 +58,7 @@ fn inspector_columns_narrow_pane_caps_wide_comment() {
     // columns stay visible instead of the comment monopolizing the pane
     state.ui.inspector_horizontal_offset = 1;
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -80,7 +80,7 @@ fn inspector_columns_narrow_pane_right_edge_truncates_cjk_comment() {
     state.focus_pane(FocusedPane::Inspector);
     state.ui.inspector_horizontal_offset = usize::MAX;
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -97,7 +97,7 @@ fn inspector_columns_marks_read_only_generated_columns() {
     state.ui.inspector_tab = InspectorTab::Columns;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = trim_line_endings(&render_to_string(&mut terminal, &mut state));
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -123,7 +123,7 @@ fn inspector_columns_shows_mysql_column_metadata() {
     state.ui.inspector_tab = InspectorTab::Columns;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = trim_line_endings(&render_to_string(&mut terminal, &mut state));
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -136,7 +136,7 @@ fn inspector_indexes_tab_with_data() {
     state.ui.inspector_tab = InspectorTab::Indexes;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -165,7 +165,7 @@ fn inspector_indexes_tab_for_mysql_hides_unsupported_partial_column() {
     state.ui.inspector_tab = InspectorTab::Indexes;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = trim_line_endings(&render_to_string(&mut terminal, &mut state));
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -188,7 +188,7 @@ fn inspector_indexes_tab_for_sqlite_hides_unknown_type() {
     state.ui.inspector_tab = InspectorTab::Indexes;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = trim_line_endings(&render_to_string(&mut terminal, &mut state));
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -240,7 +240,7 @@ fn inspector_indexes_tab_shows_sqlite_index_definitions() {
         .collect();
     let mut state = sqlite_indexes_state(table.indexes[0].clone());
     let mut terminal = create_test_terminal();
-    let output = trim_line_endings(&render_to_string(&mut terminal, &mut state));
+    let output = render_inspector_to_string(&mut terminal, &mut state);
     insta::assert_snapshot!(
         "inspector_indexes_tab_shows_sqlite_partial_index_definition",
         output
@@ -248,7 +248,7 @@ fn inspector_indexes_tab_shows_sqlite_index_definitions() {
 
     let _ = state.session.set_table_detail(table, 0);
     let mut terminal = create_test_terminal_sized(240, 40);
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     let header = output
         .lines()
@@ -264,9 +264,8 @@ fn inspector_indexes_tab_shows_sqlite_index_definitions() {
             .split_once("CREATE INDEX")
             .unwrap()
             .0
-            .rsplit_once("││")
+            .strip_prefix('│')
             .unwrap()
-            .1
             .split_whitespace()
             .collect::<Vec<_>>();
         if partial {
@@ -285,7 +284,7 @@ fn inspector_foreign_keys_tab_with_data() {
     state.ui.inspector_tab = InspectorTab::ForeignKeys;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -312,7 +311,7 @@ fn inspector_foreign_keys_tab_marks_unresolved_reference() {
     state.ui.inspector_tab = InspectorTab::ForeignKeys;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -325,7 +324,7 @@ fn inspector_triggers_tab_with_data() {
     state.ui.inspector_tab = InspectorTab::Triggers;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -341,7 +340,7 @@ fn inspector_triggers_tab_empty() {
     state.ui.inspector_tab = InspectorTab::Triggers;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -354,7 +353,7 @@ fn inspector_info_tab_shows_owner_and_comment() {
     state.ui.inspector_tab = InspectorTab::Info;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -372,7 +371,7 @@ fn inspector_info_tab_with_no_metadata() {
     state.ui.inspector_tab = InspectorTab::Info;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -396,7 +395,7 @@ fn inspector_info_tab_for_sqlite_hides_postgres_only_fields() {
     state.ui.inspector_tab = InspectorTab::Info;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = trim_line_endings(&render_to_string(&mut terminal, &mut state));
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -417,7 +416,7 @@ fn inspector_info_tab_for_mysql_hides_schema_field() {
     state.ui.inspector_tab = InspectorTab::Info;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = trim_line_endings(&render_to_string(&mut terminal, &mut state));
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -443,7 +442,7 @@ fn inspector_info_tab_for_mysql_shows_storage_attributes() {
     state.ui.inspector_tab = InspectorTab::Info;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = trim_line_endings(&render_to_string(&mut terminal, &mut state));
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -467,7 +466,7 @@ fn inspector_ddl_tab_uses_source_ddl() {
     state.ui.inspector_tab = InspectorTab::Ddl;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = trim_line_endings(&harness::render_to_string(&mut terminal, &mut state));
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -498,7 +497,7 @@ fn inspector_info_tab_for_sqlite_shows_table_kind_fields() {
     state.ui.inspector_tab = InspectorTab::Info;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = trim_line_endings(&render_to_string(&mut terminal, &mut state));
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -524,7 +523,7 @@ fn inspector_info_tab_for_sqlite_shows_view_kind() {
     state.ui.inspector_tab = InspectorTab::Info;
     state.focus_pane(FocusedPane::Inspector);
 
-    let output = trim_line_endings(&render_to_string(&mut terminal, &mut state));
+    let output = render_inspector_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -549,7 +548,7 @@ fn nerd_font_marks_columns_and_keys_in_the_schema_browser() {
     harness::with_current_result(&mut state);
     let mut terminal = create_test_terminal_sized(120, 25);
 
-    let output = trim_line_endings(&render_to_string(&mut terminal, &mut state));
+    let output = harness::trim_line_endings(&render_to_string(&mut terminal, &mut state));
 
     insta::assert_snapshot!(output);
 }

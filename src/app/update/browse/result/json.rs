@@ -597,8 +597,10 @@ mod tests {
             assert_eq!(state.json_detail.editor().cursor_to_position(), (0, 3));
         }
 
-        #[test]
-        fn enter_edit_blocks_read_only_column() {
+        #[rstest]
+        #[case::insert(Action::JsonEnterEdit)]
+        #[case::append(Action::JsonAppendInsert)]
+        fn generated_column_rejects_edit(#[case] action: Action) {
             let mut state = state_with_json_cell();
             state.session.set_table_detail_raw(Some(Table {
                 columns: vec![
@@ -615,35 +617,7 @@ mod tests {
             }));
             open_detail(&mut state);
 
-            route(&mut state, Action::JsonEnterEdit, Instant::now());
-
-            assert_eq!(state.input_mode(), InputMode::JsonDetail);
-            assert!(!state.json_detail.search().is_active());
-            assert_eq!(
-                state.messages.last_error.as_deref(),
-                Some("Read-only column cannot be edited: settings (generated)")
-            );
-        }
-
-        #[test]
-        fn append_insert_blocks_read_only_column() {
-            let mut state = state_with_json_cell();
-            state.session.set_table_detail_raw(Some(Table {
-                columns: vec![
-                    Column {
-                        attributes: ColumnAttributes::PRIMARY_KEY | ColumnAttributes::UNIQUE,
-                        ..test_support::column::test_nullable_column("id", "integer", 1)
-                    },
-                    Column {
-                        attributes: ColumnAttributes::READ_ONLY | ColumnAttributes::GENERATED,
-                        ..test_support::column::test_nullable_column("settings", "jsonb", 2)
-                    },
-                ],
-                ..json_table()
-            }));
-            open_detail(&mut state);
-
-            route(&mut state, Action::JsonAppendInsert, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::JsonDetail);
             assert!(!state.json_detail.search().is_active());
@@ -733,26 +707,16 @@ mod tests {
             assert_eq!(state.ui.key_sequence.pending_prefix(), None);
         }
 
-        #[test]
-        fn enter_edit_blocked_in_read_only_mode() {
-            let mut state = state_with_json_cell();
-            open_detail(&mut state);
-            state.session.enable_read_only();
-
-            route(&mut state, Action::JsonEnterEdit, Instant::now());
-
-            assert_eq!(state.input_mode(), InputMode::JsonDetail);
-            assert!(state.messages.last_error.is_some());
-        }
-
-        #[test]
-        fn append_insert_blocked_in_read_only_mode() {
+        #[rstest]
+        #[case::insert(Action::JsonEnterEdit)]
+        #[case::append(Action::JsonAppendInsert)]
+        fn read_only_mode_rejects_edit_without_moving_cursor(#[case] action: Action) {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
             state.session.enable_read_only();
             let cursor_before = state.json_detail.editor().cursor();
 
-            route(&mut state, Action::JsonAppendInsert, Instant::now());
+            route(&mut state, action, Instant::now());
 
             assert_eq!(state.input_mode(), InputMode::JsonDetail);
             assert_eq!(state.json_detail.editor().cursor(), cursor_before);

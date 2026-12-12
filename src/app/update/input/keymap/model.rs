@@ -57,7 +57,12 @@ pub(super) struct Row {
     pub surfaces: Vec<HintSurface>,
 }
 
-type DynamicLabel = fn(&KeyContext) -> (&'static str, &'static str);
+#[derive(Clone, Copy)]
+pub(super) struct DynamicLabel {
+    pub when: fn(&KeyContext) -> bool,
+    pub short: &'static str,
+    pub description: &'static str,
+}
 
 impl Row {
     pub(super) fn new(
@@ -438,11 +443,11 @@ pub(super) fn retained_hint(row: &Row, context: &KeyContext, surface: HintSurfac
     display_hint(row, context, surface, &triggers)
 }
 
-pub(super) fn row_action(row: &Row) -> Option<Action> {
+pub(super) fn row_action(row: &Row) -> Option<&Action> {
     row.bindings
         .iter()
         .find_map(|binding| match &binding.output {
-            Output::Action(action) => Some(action.clone()),
+            Output::Action(action) => Some(action),
             _ => None,
         })
 }
@@ -474,7 +479,10 @@ fn display_hint(
     };
     let (short, description) = row
         .dynamic_label
-        .map_or((row.short, row.description), |label| label(context));
+        .filter(|label| (label.when)(context))
+        .map_or((row.short, row.description), |label| {
+            (label.short, label.description)
+        });
     Hint {
         key,
         short,
