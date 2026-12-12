@@ -269,43 +269,42 @@ mod tests {
             state
         }
 
-        #[test]
-        fn reload_during_switch_preserves_probe_until_success() {
-            let mut state = active_mysql_state();
-            let target = mysql_target("mysql-b", "b");
-            let probe_effects = switch_connection(&mut state, target.clone());
-            let probe_run_id = probe_effects
+        fn assert_reload_blocked_during_probe(state: &mut AppState, effects: &[Effect]) -> u64 {
+            let run_id = effects
                 .iter()
                 .find_map(|effect| match effect {
                     Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
                     _ => None,
                 })
-                .expect("switch should include the probe run");
+                .expect("expected a MySQL connection probe");
 
-            let reload_effects = reduce_app(
-                &mut state,
-                Action::ReloadMetadata,
-                std::time::Instant::now(),
-            );
+            let reload = reduce_app(state, Action::ReloadMetadata, std::time::Instant::now());
 
-            assert!(reload_effects.is_empty());
+            assert!(reload.is_empty());
             assert_eq!(
                 state
                     .session
                     .pending_mysql_connection_probe()
                     .map(|pending| pending.run_id),
-                Some(probe_run_id)
+                Some(run_id)
             );
             assert_eq!(
                 state.messages.last_error(),
                 Some("Connection switch in progress")
             );
+            run_id
+        }
 
+        fn assert_reload_resumes_after_success(
+            state: &mut AppState,
+            target: &ConnectionTarget,
+            run_id: u64,
+        ) {
             let completion_effects = reduce_app(
-                &mut state,
+                state,
                 Action::MySqlConnectionProbed {
                     target: target.clone(),
-                    run_id: probe_run_id,
+                    run_id,
                     outcome: Ok(0),
                 },
                 std::time::Instant::now(),
@@ -318,15 +317,22 @@ mod tests {
                 Effect::FetchMetadata { endpoint, .. } if endpoint == &target.endpoint
             )));
 
-            let reload_effects = reduce_app(
-                &mut state,
-                Action::ReloadMetadata,
-                std::time::Instant::now(),
-            );
+            let reload_effects =
+                reduce_app(state, Action::ReloadMetadata, std::time::Instant::now());
             assert!(reload_effects.iter().any(|effect| matches!(
                 effect,
                 Effect::FetchMetadata { endpoint, .. } if endpoint == &target.endpoint
             )));
+        }
+
+        #[test]
+        fn reload_during_switch_preserves_probe_until_success() {
+            let mut state = active_mysql_state();
+            let target = mysql_target("mysql-b", "b");
+            let probe_effects = switch_connection(&mut state, target.clone());
+
+            let run_id = assert_reload_blocked_during_probe(&mut state, &probe_effects);
+            assert_reload_resumes_after_success(&mut state, &target, run_id);
         }
 
         #[test]
@@ -342,59 +348,9 @@ mod tests {
             ));
 
             let retry_effects = reduce(&mut state, &Action::RetryConnection);
-            let retry_run_id = retry_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .expect("retry should start a MySQL probe");
 
-            let reload_effects = reduce_app(
-                &mut state,
-                Action::ReloadMetadata,
-                std::time::Instant::now(),
-            );
-
-            assert!(reload_effects.is_empty());
-            assert_eq!(
-                state
-                    .session
-                    .pending_mysql_connection_probe()
-                    .map(|pending| pending.run_id),
-                Some(retry_run_id)
-            );
-
-            assert_eq!(
-                state.messages.last_error(),
-                Some("Connection switch in progress")
-            );
-
-            let completion_effects = reduce_app(
-                &mut state,
-                Action::MySqlConnectionProbed {
-                    target: target.clone(),
-                    run_id: retry_run_id,
-                    outcome: Ok(0),
-                },
-                std::time::Instant::now(),
-            );
-
-            assert!(state.session.pending_mysql_connection_probe().is_none());
-            assert!(completion_effects.iter().any(|effect| matches!(
-                effect,
-                Effect::FetchMetadata { endpoint, .. } if endpoint == &target.endpoint
-            )));
-
-            let reload_effects = reduce_app(
-                &mut state,
-                Action::ReloadMetadata,
-                std::time::Instant::now(),
-            );
-            assert!(reload_effects.iter().any(|effect| matches!(
-                effect,
-                Effect::FetchMetadata { endpoint, .. } if endpoint == &target.endpoint
-            )));
+            let run_id = assert_reload_blocked_during_probe(&mut state, &retry_effects);
+            assert_reload_resumes_after_success(&mut state, &target, run_id);
         }
 
         #[test]
@@ -402,21 +358,8 @@ mod tests {
             let mut state = active_mysql_state();
             let target = mysql_target("mysql-b", "b");
             let probe_effects = switch_connection(&mut state, target.clone());
-            let probe_run_id = probe_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .expect("switch should include the probe run");
 
-            let reload_effects = reduce_app(
-                &mut state,
-                Action::ReloadMetadata,
-                std::time::Instant::now(),
-            );
-
-            assert!(reload_effects.is_empty());
+            let probe_run_id = assert_reload_blocked_during_probe(&mut state, &probe_effects);
             let failure_effects = reduce_app(
                 &mut state,
                 Action::MySqlConnectionProbed {
