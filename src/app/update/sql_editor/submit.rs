@@ -3,12 +3,12 @@ use std::time::Instant;
 use crate::cmd::effect::Effect;
 use crate::domain::DatabaseType;
 use crate::model::app_state::AppState;
+use crate::model::sql_editor::modal::ConfirmationNotice;
 use crate::policy::write::sql_risk::{
     ConfirmationType, MultiStatementDecision, SqlRiskDecision,
     evaluate_multi_statement_for_database_with_context,
     evaluate_mysql_multi_statement_with_lower_case_table_names,
 };
-use crate::policy::write::write_guardrails::AdhocRiskDecision;
 use crate::update::helpers::reject_pending_mysql_connection_probe;
 
 use super::helpers::start_adhoc_if_connected;
@@ -70,18 +70,18 @@ fn handle_allowed_query(
         return vec![];
     }
 
+    let notice = ConfirmationNotice {
+        reason: risk.confirmation_reason,
+        executes_analyze: risk.executes_analyze,
+    };
     match risk.confirmation {
         ConfirmationType::Immediate => start_adhoc_if_connected(state, query, now),
-        ConfirmationType::Acknowledge { reason, label } => {
-            state.sql_modal.begin_confirming_risk(reason, label);
+        ConfirmationType::Acknowledge { .. } => {
+            state.sql_modal.begin_confirming_risk(notice);
             vec![]
         }
-        ConfirmationType::TableNameInput { target, label } => {
-            let decision = AdhocRiskDecision {
-                risk_level: risk.risk_level,
-                label,
-            };
-            state.sql_modal.begin_confirming_high(decision, target);
+        ConfirmationType::TableNameInput { target, .. } => {
+            state.sql_modal.begin_confirming_high(target, notice);
             vec![]
         }
     }

@@ -40,6 +40,7 @@ pub struct MySqlStatement {
     sql: String,
     kind: MySqlStatementKind,
     on_duplicate_key_update: bool,
+    may_limit_rows: bool,
     target: Option<String>,
     target_database: Option<String>,
 }
@@ -55,6 +56,10 @@ impl MySqlStatement {
 
     pub fn has_on_duplicate_key_update(&self) -> bool {
         self.on_duplicate_key_update
+    }
+
+    pub fn may_limit_rows(&self) -> bool {
+        self.may_limit_rows
     }
 
     pub fn target(&self) -> Option<&str> {
@@ -90,6 +95,10 @@ pub fn classify_mysql_statement(sql: &str) -> Result<MySqlStatement, MySqlLexErr
         sql: sql.to_string(),
         on_duplicate_key_update: matches!(kind, MySqlStatementKind::Insert)
             && classifier::has_on_duplicate_key_update(&tokens),
+        may_limit_rows: tokens.iter().any(|token| {
+            token.depth == 0
+                && matches!(&token.kind, TokenKind::Word(word) if matches!(word.as_str(), "LIMIT" | "PARTITION"))
+        }),
         kind,
         target,
         target_database,

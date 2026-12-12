@@ -38,7 +38,7 @@ pub fn classify(sql: &str) -> StatementKind {
     classify_inner(&lower, &chars)
 }
 
-fn executed_data_modifying_cte_kind(sql: &str) -> Option<StatementKind> {
+pub(crate) fn executed_data_modifying_cte_kind(sql: &str) -> Option<StatementKind> {
     let trimmed = sql.trim();
     let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
     let tokens = collect_top_level_tokens(trimmed, &chars);

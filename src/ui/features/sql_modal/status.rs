@@ -9,14 +9,33 @@ use crate::app::model::shared::text_input::TextInputState;
 use crate::app::model::sql_editor::modal::{
     AdhocSuccessSnapshot, HIGH_RISK_INPUT_VISIBLE_WIDTH, SqlModalStatus,
 };
-use crate::app::policy::write::sql_risk::AcknowledgeReason;
-use crate::app::policy::write::write_guardrails::AdhocRiskDecision;
+use crate::app::policy::write::sql_risk::ConfirmationReason;
 use crate::domain::{CommandTag, DatabaseDiagnostic, DiagnosticLevel};
 use crate::primitives::atoms::{spinner_char, text_cursor_spans};
 use crate::primitives::utils::text_utils::{truncate_to_width_with, wrapped_line_count};
 use crate::theme::ThemePalette;
 
 pub(super) fn status_height(state: &AppState, width: u16) -> u16 {
+    if matches!(
+        state.sql_modal.status(),
+        SqlModalStatus::ConfirmingHigh { .. } | SqlModalStatus::ConfirmingRisk { .. }
+    ) {
+        let warnings = super::confirmation::messages(
+            state.sql_modal.confirmation_reason(),
+            state.sql_modal.confirmation_executes_analyze(),
+        )
+        .iter()
+        .map(|message| wrapped_line_count(&format!("⚠ {message}"), width))
+        .sum::<u16>();
+        return if matches!(
+            state.sql_modal.status(),
+            SqlModalStatus::ConfirmingHigh { .. }
+        ) {
+            warnings.max(2).saturating_add(1)
+        } else {
+            warnings.max(3)
+        };
+    }
     let SqlModalStatus::Success(snapshot) = state.sql_modal.status() else {
         return 1;
     };
@@ -36,17 +55,29 @@ pub(super) fn status_height(state: &AppState, width: u16) -> u16 {
 
 pub(super) fn render_status(frame: &mut Frame, area: Rect, state: &AppState, theme: &ThemePalette) {
     if let SqlModalStatus::ConfirmingHigh {
-        decision,
-        input,
-        target_name,
+        input, target_name, ..
     } = state.sql_modal.status()
     {
-        render_confirming_high_status(frame, area, decision, input, target_name, theme);
+        render_confirming_high_status(
+            frame,
+            area,
+            state.sql_modal.confirmation_reason(),
+            state.sql_modal.confirmation_executes_analyze(),
+            input,
+            target_name,
+            theme,
+        );
         return;
     }
 
-    if let SqlModalStatus::ConfirmingRisk { reason, label } = state.sql_modal.status() {
-        render_confirming_risk_status(frame, area, reason, label, theme);
+    if let SqlModalStatus::ConfirmingRisk { .. } = state.sql_modal.status() {
+        render_confirming_risk_status(
+            frame,
+            area,
+            state.sql_modal.confirmation_reason(),
+            state.sql_modal.confirmation_executes_analyze(),
+            theme,
+        );
         return;
     }
 
@@ -161,7 +192,8 @@ pub(super) fn render_status(frame: &mut Frame, area: Rect, state: &AppState, the
 fn render_confirming_high_status(
     frame: &mut Frame,
     area: Rect,
-    decision: &AdhocRiskDecision,
+    reason: ConfirmationReason,
+    executes_analyze: bool,
     input: &TextInputState,
     name: &str,
     theme: &ThemePalette,
@@ -169,19 +201,10 @@ fn render_confirming_high_status(
     let error_style = Style::default().fg(theme.semantic.status.error);
 
     let is_match = input.content() == name;
-    let warning_text = format!("\u{26a0} HIGH RISK  {}", decision.label);
-    let blocked_label = "Enter blocked";
-    let mut line1_spans = vec![Span::styled(warning_text.clone(), error_style)];
-    if !is_match {
-        let used = (warning_text.len() + blocked_label.len()) as u16;
-        let padding = area.width.saturating_sub(used).max(2);
-        line1_spans.push(Span::raw(" ".repeat(padding as usize)));
-        line1_spans.push(Span::styled(
-            blocked_label,
-            Style::default().fg(theme.semantic.text.muted),
-        ));
-    }
-    let line1 = Line::from(line1_spans);
+    let warning_lines: Vec<_> = super::confirmation::messages(reason, executes_analyze)
+        .into_iter()
+        .map(|message| Line::styled(format!("⚠ {message}"), error_style))
+        .collect();
 
     let prompt_fixed_len = "Confirm \"\": > ".len();
     let max_name_display =
@@ -209,46 +232,32 @@ fn render_confirming_high_status(
     }
     let line2 = Line::from(line2_spans);
 
-    let paragraph = Paragraph::new(vec![line1, line2]);
-    frame.render_widget(paragraph, area);
+    let [warning_area, prompt_area] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+    frame.render_widget(
+        Paragraph::new(warning_lines).wrap(Wrap { trim: false }),
+        warning_area,
+    );
+    frame.render_widget(Paragraph::new(line2), prompt_area);
 }
 
 fn render_confirming_risk_status(
     frame: &mut Frame,
     area: Rect,
-    reason: &AcknowledgeReason,
-    label: &str,
+    reason: ConfirmationReason,
+    executes_analyze: bool,
     theme: &ThemePalette,
 ) {
-    let (badge_text, badge_style, explanation) = match reason {
-        AcknowledgeReason::UnknownRisk => (
-            format!("\u{26a0} UNKNOWN RISK  {label}"),
-            Style::default().fg(theme.semantic.status.warning),
-            "sabiql can't assess this statement's risk",
-        ),
-        AcknowledgeReason::TargetNameUnavailable => (
-            format!("\u{26a0} HIGH RISK  {label}"),
-            Style::default().fg(theme.semantic.status.error),
-            "Can't identify target name \u{2014} review before executing",
-        ),
-        AcknowledgeReason::NonAtomicTransaction => (
-            "\u{26a0} NON-ATOMIC  SQLite transaction".to_string(),
-            Style::default().fg(theme.semantic.status.warning),
-            "SQLite must run this script without an automatic transaction",
-        ),
-        AcknowledgeReason::AnalyzeExecution => (
-            format!("\u{26a0} LOW RISK  {label}"),
-            Style::default().fg(theme.semantic.status.warning),
-            "EXPLAIN ANALYZE will execute this read-only statement",
-        ),
-    };
-
-    let line1 = Line::from(Span::styled(badge_text, badge_style));
-    let line2 = Line::from(Span::styled(
-        explanation,
-        Style::default().fg(theme.semantic.text.muted),
-    ));
-    frame.render_widget(Paragraph::new(vec![line1, line2]), area);
+    let lines: Vec<_> = super::confirmation::messages(reason, executes_analyze)
+        .into_iter()
+        .map(|message| {
+            Line::styled(
+                format!("⚠ {message}"),
+                Style::default().fg(theme.semantic.status.warning),
+            )
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
 fn success_status_message(snapshot: &AdhocSuccessSnapshot) -> String {

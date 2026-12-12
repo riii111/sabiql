@@ -1,3 +1,4 @@
+use crate::model::sql_editor::modal::ConfirmationNotice;
 use crate::test_support::endpoint;
 use std::sync::Arc;
 use std::time::Instant;
@@ -9,7 +10,6 @@ use crate::model::connection::setup::ConnectionField;
 use crate::model::shared::detail_view::ReadOnlyDetailState;
 use crate::model::shared::input_mode::InputMode;
 use crate::model::sql_editor::modal::SqlModalStatus;
-use crate::policy::write::write_guardrails::{AdhocRiskDecision, RiskLevel};
 use crate::update::action::DetailTarget;
 use crate::update::action::SearchStep;
 use crate::update::action::{Action, CursorMove, InputTarget, ModalKind, TextKillDirection};
@@ -189,13 +189,9 @@ fn state_for(target: InputTarget) -> AppState {
         }
         InputTarget::SqlModalHighRisk => {
             state.modal.set_mode(InputMode::SqlModal);
-            state.sql_modal.begin_confirming_high(
-                AdhocRiskDecision {
-                    risk_level: RiskLevel::High,
-                    label: "DROP",
-                },
-                "users".to_string(),
-            );
+            state
+                .sql_modal
+                .begin_confirming_high("users".to_string(), ConfirmationNotice::default());
             type_text(&mut state, target, "ab cd");
         }
         InputTarget::SqlModalAnalyzeHighRisk => {
@@ -203,6 +199,7 @@ fn state_for(target: InputTarget) -> AppState {
             state.sql_modal.begin_confirming_analyze_high(
                 "EXPLAIN ANALYZE DELETE FROM users".to_string(),
                 "users".to_string(),
+                ConfirmationNotice::default(),
             );
             type_text(&mut state, target, "ab cd");
         }

@@ -13,9 +13,10 @@ mod tests {
     use crate::model::app_state::AppState;
     use crate::model::browse::query_execution::PostDeleteRowSelection;
     use crate::model::shared::input_mode::InputMode;
-    use crate::model::sql_editor::modal::{AdhocSuccessSnapshot, SqlModalStatus, SqlModalTab};
-    use crate::policy::write::sql_risk::AcknowledgeReason;
-    use crate::policy::write::write_guardrails::{AdhocRiskDecision, RiskLevel};
+    use crate::model::sql_editor::modal::{
+        AdhocSuccessSnapshot, ConfirmationNotice, SqlModalStatus, SqlModalTab,
+    };
+    use crate::policy::write::sql_risk::ConfirmationReason;
     use crate::ports::inbound::InputEvent;
     use crate::test_support::endpoint;
     use crate::update::action::{Action, CursorMove, InputTarget, ModalKind};
@@ -126,13 +127,9 @@ mod tests {
                 .sql_modal
                 .editor
                 .set_content("DROP TABLE users".to_string());
-            state.sql_modal.begin_confirming_high(
-                AdhocRiskDecision {
-                    risk_level: RiskLevel::High,
-                    label: "DROP",
-                },
-                "users".to_string(),
-            );
+            state
+                .sql_modal
+                .begin_confirming_high("users".to_string(), ConfirmationNotice::default());
 
             paste_event(&mut state, "injected");
 
@@ -204,13 +201,9 @@ mod tests {
         fn confirming_high_state(content: &str, target: &str) -> AppState {
             let mut state = sql_modal_state();
             state.sql_modal.editor.set_content(content.to_string());
-            state.sql_modal.begin_confirming_high(
-                AdhocRiskDecision {
-                    risk_level: RiskLevel::High,
-                    label: "DROP",
-                },
-                target.to_string(),
-            );
+            state
+                .sql_modal
+                .begin_confirming_high(target.to_string(), ConfirmationNotice::default());
             state
         }
 
@@ -289,7 +282,10 @@ mod tests {
             assert!(matches!(
                 state.sql_modal.status(),
                 SqlModalStatus::ConfirmingRisk {
-                    reason: AcknowledgeReason::UnknownRisk,
+                    notice: ConfirmationNotice {
+                        reason: ConfirmationReason::UnknownEffect,
+                        ..
+                    },
                     ..
                 }
             ));
@@ -309,10 +305,37 @@ mod tests {
             assert!(matches!(
                 state.sql_modal.status(),
                 SqlModalStatus::ConfirmingRisk {
-                    reason: AcknowledgeReason::UnknownRisk,
+                    notice: ConfirmationNotice {
+                        reason: ConfirmationReason::UnknownEffect,
+                        ..
+                    },
                     ..
                 }
             ));
+        }
+
+        #[test]
+        fn submit_explain_analyze_retains_execution_and_effect_for_display() {
+            use crate::policy::write::sql_risk::ConfirmationReason;
+
+            let mut state = sql_modal_state();
+            state
+                .sql_modal
+                .editor
+                .set_content("EXPLAIN ANALYZE DELETE FROM users".to_string());
+            test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
+
+            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+
+            assert!(matches!(
+                state.sql_modal.status(),
+                SqlModalStatus::ConfirmingHigh { .. }
+            ));
+            assert!(state.sql_modal.confirmation_executes_analyze());
+            assert_eq!(
+                state.sql_modal.confirmation_reason(),
+                ConfirmationReason::DeleteAllRows
+            );
         }
 
         #[test]
@@ -329,7 +352,10 @@ mod tests {
             assert!(matches!(
                 state.sql_modal.status(),
                 SqlModalStatus::ConfirmingRisk {
-                    reason: AcknowledgeReason::TargetNameUnavailable,
+                    notice: ConfirmationNotice {
+                        reason: ConfirmationReason::DropTable,
+                        ..
+                    },
                     ..
                 }
             ));
@@ -348,7 +374,10 @@ mod tests {
             assert!(matches!(
                 state.sql_modal.status(),
                 SqlModalStatus::ConfirmingRisk {
-                    reason: AcknowledgeReason::NonAtomicTransaction,
+                    notice: ConfirmationNotice {
+                        reason: ConfirmationReason::NonAtomic,
+                        ..
+                    },
                     ..
                 }
             ));
@@ -715,7 +744,7 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             state
                 .sql_modal
-                .begin_confirming_risk(AcknowledgeReason::UnknownRisk, "DO".to_string());
+                .begin_confirming_risk(ConfirmationNotice::default());
             state
         }
 
@@ -811,8 +840,7 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingHigh { decision, .. }
-                    if decision.risk_level == RiskLevel::High
+                SqlModalStatus::ConfirmingHigh { .. }
             ));
         }
     }

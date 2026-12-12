@@ -13,7 +13,7 @@ use crate::app::model::shared::flash_timer::FlashId;
 use crate::app::model::shared::render_output::ExplainViewport;
 use crate::app::model::shared::text_input::TextInputState;
 use crate::app::model::sql_editor::modal::{HIGH_RISK_INPUT_VISIBLE_WIDTH, SqlModalStatus};
-use crate::app::policy::write::sql_risk::AcknowledgeReason;
+use crate::app::policy::write::sql_risk::ConfirmationReason;
 use crate::app::policy::{FeaturePolicy, FeatureRequirement};
 use crate::app::update::input::keymap::{HintSurface, KeyContext, sql_view_hints};
 use crate::domain::DatabaseType;
@@ -47,15 +47,28 @@ pub(super) fn render(
         query,
         input,
         target_name,
+        ..
     } = state.sql_modal.status()
     {
-        let lines = build_analyze_confirm_lines(area, query, input, target_name, theme);
+        let lines = build_analyze_confirm_lines(
+            area,
+            query,
+            input,
+            target_name,
+            state.sql_modal.confirmation_reason(),
+            theme,
+        );
         render_scrolled(frame, area, lines, state.explain.confirm_scroll_offset());
         return None;
     }
 
-    if let SqlModalStatus::ConfirmingAnalyzeRisk { query, reason } = state.sql_modal.status() {
-        let lines = build_analyze_acknowledge_lines(area, query, reason, theme);
+    if let SqlModalStatus::ConfirmingAnalyzeRisk { query, .. } = state.sql_modal.status() {
+        let lines = build_analyze_acknowledge_lines(
+            area,
+            query,
+            state.sql_modal.confirmation_reason(),
+            theme,
+        );
         render_scrolled(frame, area, lines, state.explain.confirm_scroll_offset());
         return None;
     }
@@ -219,6 +232,7 @@ fn build_analyze_confirm_lines<'a>(
     query: &'a str,
     input: &'a TextInputState,
     name: &'a str,
+    reason: ConfirmationReason,
     theme: &ThemePalette,
 ) -> Vec<Line<'a>> {
     let mut lines = Vec::new();
@@ -238,14 +252,12 @@ fn build_analyze_confirm_lines<'a>(
     lines.push(Line::styled(format!(" {sep}"), theme.modal_border_style()));
     lines.push(Line::raw(""));
 
-    lines.push(Line::from(Span::styled(
-        " This is a destructive statement. EXPLAIN ANALYZE will",
-        header_style,
-    )));
-    lines.push(Line::from(Span::styled(
-        " execute it and data loss may occur.",
-        header_style,
-    )));
+    for message in super::confirmation::messages(reason, true) {
+        lines.push(Line::from(Span::styled(
+            format!(" {message}"),
+            header_style,
+        )));
+    }
     lines.push(Line::raw(""));
 
     let full_query = query;
@@ -284,43 +296,13 @@ fn build_analyze_confirm_lines<'a>(
 fn build_analyze_acknowledge_lines<'a>(
     area: Rect,
     query: &'a str,
-    reason: &AcknowledgeReason,
+    reason: ConfirmationReason,
     theme: &ThemePalette,
 ) -> Vec<Line<'a>> {
     let mut lines = Vec::new();
 
-    let (header_color, explanation) = match reason {
-        AcknowledgeReason::UnknownRisk => (
-            theme.semantic.status.warning,
-            [
-                " sabiql can't assess this statement's risk.",
-                " EXPLAIN ANALYZE will execute it.",
-            ],
-        ),
-        AcknowledgeReason::TargetNameUnavailable => (
-            theme.semantic.status.error,
-            [
-                " This is a destructive statement. EXPLAIN ANALYZE will",
-                " execute it and data loss may occur.",
-            ],
-        ),
-        AcknowledgeReason::NonAtomicTransaction => (
-            theme.semantic.status.warning,
-            [
-                " SQLite must run this script without an automatic",
-                " transaction. EXPLAIN ANALYZE will execute it.",
-            ],
-        ),
-        AcknowledgeReason::AnalyzeExecution => (
-            theme.semantic.status.warning,
-            [
-                " This read-only statement will be executed.",
-                " EXPLAIN ANALYZE will run it and may take time.",
-            ],
-        ),
-    };
     let header_style = Style::default()
-        .fg(header_color)
+        .fg(theme.semantic.status.warning)
         .add_modifier(Modifier::BOLD);
 
     lines.push(Line::raw(""));
@@ -334,13 +316,10 @@ fn build_analyze_acknowledge_lines<'a>(
     lines.push(Line::styled(format!(" {sep}"), theme.modal_border_style()));
     lines.push(Line::raw(""));
 
-    for text in explanation {
-        lines.push(Line::from(Span::styled(text, header_style)));
-    }
-    if matches!(reason, AcknowledgeReason::AnalyzeExecution) {
+    for message in super::confirmation::messages(reason, true) {
         lines.push(Line::from(Span::styled(
-            " Risk: LOW",
-            Style::default().fg(theme.semantic.text.secondary),
+            format!(" {message}"),
+            header_style,
         )));
     }
     lines.push(Line::raw(""));

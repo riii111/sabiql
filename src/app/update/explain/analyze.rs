@@ -5,7 +5,7 @@ use crate::cmd::effect::Effect;
 use crate::domain::DatabaseType;
 use crate::domain::connection::ConnectionEndpoint;
 use crate::model::app_state::AppState;
-use crate::model::sql_editor::modal::SqlModalStatus;
+use crate::model::sql_editor::modal::{ConfirmationNotice, SqlModalStatus};
 use crate::policy::sql::statement_classifier;
 use crate::policy::write::sql_risk::{
     ConfirmationType, evaluate_mysql_explain_analyze_target, evaluate_sql_risk_for_database,
@@ -66,17 +66,21 @@ pub(in crate::update) fn explain_analyze_request(
     }
 
     state.explain.confirm_scroll_offset.set(0);
+    let notice = ConfirmationNotice {
+        reason: risk.confirmation_reason,
+        executes_analyze: risk.executes_analyze,
+    };
 
     match risk.confirmation {
         ConfirmationType::TableNameInput { target, .. } => {
             state
                 .sql_modal
-                .begin_confirming_analyze_high(content, target);
+                .begin_confirming_analyze_high(content, target, notice);
         }
-        ConfirmationType::Acknowledge { reason, .. } => {
+        ConfirmationType::Acknowledge { .. } => {
             state
                 .sql_modal
-                .begin_confirming_analyze_risk(content, reason);
+                .begin_confirming_analyze_risk(content, notice);
         }
         ConfirmationType::Immediate => {
             let Some(explain_query) = database_type.dialect().explain_analyze_sql(&content) else {
@@ -103,6 +107,7 @@ pub(in crate::update) fn explain_analyze_confirm(
             query,
             input,
             target_name,
+            ..
         } => (input.content() == target_name.as_str()).then(|| query.clone()),
         SqlModalStatus::ConfirmingAnalyzeRisk { query, .. } => Some(query.clone()),
         _ => None,

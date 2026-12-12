@@ -5,8 +5,7 @@ use crate::domain::{CommandTag, DatabaseDiagnostic, DatabaseType};
 use crate::model::shared::multi_line_input::MultiLineInputState;
 use crate::model::shared::text_input::TextInputState;
 use crate::policy::sql::lexer::{SqlLexer, SqlSyntaxToken};
-use crate::policy::write::sql_risk::AcknowledgeReason;
-use crate::policy::write::write_guardrails::AdhocRiskDecision;
+use crate::policy::write::sql_risk::ConfirmationReason;
 
 use super::completion::{CompletionCandidate, CompletionState};
 
@@ -53,6 +52,12 @@ pub struct AdhocSuccessSnapshot {
     pub mysql_diagnostics: Vec<DatabaseDiagnostic>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ConfirmationNotice {
+    pub reason: ConfirmationReason,
+    pub executes_analyze: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SqlModalStatus {
     #[default]
@@ -61,22 +66,22 @@ pub enum SqlModalStatus {
     // HIGH risk confirmation requiring the user to type the target object name.
     // When no target name can be extracted, ConfirmingRisk is used instead.
     ConfirmingHigh {
-        decision: AdhocRiskDecision,
+        notice: ConfirmationNotice,
         input: TextInputState,
         target_name: String,
     },
     ConfirmingAnalyzeHigh {
+        notice: ConfirmationNotice,
         query: String,
         input: TextInputState,
         target_name: String,
     },
     ConfirmingRisk {
-        reason: AcknowledgeReason,
-        label: String,
+        notice: ConfirmationNotice,
     },
     ConfirmingAnalyzeRisk {
         query: String,
-        reason: AcknowledgeReason,
+        notice: ConfirmationNotice,
     },
     Running,
     Success(AdhocSuccessSnapshot),
@@ -94,6 +99,23 @@ pub struct SqlModalContext {
 }
 
 impl SqlModalContext {
+    pub fn confirmation_reason(&self) -> ConfirmationReason {
+        self.confirmation_notice().reason
+    }
+
+    pub fn confirmation_executes_analyze(&self) -> bool {
+        self.confirmation_notice().executes_analyze
+    }
+
+    fn confirmation_notice(&self) -> ConfirmationNotice {
+        match self.status {
+            SqlModalStatus::ConfirmingHigh { notice, .. }
+            | SqlModalStatus::ConfirmingAnalyzeHigh { notice, .. }
+            | SqlModalStatus::ConfirmingRisk { notice }
+            | SqlModalStatus::ConfirmingAnalyzeRisk { notice, .. } => notice,
+            _ => ConfirmationNotice::default(),
+        }
+    }
     pub fn editor(&self) -> &MultiLineInputState {
         &self.editor
     }
@@ -155,18 +177,24 @@ impl SqlModalContext {
         self.status = SqlModalStatus::Success(snapshot);
     }
 
-    pub fn begin_confirming_high(&mut self, decision: AdhocRiskDecision, target_name: String) {
+    pub fn begin_confirming_high(&mut self, target_name: String, notice: ConfirmationNotice) {
         self.status = SqlModalStatus::ConfirmingHigh {
-            decision,
+            notice,
             input: TextInputState::default(),
             target_name,
         };
         self.dismiss_completion();
     }
 
-    pub fn begin_confirming_analyze_high(&mut self, query: String, target_name: String) {
+    pub fn begin_confirming_analyze_high(
+        &mut self,
+        query: String,
+        target_name: String,
+        notice: ConfirmationNotice,
+    ) {
         self.status = SqlModalStatus::ConfirmingAnalyzeHigh {
             query,
+            notice,
             input: TextInputState::default(),
             target_name,
         };
@@ -174,13 +202,13 @@ impl SqlModalContext {
         self.dismiss_completion();
     }
 
-    pub fn begin_confirming_risk(&mut self, reason: AcknowledgeReason, label: String) {
-        self.status = SqlModalStatus::ConfirmingRisk { reason, label };
+    pub fn begin_confirming_risk(&mut self, notice: ConfirmationNotice) {
+        self.status = SqlModalStatus::ConfirmingRisk { notice };
         self.dismiss_completion();
     }
 
-    pub fn begin_confirming_analyze_risk(&mut self, query: String, reason: AcknowledgeReason) {
-        self.status = SqlModalStatus::ConfirmingAnalyzeRisk { query, reason };
+    pub fn begin_confirming_analyze_risk(&mut self, query: String, notice: ConfirmationNotice) {
+        self.status = SqlModalStatus::ConfirmingAnalyzeRisk { query, notice };
         self.active_tab = SqlModalTab::Plan;
         self.dismiss_completion();
     }
@@ -410,7 +438,6 @@ mod tests {
 
     mod confirmation {
         use super::*;
-        use crate::policy::write::write_guardrails::RiskLevel;
 
         #[test]
         fn cancel_only_resets_confirmation_status() {
@@ -422,13 +449,7 @@ mod tests {
             ctx.cancel_confirmation();
             assert_eq!(ctx.status, SqlModalStatus::Running);
 
-            ctx.begin_confirming_high(
-                AdhocRiskDecision {
-                    risk_level: RiskLevel::High,
-                    label: "DROP",
-                },
-                "users".to_string(),
-            );
+            ctx.begin_confirming_high("users".to_string(), ConfirmationNotice::default());
             ctx.cancel_confirmation();
             assert_eq!(ctx.status, SqlModalStatus::Normal);
         }
@@ -438,15 +459,9 @@ mod tests {
             let mut ctx = SqlModalContext::default();
             ctx.completion.visible = true;
 
-            ctx.begin_confirming_risk(AcknowledgeReason::UnknownRisk, "DO".to_string());
+            ctx.begin_confirming_risk(ConfirmationNotice::default());
 
-            assert!(matches!(
-                ctx.status,
-                SqlModalStatus::ConfirmingRisk {
-                    reason: AcknowledgeReason::UnknownRisk,
-                    ref label,
-                } if label == "DO"
-            ));
+            assert!(matches!(ctx.status, SqlModalStatus::ConfirmingRisk { .. }));
             assert!(!ctx.completion.visible);
         }
 
@@ -456,7 +471,7 @@ mod tests {
 
             ctx.begin_confirming_analyze_risk(
                 "MERGE INTO t USING s ON t.id = s.id".to_string(),
-                AcknowledgeReason::UnknownRisk,
+                ConfirmationNotice::default(),
             );
 
             assert!(matches!(
@@ -469,7 +484,7 @@ mod tests {
         #[test]
         fn cancel_resets_risk_confirmation_to_normal() {
             let mut ctx = SqlModalContext::default();
-            ctx.begin_confirming_risk(AcknowledgeReason::TargetNameUnavailable, "DROP".to_string());
+            ctx.begin_confirming_risk(ConfirmationNotice::default());
 
             ctx.cancel_confirmation();
 
@@ -481,7 +496,7 @@ mod tests {
             let mut ctx = SqlModalContext::default();
             ctx.begin_confirming_analyze_risk(
                 "GRANT SELECT ON users TO role1".to_string(),
-                AcknowledgeReason::UnknownRisk,
+                ConfirmationNotice::default(),
             );
 
             ctx.cancel_confirmation();
