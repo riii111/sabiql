@@ -18,6 +18,7 @@ pub(super) struct NormalizedMySqlConfig {
     pub(super) ssl_cert: Option<String>,
     pub(super) ssl_key: Option<String>,
     pub(super) server_public_key_path: Option<String>,
+    pub(super) get_server_public_key: bool,
     pub(super) enable_cleartext_plugin: bool,
 }
 
@@ -49,6 +50,7 @@ impl NormalizedMySqlConfig {
             ssl_cert: config.ssl_cert.clone(),
             ssl_key: config.ssl_key.clone(),
             server_public_key_path: config.server_public_key_path.clone(),
+            get_server_public_key: config.get_server_public_key,
             enable_cleartext_plugin: config.enable_cleartext_plugin,
         };
         validate_mysql_values(&target)?;
@@ -74,6 +76,7 @@ impl fmt::Debug for NormalizedMySqlConfig {
             .field("ssl_cert", &self.ssl_cert)
             .field("ssl_key", &self.ssl_key)
             .field("server_public_key_path", &self.server_public_key_path)
+            .field("get_server_public_key", &self.get_server_public_key)
             .field("enable_cleartext_plugin", &self.enable_cleartext_plugin)
             .finish()
     }
@@ -401,6 +404,7 @@ mod tests {
                 ssl_cert: None,
                 ssl_key: None,
                 server_public_key_path: None,
+                get_server_public_key: false,
                 enable_cleartext_plugin: false,
             };
             match field {

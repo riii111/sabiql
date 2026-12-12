@@ -1,3 +1,4 @@
+use crate::ports::outbound::connection_store::PasswordUpdate;
 use std::sync::Arc;
 
 use crate::cmd::runner::ConnectionDeps;
@@ -12,7 +13,7 @@ use crate::domain::connection::{
 use crate::model::browse::session::ConnectionSaveGuard;
 use crate::ports::outbound::{
     ConnectionStore, ConnectionStoreError, MetadataProvider, MySqlConnectionProbe,
-    PgServiceEntryReader, ServiceFileError, SqlitePathValidator,
+    PgServiceEntryReader, SqlitePathValidator,
 };
 use crate::update::action::{
     Action, ConnectionSaveError, ConnectionTarget, ConnectionsLoadedPayload, SavedConnection,
@@ -32,6 +33,7 @@ fn save_if_active<T>(
 }
 
 pub(in crate::cmd) struct SaveAndConnectRequest {
+    pub(in crate::cmd) password_update: PasswordUpdate,
     pub(in crate::cmd) id: Option<ConnectionId>,
     pub(in crate::cmd) name: String,
     pub(in crate::cmd) config: ConnectionConfig,
@@ -45,6 +47,7 @@ pub(in crate::cmd) async fn save_and_connect(
     request: SaveAndConnectRequest,
 ) -> Option<Action> {
     let SaveAndConnectRequest {
+        password_update,
         id,
         name,
         config,
@@ -54,6 +57,11 @@ pub(in crate::cmd) async fn save_and_connect(
     let outcome = async {
         let id = id.unwrap_or_else(ConnectionId::new);
         let mut profile = ConnectionProfile::with_id_and_config(id, name, config)?;
+        let store = connection.connection_store;
+        let still_missing_reference =
+            recover_missing_password(&mut profile, &password_update, &store)
+                .await
+                .map_err(|error| ConnectionSaveError::Store(error.to_string()))?;
         let mut mysql_lower_case_table_names = None;
         let mut metadata = None;
         match profile.database_type() {
@@ -76,26 +84,79 @@ pub(in crate::cmd) async fn save_and_connect(
             }
         }
         let target = ConnectionTarget::from_profile(&profile);
-        let store = Arc::clone(&connection.connection_store);
-        let saved = tokio::task::spawn_blocking(move || {
-            save_if_active(&run_guard, run_id, || store.save(&profile))
+        let saved = run_blocking(move || {
+            save_if_active(&run_guard, run_id, || {
+                if let Some(reference) = still_missing_reference
+                    && !current_password(store.as_ref(), &profile.id, &reference)?.is_empty()
+                {
+                    return Err(ConnectionStoreError::ConcurrentModification);
+                }
+                store.save(&profile, password_update)
+            })
         })
-        .await
-        .expect("connection store save task panicked");
-        match saved {
-            None => Ok(None),
-            Some(Err(error)) => Err(ConnectionSaveError::Store(error.to_string())),
-            Some(Ok(())) => Ok(Some(SavedConnection {
-                target,
-                mysql_lower_case_table_names,
-                metadata,
-            })),
-        }
+        .await;
+        let cleanup_warning = match saved {
+            None => return Ok(None),
+            Some(Ok(())) => None,
+            Some(Err(error @ ConnectionStoreError::CleanupIncomplete(_))) => {
+                Some(error.to_string())
+            }
+            Some(Err(error)) => return Err(ConnectionSaveError::Store(error.to_string())),
+        };
+        Ok(Some(SavedConnection {
+            cleanup_warning,
+            target,
+            mysql_lower_case_table_names,
+            metadata,
+        }))
     }
     .await;
     outcome
         .transpose()
         .map(|outcome| Action::ConnectionSaved { run_id, outcome })
+}
+
+// An OS-store entry can reappear without changing its reference in TOML.
+async fn recover_missing_password(
+    profile: &mut ConnectionProfile,
+    update: &PasswordUpdate,
+    store: &Arc<dyn ConnectionStore>,
+) -> Result<Option<String>, ConnectionStoreError> {
+    let PasswordUpdate::KeepStored(Some(reference)) = update else {
+        return Ok(None);
+    };
+    let Some(password) = profile
+        .config
+        .password_mut()
+        .filter(|password| password.is_empty())
+    else {
+        return Ok(None);
+    };
+    let store = Arc::clone(store);
+    let id = profile.id.clone();
+    let expected = reference.clone();
+    *password = run_blocking(move || current_password(store.as_ref(), &id, &expected)).await?;
+    Ok(password.is_empty().then(|| reference.clone()))
+}
+
+fn current_password(
+    store: &dyn ConnectionStore,
+    id: &ConnectionId,
+    reference: &str,
+) -> Result<String, ConnectionStoreError> {
+    let mut current = store
+        .find_by_id(id)?
+        .filter(|stored| stored.credential_revision.as_deref() == Some(reference))
+        .ok_or(ConnectionStoreError::ConcurrentModification)?;
+    if let Some(reason) = current.password_read_failure {
+        return Err(ConnectionStoreError::SecretStore(reason));
+    }
+    current
+        .profile
+        .config
+        .password_mut()
+        .map(std::mem::take)
+        .ok_or(ConnectionStoreError::ConcurrentModification)
 }
 
 pub(in crate::cmd) async fn probe_mysql_connection(
@@ -114,9 +175,10 @@ pub(in crate::cmd) async fn probe_mysql_connection(
     }
 }
 
-pub(in crate::cmd) async fn load_connection_for_edit(
+pub(in crate::cmd) async fn load_connection_profile(
     store: Arc<dyn ConnectionStore>,
     id: ConnectionId,
+    run_id: u64,
 ) -> Action {
     let outcome = run_blocking(move || match store.find_by_id(&id) {
         Ok(Some(profile)) => Ok(Box::new(profile)),
@@ -124,7 +186,7 @@ pub(in crate::cmd) async fn load_connection_for_edit(
         Err(error) => Err(error.to_string()),
     })
     .await;
-    Action::ConnectionEditLoaded(outcome)
+    Action::ConnectionProfileLoaded { run_id, outcome }
 }
 
 pub(in crate::cmd) async fn load_connections(
@@ -132,20 +194,18 @@ pub(in crate::cmd) async fn load_connections(
     reader: Arc<dyn PgServiceEntryReader>,
 ) -> Action {
     run_blocking(move || {
-        let (profiles, profile_load_warning) = match store.load_all() {
+        let (profiles, profile_load_warning) = match store.list_profiles() {
             Ok(p) => (p, None),
-            Err(e) => (vec![], Some(e.to_string())),
+            Err(e) => (vec![], Some(e.load_failure_message())),
         };
-        let (services, service_file_path, service_load_warning) = match reader.read_services() {
-            Ok((s, p)) => (s, Some(p), None),
-            Err(ServiceFileError::NotFound(_)) => (vec![], None, None),
-            Err(e) => (vec![], None, Some(e.to_string())),
+        let (services, service_load_warning) = match reader.read_services() {
+            Ok(contents) => (contents.entries, contents.warning.map(|e| e.to_string())),
+            Err(e) => (vec![], Some(e.to_string())),
         };
 
         Action::ConnectionsLoaded(ConnectionsLoadedPayload {
             profiles,
             services,
-            service_file_path,
             profile_load_warning,
             service_load_warning,
         })
@@ -157,16 +217,24 @@ pub(in crate::cmd) async fn delete_connection(
     store: Arc<dyn ConnectionStore>,
     id: ConnectionId,
 ) -> Action {
-    let outcome = run_blocking(move || store.delete(&id).map(|()| id))
-        .await
-        .map_err(|error| error.to_string());
-    Action::ConnectionDeleted(outcome)
+    run_blocking(move || match store.delete(&id) {
+        Err(error @ ConnectionStoreError::CleanupIncomplete(_)) => {
+            Action::ConnectionDeletedWithCleanupWarning {
+                id,
+                warning: error.to_string(),
+            }
+        }
+        result => Action::ConnectionDeleted(result.map(|()| id).map_err(|e| e.to_string())),
+    })
+    .await
 }
 
 async fn run_blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    tokio::task::spawn_blocking(work)
-        .await
-        .expect("connection store task panicked")
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.await.expect("connection store task panicked")
 }
 
 async fn normalize_sqlite_profile(
@@ -224,8 +292,10 @@ mod tests {
     };
 
     mod save_connection {
+        use super::super::PasswordUpdate;
         use super::super::save_if_active;
         use super::*;
+        use crate::ports::outbound::connection_store::SecretStoreFailure;
         use crate::update::action::SavedConnection;
         use mockall::predicate::eq;
         use std::fs;
@@ -268,7 +338,7 @@ mod tests {
                 });
 
             let mut store = MockConnectionStore::new();
-            store.expect_save().once().returning(|profile| {
+            store.expect_save().once().returning(|profile, _| {
                 assert_eq!(profile.database_type(), DatabaseType::MySQL);
                 assert_eq!(
                     profile.config.as_mysql().unwrap().database.as_deref(),
@@ -288,9 +358,10 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "MySQL".to_string(),
-                    config: mysql_config(Some("app")),
+                    config: Box::new(mysql_config(Some("app"))),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -336,9 +407,10 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "MySQL".to_string(),
-                    config: mysql_config(None),
+                    config: Box::new(mysql_config(None)),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -392,9 +464,10 @@ mod tests {
             runner
                 .execute_effects(
                     vec![Effect::SaveAndConnect {
+                        password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "MySQL".to_string(),
-                        config: mysql_config(Some("app")),
+                        config: Box::new(mysql_config(Some("app"))),
                         run_id: 1,
                         run_guard,
                     }],
@@ -439,9 +512,10 @@ mod tests {
             runner
                 .execute_effects(
                     vec![Effect::SaveAndConnect {
+                        password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "PostgreSQL".to_string(),
-                        config: postgres_config(),
+                        config: Box::new(postgres_config()),
                         run_id: 1,
                         run_guard,
                     }],
@@ -469,7 +543,7 @@ mod tests {
                 .returning(|_| Ok(DatabaseMetadata::new("app".to_string())));
 
             let mut store = MockConnectionStore::new();
-            store.expect_save().once().returning(|_| Ok(()));
+            store.expect_save().once().returning(|_, _| Ok(()));
             let (tx, mut rx) = mpsc::channel(8);
             let runner = test_fixtures::make_runner(
                 Arc::new(provider),
@@ -481,9 +555,10 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "PostgreSQL".to_string(),
-                    config: postgres_config(),
+                    config: Box::new(postgres_config()),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -500,8 +575,107 @@ mod tests {
             ));
         }
 
+        #[rstest::rstest]
+        #[case(false)]
+        #[case(true)]
         #[tokio::test]
-        async fn postgres_store_failure_does_not_emit_save_completion() {
+        async fn a_restored_password_is_probed_before_the_saved_target_can_be_activated(
+            #[case] restored_during_probe: bool,
+        ) {
+            use crate::domain::connection::ConnectionProfile;
+            use crate::ports::outbound::connection_store::StoredProfile;
+            let id = ConnectionId::new();
+            let mut edited = postgres_config();
+            edited.password_mut().unwrap().clear();
+            let expected_endpoint = if restored_during_probe {
+                ConnectionEndpoint::from(&edited)
+            } else {
+                ConnectionEndpoint::from(&postgres_config())
+            };
+            let mut provider = MockMetadataProvider::new();
+            provider
+                .expect_fetch_metadata()
+                .with(eq(expected_endpoint.clone()))
+                .once()
+                .returning(|_| Ok(DatabaseMetadata::new("app".to_owned())));
+            let mut store = MockConnectionStore::new();
+            let mut passwords = if restored_during_probe {
+                vec!["", "secret"]
+            } else {
+                vec!["secret"]
+            }
+            .into_iter();
+            store
+                .expect_find_by_id()
+                .with(eq(id.clone()))
+                .times(passwords.len())
+                .returning(move |id| {
+                    let mut config = postgres_config();
+                    *config.password_mut().unwrap() = passwords.next().unwrap().into();
+                    Ok(Some(StoredProfile {
+                        profile: ConnectionProfile::with_id_and_config(
+                            id.clone(),
+                            "Before edit",
+                            config,
+                        )
+                        .unwrap(),
+                        credential_revision: Some("existing".into()),
+                        password_read_failure: None,
+                    }))
+                });
+            store
+                .expect_save()
+                .times(usize::from(!restored_during_probe))
+                .returning(|profile, _| {
+                    assert_eq!(profile.name.as_str(), "Renamed");
+                    assert_eq!(profile.config.as_postgres().unwrap().password, "secret");
+                    Ok(())
+                });
+
+            let (tx, mut rx) = mpsc::channel(8);
+            let runner = test_fixtures::make_runner(
+                Arc::new(provider),
+                Arc::new(MockQueryExecutor::new()),
+                Arc::new(store),
+                tx,
+            );
+            let run = test_fixtures::run_one_effect(
+                &runner,
+                Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::KeepStored(Some("existing".into())),
+                    id: Some(id),
+                    name: "Renamed".into(),
+                    config: Box::new(edited),
+                    run_id: 1,
+                    run_guard: test_fixtures::active_connection_save_guard(1),
+                },
+                AppState::new("test".into()),
+                &mut rx,
+                Some(std::time::Duration::from_secs(2)),
+            )
+            .await
+            .unwrap();
+
+            if restored_during_probe {
+                assert!(
+                    matches!(run.actions.first(), Some(Action::ConnectionSaved {outcome: Err(ConnectionSaveError::Store(error)), ..}) if error == &ConnectionStoreError::ConcurrentModification.to_string())
+                );
+            } else {
+                assert!(
+                    matches!(run.actions.first(), Some(Action::ConnectionSaved {outcome: Ok(saved), ..}) if *saved.target.endpoint == expected_endpoint && saved.target.name == "Renamed")
+                );
+            }
+        }
+
+        #[rstest::rstest]
+        #[case(ConnectionStoreError::ConcurrentModification)]
+        #[case(ConnectionStoreError::CleanupIncomplete(SecretStoreFailure::TimedOut))]
+        #[tokio::test]
+        async fn postgres_store_failure_reports_whether_save_committed(
+            #[case] error: ConnectionStoreError,
+        ) {
+            let committed = matches!(error, ConnectionStoreError::CleanupIncomplete(_));
+            let message = error.to_string();
             let endpoint = ConnectionEndpoint::from(&postgres_config());
             let mut provider = MockMetadataProvider::new();
             provider
@@ -511,11 +685,10 @@ mod tests {
                 .returning(|_| Ok(DatabaseMetadata::new("app".to_string())));
 
             let mut store = MockConnectionStore::new();
-            store.expect_save().once().returning(|_| {
-                Err(ConnectionStoreError::Io(Arc::new(std::io::Error::other(
-                    "save failed",
-                ))))
-            });
+            store
+                .expect_save()
+                .once()
+                .return_once(move |_, _| Err(error));
             let (tx, mut rx) = mpsc::channel(8);
             let runner = test_fixtures::make_runner(
                 Arc::new(provider),
@@ -527,9 +700,10 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "PostgreSQL".to_string(),
-                    config: postgres_config(),
+                    config: Box::new(postgres_config()),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -540,10 +714,19 @@ mod tests {
             .await
             .unwrap();
 
-            assert!(matches!(
-                run.actions.into_iter().next(),
-                Some(Action::ConnectionSaved { run_id: 1, outcome: Err(ConnectionSaveError::Store(error)) }) if error == "IO error: save failed"
-            ));
+            let Some(Action::ConnectionSaved { outcome, .. }) = run.actions.first() else {
+                panic!("expected a save result");
+            };
+            if committed {
+                assert_eq!(
+                    outcome.as_ref().unwrap().cleanup_warning.as_ref(),
+                    Some(&message)
+                );
+            } else {
+                assert!(
+                    matches!(outcome, Err(ConnectionSaveError::Store(error)) if error == &message)
+                );
+            }
         }
 
         #[test]
@@ -610,14 +793,17 @@ mod tests {
             );
 
             let mut mock_store = MockConnectionStore::new();
-            mock_store.expect_save().once().returning(move |profile| {
-                assert_eq!(profile.database_type(), DatabaseType::SQLite);
-                assert_eq!(
-                    profile.sqlite_config().unwrap().path(),
-                    expected_path.to_str().unwrap()
-                );
-                Ok(())
-            });
+            mock_store
+                .expect_save()
+                .once()
+                .returning(move |profile, _| {
+                    assert_eq!(profile.database_type(), DatabaseType::SQLite);
+                    assert_eq!(
+                        profile.sqlite_config().unwrap().path(),
+                        expected_path.to_str().unwrap()
+                    );
+                    Ok(())
+                });
 
             let (tx, mut rx) = mpsc::channel(8);
             let runner = test_fixtures::make_runner(
@@ -630,11 +816,12 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "Local".to_string(),
-                    config: ConnectionConfig::SQLite(
+                    config: Box::new(ConnectionConfig::SQLite(
                         SqliteConnectionConfig::new(input_path).unwrap(),
-                    ),
+                    )),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -680,11 +867,12 @@ mod tests {
                 .execute_effects(
                     vec![
                         Effect::SaveAndConnect {
+                            password_update: PasswordUpdate::UseInput,
                             id: None,
                             name: "Local".to_string(),
-                            config: ConnectionConfig::SQLite(
+                            config: Box::new(ConnectionConfig::SQLite(
                                 SqliteConnectionConfig::new(path).unwrap(),
-                            ),
+                            )),
                             run_id: 1,
                             run_guard,
                         },
@@ -723,11 +911,12 @@ mod tests {
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::UseInput,
                     id: None,
                     name: "Local".to_string(),
-                    config: ConnectionConfig::SQLite(
+                    config: Box::new(ConnectionConfig::SQLite(
                         SqliteConnectionConfig::new(path_str).unwrap(),
-                    ),
+                    )),
                     run_id: 1,
                     run_guard: test_fixtures::active_connection_save_guard(1),
                 },
@@ -848,7 +1037,8 @@ mod tests {
 
             let run = test_fixtures::run_one_effect(
                 &runner,
-                Effect::LoadConnectionForEdit {
+                Effect::LoadConnectionProfile {
+                    run_id: 1,
                     id: ConnectionId::from_string("id"),
                 },
                 AppState::new("test".to_string()),
@@ -860,7 +1050,7 @@ mod tests {
 
             assert!(matches!(
                 run.actions.into_iter().next(),
-                Some(Action::ConnectionEditLoaded(Err(error)))
+                Some(Action::ConnectionProfileLoaded { outcome: Err(error), .. })
                     if error == "Connection not found: id"
             ));
         }
@@ -871,7 +1061,7 @@ mod tests {
         #[tokio::test]
         async fn error_returns_empty_connections_list() {
             let mut mock_store = MockConnectionStore::new();
-            mock_store.expect_load_all().once().returning(|| {
+            mock_store.expect_list_profiles().once().returning(|| {
                 Err(ConnectionStoreError::Io(Arc::new(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
                     "file not found",

@@ -1,4 +1,4 @@
-use std::io::{self, Stdout, stdout};
+use std::io::{self, Write, stdout};
 use std::time::Instant;
 
 use crate::app::model::app_state::AppState;
@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::ports::inbound::InputEvent;
 
-pub type Tui = Terminal<CrosstermBackend<Stdout>>;
+pub type Tui = Terminal<CrosstermBackend<Box<dyn Write + Send>>>;
 type TerminalEvent = Result<InputEvent, io::Error>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +82,7 @@ pub struct TuiRunner {
 
 impl TuiRunner {
     pub fn new() -> Result<Self> {
-        let terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
+        let terminal = Tui::new(CrosstermBackend::new(Box::new(stdout())))?;
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let cancellation_token = CancellationToken::new();
 
@@ -235,6 +235,11 @@ impl Drop for TuiRunner {
     fn drop(&mut self) {
         self.stop_event_loop();
         let _ = self.restore_terminal();
+        // Ratatui retries showing a hidden cursor in Drop and prints failures to stderr.
+        // Both streams can be disconnected when the controlling terminal disappears.
+        if self.terminal.show_cursor().is_err() {
+            *self.terminal.backend_mut() = CrosstermBackend::new(Box::new(io::sink()));
+        }
     }
 }
 
@@ -382,20 +387,24 @@ mod tests {
     }
 
     #[test]
-    fn receive_event_returns_event_stream_errors() {
-        let error = receive_event(Some(Err(io::Error::new(
-            io::ErrorKind::BrokenPipe,
-            "event read failed",
-        ))))
-        .unwrap_err();
+    fn receive_event_returns_event_stream_failures() {
+        let cases = [
+            (
+                Some(Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "event read failed",
+                ))),
+                "event read failed",
+            ),
+            (
+                Some(Err(event_stream_ended())),
+                "terminal event stream ended",
+            ),
+            (None, "terminal event channel closed unexpectedly"),
+        ];
 
-        assert_eq!(error.to_string(), "event read failed");
-    }
-
-    #[test]
-    fn receive_event_returns_event_stream_eof_as_error() {
-        let error = receive_event(Some(Err(event_stream_ended()))).unwrap_err();
-
-        assert_eq!(error.to_string(), "terminal event stream ended");
+        for (event, expected) in cases {
+            assert_eq!(receive_event(event).unwrap_err().to_string(), expected);
+        }
     }
 }

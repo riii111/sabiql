@@ -1,3 +1,4 @@
+use crate::ports::outbound::ClipboardOutcome;
 use std::time::Instant;
 
 use crate::model::app_state::AppState;
@@ -7,11 +8,20 @@ use crate::update::action::CopyTarget;
 pub(in crate::update) fn copied(
     state: &mut AppState,
     target: CopyTarget,
-    outcome: Result<(), ClipboardError>,
+    outcome: Result<ClipboardOutcome, ClipboardError>,
     now: Instant,
 ) {
+    if matches!(outcome, Ok(ClipboardOutcome::SentToTerminal)) {
+        state.messages.set_success_at(
+            "Sent via OSC 52; clipboard acceptance unverified".into(),
+            now,
+        );
+        return;
+    }
     if let Err(error) = outcome {
-        let message = if target == CopyTarget::ConnectionError {
+        let message = if target == CopyTarget::ConnectionError
+            || matches!(error, ClipboardError::Terminal(_))
+        {
             error.to_string()
         } else {
             "Clipboard unavailable".to_string()
@@ -41,7 +51,7 @@ mod tests {
             state,
             Action::Copied {
                 target,
-                outcome: Ok(()),
+                outcome: Ok(ClipboardOutcome::Copied),
             },
             now,
         );
@@ -75,6 +85,22 @@ mod tests {
         let flash = state.flash_timers.result().expect("flash set");
         assert_eq!(flash.row, 1);
         assert_eq!(flash.col, Some(2));
+    }
+
+    #[test]
+    fn osc52_send_reports_unverified_acceptance() {
+        let mut state = AppState::new("test".to_string());
+        super::copied(
+            &mut state,
+            CopyTarget::ResultRow { row: 0 },
+            Ok(ClipboardOutcome::SentToTerminal),
+            Instant::now(),
+        );
+        assert_eq!(
+            state.messages.last_success(),
+            Some("Sent via OSC 52; clipboard acceptance unverified")
+        );
+        assert!(state.flash_timers.result().is_none());
     }
 
     #[test]

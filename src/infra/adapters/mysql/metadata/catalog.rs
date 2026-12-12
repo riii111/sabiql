@@ -15,7 +15,7 @@ use super::super::{
     option_file::MySqlOptionFile,
     sql::{
         COLUMN_METADATA_BASE_RESULT_COLUMNS, FOREIGN_KEY_RESULT_COLUMNS,
-        PREVIEW_COLUMN_METADATA_RESULT_COLUMNS, TABLES_QUERY, TABLES_RESULT_COLUMNS,
+        PREVIEW_COLUMN_METADATA_RESULT_COLUMNS, TABLES_RESULT_COLUMNS,
         UNIQUE_COLUMN_RESULT_COLUMNS, column_metadata_result_columns,
     },
 };
@@ -78,15 +78,6 @@ impl MySqlTableMetadata {
             create_options: self.create_options.clone(),
         }
     }
-}
-
-pub(super) async fn fetch_metadata_snapshot(
-    target: &NormalizedMySqlConfig,
-    database: &str,
-) -> Result<Vec<MySqlTableMetadata>, DbOperationError> {
-    let (lower_case_table_names, result) =
-        execute_metadata_query(target, TABLES_QUERY, TABLES_RESULT_COLUMNS).await?;
-    metadata_snapshot_from_result(database, None, &result, lower_case_table_names)
 }
 
 fn mysql_table_not_found(schema: &str, table: &str) -> DbOperationError {
@@ -176,6 +167,34 @@ pub(super) async fn execute_metadata_queries_in_session(
         MYSQL_QUERY_TIMEOUT,
     )
     .await
+}
+
+pub(super) async fn fetch_table_catalog(
+    target: &NormalizedMySqlConfig,
+    program: &OsStr,
+    timeout: Duration,
+) -> Result<(MySqlServerCapabilities, MySqlResultSet, Option<String>), DbOperationError> {
+    let option_file = MySqlOptionFile::create(target)?;
+    let mut session = MySqlMetadataSession::spawn_with_metadata_program(program, option_file)?;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let result = tokio::time::timeout_at(deadline, async {
+        let (capabilities, effective_user) = session.prepare_read_only_with_identity(true).await?;
+        let tables = session
+            .execute_with_expected_columns(
+                &super::super::sql::tables_query(""),
+                TABLES_RESULT_COLUMNS,
+            )
+            .await?;
+        Ok((capabilities, tables, effective_user))
+    })
+    .await;
+    let catalog = session
+        .resolve_timed_result(result)
+        .await
+        .map_err(|error| map_mysql_tls_failure(error, target.ssl_mode))?;
+    let finish = tokio::time::timeout_at(deadline, session.finish()).await;
+    let _ = session.resolve_timed_result(finish).await;
+    Ok(catalog)
 }
 
 pub(super) async fn execute_metadata_queries_in_session_with_program(
@@ -649,6 +668,11 @@ pub(super) fn metadata_shape_error(field: &str) -> DbOperationError {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
     use crate::adapters::mysql::sql::COLUMN_METADATA_RESULT_COLUMNS;
 
     use super::super::test_support::result;
@@ -771,6 +795,53 @@ mod tests {
         );
         assert_eq!(tables[0].create_options.as_deref(), Some("partitioned"));
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn publishes_complete_table_frame_and_probe_user_even_if_client_exits_with_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("mysql");
+        fs::write(&program, TABLE_CATALOG_PROGRAM).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let target = NormalizedMySqlConfig::new(&super::super::test_support::connection_config(
+            "app", "", "app",
+        ))
+        .unwrap();
+        let (capabilities, tables, effective_user) =
+            fetch_table_catalog(&target, program.as_os_str(), Duration::from_secs(5))
+                .await
+                .unwrap();
+
+        assert_eq!(capabilities.lower_case_table_names, 0);
+        assert_eq!(tables.values.len(), 1);
+        assert_eq!(effective_user.as_deref(), Some("app@localhost"));
+    }
+
+    #[cfg(unix)]
+    const TABLE_CATALOG_PROGRAM: &str = r#"#!/bin/sh
+eof=$(printf '\004')
+while IFS= read -r line; do
+  case "$line" in
+    ";"|"") continue ;;
+    *"$eof"*) exit 0 ;;
+    *"SET SESSION autocommit=1, completion_type=NO_CHAIN"*|*"SET SESSION TRANSACTION READ ONLY"*) ;;
+    *__sabiql_session_marker*)
+      marker=$(printf '%s\n' "$line" | sed "s/.*SELECT '\([^']*\)' AS __sabiql_session_marker.*/\1/")
+      printf '%s\n' '<resultset><row><field name="__sabiql_session_marker">'"$marker"'</field><field name="__sabiql_sql_mode">STRICT_TRANS_TABLES</field></row></resultset>'
+      ;;
+    *__sabiql_probe*"CURRENT_USER() AS __sabiql_effective_user"*)
+      marker=$(printf '%s\n' "$line" | sed "s/.*SELECT '\([^']*\)' AS __sabiql_probe.*/\1/")
+      printf '%s\n' '<resultset><row><field name="__sabiql_probe">'"$marker"'</field><field name="__sabiql_server_version">8.4.10</field><field name="__sabiql_lower_case_table_names">0</field><field name="__sabiql_effective_user">app@localhost</field></row></resultset>'
+      ;;
+    *"FROM INFORMATION_SCHEMA.TABLES"*)
+      printf '%s\n' '<resultset><row><field name="TABLE_SCHEMA">app</field><field name="TABLE_NAME">users</field><field name="TABLE_TYPE">BASE TABLE</field><field name="TABLE_ROWS">1</field><field name="TABLE_COMMENT"></field><field name="ENGINE">InnoDB</field><field name="ROW_FORMAT">Dynamic</field><field name="TABLE_COLLATION">utf8mb4_bin</field><field name="CREATE_OPTIONS"></field></row></resultset>'
+      exit 1
+      ;;
+    *) exit 2 ;;
+  esac
+done
+"#;
 
     #[test]
     fn metadata_rejects_database_with_different_case() {

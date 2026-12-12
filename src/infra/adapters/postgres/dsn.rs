@@ -1,82 +1,123 @@
-use crate::domain::connection::PostgresEndpoint;
+use crate::domain::connection::postgres_secret_key;
+use crate::domain::connection::uri::{query_values, uri_password_fields};
 
-#[deny(
-    clippy::wildcard_enum_match_arm,
-    clippy::match_wildcard_for_single_variants,
-    reason = "Every PostgreSQL endpoint must specify its reported database name."
-)]
-pub(super) fn database_name(endpoint: &PostgresEndpoint) -> String {
-    match endpoint {
-        PostgresEndpoint::Settings(config) => {
-            let name = config.database.trim();
-            if name.is_empty() {
-                "unknown".to_string()
-            } else {
-                name.to_string()
-            }
-        }
-        PostgresEndpoint::Service(name) => name.clone(),
+pub(super) fn take_uri_password(dsn: &str) -> Result<(String, Option<String>), &'static str> {
+    let scheme_end = dsn
+        .find("://")
+        .filter(|end| matches!(&dsn[..*end], "postgres" | "postgresql"))
+        .ok_or("Invalid PostgreSQL connection URI")?;
+    let authority_start = scheme_end + 3;
+    let authority_path_end = dsn[authority_start..]
+        .find('/')
+        .map_or(dsn.len(), |offset| authority_start + offset);
+    let authority_path = &dsn[authority_start..authority_path_end];
+    if let Some(at_offset) = authority_path.find('@')
+        && authority_path[..at_offset].contains(['?', '#'])
+    {
+        return Err(
+            "PostgreSQL URI contains an unescaped '?' or '#' in userinfo; percent-encode it as %3F or %23",
+        );
     }
+    let mut password = None;
+    let mut ranges = Vec::new();
+
+    let (userinfo, query) = uri_password_fields(dsn, authority_start);
+    if let Some(range) = userinfo.filter(|r| !r.is_empty()) {
+        password = Some(
+            decode_uri_component(&dsn[range.clone()])
+                .map_err(|()| "Invalid PostgreSQL URI password encoding")?,
+        );
+        ranges.push(range.start - 1..range.end);
+    }
+    for (key, range) in query_values(dsn, query) {
+        let key =
+            decode_uri_component(key).map_err(|()| "Invalid PostgreSQL URI parameter encoding")?;
+        match postgres_secret_key(&key) {
+            Some("password") => {
+                password = Some(
+                    decode_uri_component(&dsn[range.clone()])
+                        .map_err(|()| "Invalid PostgreSQL URI password encoding")?,
+                );
+                ranges.push(range);
+            }
+            Some("sslpassword") if !range.is_empty() => {
+                return Err("PostgreSQL URI sslpassword cannot be passed securely to psql");
+            }
+            Some("oauth_client_secret") if !range.is_empty() => {
+                return Err("PostgreSQL URI oauth_client_secret cannot be passed securely to psql");
+            }
+            _ => {}
+        }
+    }
+
+    if !ranges.is_empty() && dsn[authority_start..].contains('#') {
+        return Err(
+            "PostgreSQL URI contains an unescaped '?' or '#' in a password; percent-encode it as %3F or %23",
+        );
+    }
+    let mut connection = dsn.to_string();
+    for range in ranges.into_iter().rev() {
+        connection.replace_range(range, "");
+    }
+    Ok((connection, password.filter(|value| !value.is_empty())))
+}
+
+pub(super) fn add_uri_password_file(dsn: &str, passfile: &str) -> String {
+    let separator = if dsn.contains('?') { '&' } else { '?' };
+    format!(
+        "{dsn}{separator}password=&passfile={}",
+        urlencoding::encode(passfile)
+    )
+}
+
+fn decode_uri_component(value: &str) -> Result<String, ()> {
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if bytes
+                .get(i + 1)
+                .is_none_or(|byte| !byte.is_ascii_hexdigit())
+                || bytes
+                    .get(i + 2)
+                    .is_none_or(|byte| !byte.is_ascii_hexdigit())
+            {
+                return Err(());
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    urlencoding::decode(value)
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::connection::{ConnectionProfile, SslMode};
 
-    mod reported_database_name {
+    #[test]
+    fn extracts_pathless_query_password_containing_at_sign() {
+        let (connection, password) =
+            take_uri_password("postgresql://user@host?password=p@ss").unwrap();
+        assert_eq!(connection, "postgresql://user@host?password=");
+        assert_eq!(password.as_deref(), Some("p@ss"));
+    }
+
+    mod uri_password_file {
         use super::*;
-        use rstest::rstest;
-
-        fn database_name_for_settings(database: &str) -> String {
-            let profile = ConnectionProfile::new_postgres(
-                "Test",
-                "localhost",
-                5432,
-                database,
-                "user",
-                "secret",
-                SslMode::Prefer,
-            )
-            .unwrap();
-            database_name(&PostgresEndpoint::Settings(
-                profile.config.as_postgres().unwrap().clone(),
-            ))
-        }
-
-        fn database_name_for_service(service_name: &str) -> String {
-            let endpoint = PostgresEndpoint::Service(service_name.to_string());
-            database_name(&endpoint)
-        }
-
-        #[rstest]
-        #[case::inner_spaces("my db", "my db")]
-        #[case::surrounding_spaces("  padded  ", "padded")]
-        #[case::single_quote("it's", "it's")]
-        #[case::backslash("C:\\db", "C:\\db")]
-        #[case::slash("my/db", "my/db")]
-        fn saved_settings_report_the_trimmed_database_name(
-            #[case] database: &str,
-            #[case] expected: &str,
-        ) {
-            assert_eq!(database_name_for_settings(database), expected);
-        }
 
         #[test]
-        fn saved_settings_keep_percent_sequences_in_the_database_name() {
-            assert_eq!(database_name_for_settings("a%20b"), "a%20b");
-        }
+        fn forces_explicit_passwords_to_the_generated_file_after_service_and_uri_passfile() {
+            let dsn = "postgresql://user@localhost/db?service=sample&passfile=%2Fmissing%2Fservice.pgpass";
+            let rewritten = add_uri_password_file(dsn, "/tmp/sabiql pass.pgpass");
 
-        #[rstest]
-        #[case::empty("")]
-        #[case::whitespace("   ")]
-        fn saved_settings_without_a_database_report_unknown(#[case] database: &str) {
-            assert_eq!(database_name_for_settings(database), "unknown");
-        }
-
-        #[test]
-        fn service_connections_report_the_service_name() {
-            assert_eq!(database_name_for_service("my service"), "my service");
+            assert_eq!(
+                rewritten,
+                "postgresql://user@localhost/db?service=sample&passfile=%2Fmissing%2Fservice.pgpass&password=&passfile=%2Ftmp%2Fsabiql%20pass.pgpass"
+            );
         }
     }
 }

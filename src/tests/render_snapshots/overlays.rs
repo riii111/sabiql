@@ -570,6 +570,21 @@ fn settings_overlay() {
 }
 
 #[test]
+fn settings_overlay_clipboard_pending_native() {
+    let mut state = postgres_connected_state();
+    let mut terminal = create_test_terminal();
+
+    state.settings.open(state.ui.theme_id);
+    state.settings.switch_previous_section();
+    state.settings.select_next();
+    state.modal.set_mode(InputMode::Settings);
+
+    let output = render_modal_to_string(&mut terminal, &mut state);
+
+    insta::assert_snapshot!(output);
+}
+
+#[test]
 fn settings_overlay_keymap() {
     let mut state = postgres_connected_state();
     let mut terminal = create_test_terminal();
@@ -587,7 +602,8 @@ fn settings_overlay_keymap() {
 fn settings_preview_follows_unsaved_icon_choice_in_both_layouts() {
     let mut state = postgres_connected_state();
     state.settings.open(state.ui.theme_id);
-    state.settings.switch_previous_section();
+    state.settings.switch_next_section();
+    state.settings.switch_next_section();
     state.settings.select_next(); // Unicode -> ASCII
     state.modal.set_mode(InputMode::Settings);
 

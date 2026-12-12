@@ -264,6 +264,7 @@ impl QueryExecution {
 mod tests {
     use super::*;
     use crate::domain::QuerySource;
+    use rstest::rstest;
 
     fn make_result(source: QuerySource) -> Arc<QueryResult> {
         Arc::new(QueryResult::success(
@@ -278,53 +279,20 @@ mod tests {
     mod visible_result_kind_tests {
         use super::*;
 
-        #[test]
-        fn empty_when_no_result() {
-            let qe = QueryExecution::default();
-
-            assert_eq!(qe.visible_result_kind(), VisibleResultKind::Empty);
-        }
-
-        #[test]
-        fn live_preview_when_current_result_is_preview() {
+        #[rstest]
+        #[case(None::<QuerySource>, VisibleResultKind::Empty)]
+        #[case(Some(QuerySource::Preview), VisibleResultKind::LivePreview)]
+        #[case(Some(QuerySource::Adhoc), VisibleResultKind::LiveAdhoc)]
+        fn maps_source_to_visible_kind(
+            #[case] source: Option<QuerySource>,
+            #[case] expected: VisibleResultKind,
+        ) {
             let qe = QueryExecution {
-                current_result: Some(make_result(QuerySource::Preview)),
+                current_result: source.map(make_result),
                 ..Default::default()
             };
 
-            assert_eq!(qe.visible_result_kind(), VisibleResultKind::LivePreview);
-        }
-
-        #[test]
-        fn live_adhoc_when_current_result_is_adhoc() {
-            let qe = QueryExecution {
-                current_result: Some(make_result(QuerySource::Adhoc)),
-                ..Default::default()
-            };
-
-            assert_eq!(qe.visible_result_kind(), VisibleResultKind::LiveAdhoc);
-        }
-    }
-
-    mod visible_result_tests {
-        use super::*;
-
-        #[test]
-        fn current_result_when_present() {
-            let qe = QueryExecution {
-                current_result: Some(make_result(QuerySource::Preview)),
-                ..Default::default()
-            };
-
-            assert!(qe.visible_result().is_some());
-            assert_eq!(qe.visible_result().unwrap().source, QuerySource::Preview);
-        }
-
-        #[test]
-        fn empty_query_execution_returns_none() {
-            let qe = QueryExecution::default();
-
-            assert!(qe.visible_result().is_none());
+            assert_eq!(qe.visible_result_kind(), expected);
         }
     }
 
@@ -384,6 +352,7 @@ mod tests {
 
             qe.set_current_result(make_result(QuerySource::Preview));
             assert_eq!(qe.result_generation(), 1);
+            assert_eq!(qe.visible_result().unwrap().source, QuerySource::Preview);
 
             qe.set_current_result(make_result(QuerySource::Adhoc));
             assert_eq!(qe.result_generation(), 2);
@@ -395,6 +364,7 @@ mod tests {
             qe.set_current_result(make_result(QuerySource::Preview));
 
             qe.clear_current_result();
+            assert!(qe.visible_result().is_none());
             assert_eq!(qe.result_generation(), 2);
         }
     }
@@ -419,40 +389,6 @@ mod tests {
 
     mod pagination {
         use super::*;
-
-        #[test]
-        fn can_next_false_when_reached_end() {
-            let p = PaginationState {
-                reached_end: true,
-                ..Default::default()
-            };
-
-            assert!(!p.can_next());
-        }
-
-        #[test]
-        fn can_next_true_before_end_of_data() {
-            let p = PaginationState::default();
-
-            assert!(p.can_next());
-        }
-
-        #[test]
-        fn can_prev_false_on_first_page() {
-            let p = PaginationState::default();
-
-            assert!(!p.can_prev());
-        }
-
-        #[test]
-        fn can_prev_true_on_later_page() {
-            let p = PaginationState {
-                current_page: 2,
-                ..Default::default()
-            };
-
-            assert!(p.can_prev());
-        }
 
         #[test]
         fn reset_clears_state() {

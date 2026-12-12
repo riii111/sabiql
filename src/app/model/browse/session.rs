@@ -405,11 +405,21 @@ impl BrowseSession {
         name: &str,
         endpoint: &Arc<ConnectionEndpoint>,
     ) {
+        self.activate_with_origin(id, name, endpoint, ConnectionOrigin::Profile);
+    }
+
+    fn activate_with_origin(
+        &mut self,
+        id: &ConnectionId,
+        name: &str,
+        endpoint: &Arc<ConnectionEndpoint>,
+        origin: ConnectionOrigin,
+    ) {
         self.database_generation = self.database_generation.wrapping_add(1);
         self.active_connection = Some(ActiveConnection {
             id: id.clone(),
             name: name.to_string(),
-            origin: ConnectionOrigin::Profile,
+            origin,
             endpoint: Arc::clone(endpoint),
         });
         self.mysql_lower_case_table_names = 0;
@@ -423,15 +433,27 @@ impl BrowseSession {
         name: &str,
         config: SqliteConnectionConfig,
     ) {
-        self.active_connection = Some(ActiveConnection {
-            id: id.clone(),
-            name: name.to_string(),
-            origin: ConnectionOrigin::CliEphemeral,
-            endpoint: Arc::new(ConnectionEndpoint::SQLite(config)),
-        });
-        self.mysql_lower_case_table_names = 0;
-        self.read_only = false;
-        self.clear_mysql_connection_probe();
+        self.activate_cli_endpoint(id, name, ConnectionEndpoint::SQLite(config));
+    }
+
+    pub(crate) fn activate_cli_endpoint(
+        &mut self,
+        id: &ConnectionId,
+        name: &str,
+        endpoint: ConnectionEndpoint,
+    ) {
+        self.activate_with_origin(
+            id,
+            name,
+            &Arc::new(endpoint),
+            ConnectionOrigin::CliEphemeral,
+        );
+    }
+
+    pub(crate) fn retain_cli_origin(&mut self) {
+        if let Some(active) = &mut self.active_connection {
+            active.origin = ConnectionOrigin::CliEphemeral;
+        }
     }
 
     pub fn clear_connection(&mut self) {
@@ -511,6 +533,10 @@ impl BrowseSession {
     #[must_use]
     fn begin_metadata_run(&mut self) -> u64 {
         self.metadata_run.begin()
+    }
+
+    pub(crate) fn metadata_generation(&self) -> u64 {
+        self.metadata_run.last_id()
     }
 
     pub fn is_current_metadata_run(&self, run_id: u64) -> bool {
@@ -799,10 +825,6 @@ mod test_support {
                     self.table_detail_state,
                     TableDetailState::Loaded(_) | TableDetailState::Error(_)
                 )
-        }
-
-        pub(crate) fn metadata_generation(&self) -> u64 {
-            self.metadata_run.last_id()
         }
 
         pub(crate) fn mark_probe_connected(&mut self) {

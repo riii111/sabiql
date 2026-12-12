@@ -3,6 +3,7 @@ use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
+use sabiql_app::model::shared::settings::ClipboardBackend;
 
 use crate::app::model::app_state::AppState;
 use crate::app::model::shared::render_output::{ModalTab, PaneArea};
@@ -104,9 +105,21 @@ impl SettingsOverlay {
                 IconMode::label,
                 theme,
             ),
+            SettingsSection::Clipboard => option_list(
+                "Clipboard",
+                ClipboardBackend::ALL,
+                state.settings.selected_clipboard_backend(),
+                state.settings.saved_clipboard_backend(),
+                ClipboardBackend::label,
+                theme,
+            ),
         };
         frame.render_stateful_widget(list, options, &mut selection);
-        if section != SettingsSection::Keymap && preview.height >= 5 {
+        if matches!(
+            section,
+            SettingsSection::Icons | SettingsSection::Appearance
+        ) && preview.height >= 5
+        {
             render_schema_preview(
                 frame,
                 preview,

@@ -124,11 +124,7 @@ pub fn assert_connection_save_fetch_effects(effects: &[Effect], database_type: D
             assert!(matches!(effects[0], Effect::CancelTrackedTasks));
             assert!(matches!(effects[1], Effect::FetchMetadata { .. }));
         }
-        DatabaseType::PostgreSQL => {
-            assert_eq!(effects.len(), 2);
-            assert!(matches!(effects[0], Effect::CancelTrackedTasks));
-            assert!(matches!(effects[1], Effect::FetchEffectiveUser { .. }));
-        }
+        DatabaseType::PostgreSQL => assert!(matches!(effects, [Effect::CancelTrackedTasks])),
         DatabaseType::MySQL => {
             assert!(effects.is_empty());
         }

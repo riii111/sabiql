@@ -21,6 +21,7 @@ sabiql-app = { path = "src/app", version = "3.3.0" }
 sabiql-infra = { path = "src/infra", version = "3.3.0" }
 sabiql-ui = { path = "src/ui", version = "3.3.0" }
 arboard = { version = "3", features = ["wayland-data-control"] }
+base64 = "0.22"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive"] }
 color-eyre = "0.6"
@@ -50,6 +51,7 @@ unicode-width = "0.2"
 urlencoding = "2"
 url = "2"
 uuid = { version = "1", features = ["v4", "v5"] }
+keyring-core = "1"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -74,7 +76,7 @@ categories = ["command-line-utilities", "database"]
 
 [dependencies]
 crossterm.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 color-eyre.workspace = true
 clap.workspace = true
 self_update = { workspace = true, optional = true }
@@ -88,6 +90,7 @@ default = []
 self-update = ["dep:self_update"]
 
 [dev-dependencies]
+libc.workspace = true
 sabiql-domain = { workspace = true, features = ["test-support"] }
 sabiql-app = { workspace = true, features = ["test-support"] }
 sabiql-infra.workspace = true

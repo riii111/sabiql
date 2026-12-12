@@ -5,8 +5,6 @@ use crate::domain::{
 };
 
 use super::PostgresAdapter;
-use super::dsn::database_name;
-use crate::domain::connection::postgres_conninfo;
 
 fn extract_primary_key(columns: &[Column]) -> Option<Vec<String>> {
     let pk_cols: Vec<String> = columns
@@ -30,19 +28,10 @@ impl PostgresAdapter {
         &self,
         endpoint: &PostgresEndpoint,
     ) -> Result<DatabaseMetadata, DbOperationError> {
-        let dsn = postgres_conninfo(endpoint);
-        let schemas_json = self.execute_raw_output(&dsn, Self::schemas_query()).await?;
-        let tables_json = self.execute_raw_output(&dsn, Self::tables_query()).await?;
-
-        let schemas = Self::parse_schemas(&schemas_json)?;
-        let tables = Self::parse_tables(&tables_json)?;
-
-        let db_name = database_name(endpoint);
-        let mut metadata = DatabaseMetadata::new(db_name);
-        metadata.schemas = schemas;
-        metadata.table_summaries = tables;
-
-        Ok(metadata)
+        let json = self
+            .execute_raw_output(endpoint, &Self::metadata_query())
+            .await?;
+        Self::parse_metadata(&json)
     }
 
     pub async fn fetch_effective_user(
@@ -50,7 +39,7 @@ impl PostgresAdapter {
         endpoint: &PostgresEndpoint,
     ) -> Result<Option<String>, DbOperationError> {
         let raw_user = self
-            .execute_raw_output(&postgres_conninfo(endpoint), Self::effective_user_query())
+            .execute_raw_output(endpoint, "SELECT current_user")
             .await?;
         let user = raw_user.trim();
         Ok((!user.is_empty()).then(|| user.to_string()))
@@ -61,7 +50,7 @@ impl PostgresAdapter {
         endpoint: &PostgresEndpoint,
     ) -> Result<TableSignatureSnapshot, DbOperationError> {
         let json = self
-            .execute_raw_output(&postgres_conninfo(endpoint), Self::table_signatures_query())
+            .execute_raw_output(endpoint, Self::table_signatures_query())
             .await?;
         Ok(TableSignatureSnapshot {
             signatures: Self::parse_table_signatures(&json)?,
@@ -75,9 +64,7 @@ impl PostgresAdapter {
         table: &str,
     ) -> Result<Table, DbOperationError> {
         let query = Self::table_detail_query(schema, table);
-        let json = self
-            .execute_raw_output(&postgres_conninfo(endpoint), &query)
-            .await?;
+        let json = self.execute_raw_output(endpoint, &query).await?;
         let (exists, columns, indexes, foreign_keys, rls, triggers, table_info) =
             Self::parse_table_detail_combined(&json)?;
         if !exists {
@@ -112,9 +99,7 @@ impl PostgresAdapter {
             return Ok(Vec::new());
         }
         let query = Self::batch_table_columns_and_fks_query(tables);
-        let json = self
-            .execute_batch_metadata_sql(&postgres_conninfo(endpoint), &query)
-            .await?;
+        let json = self.execute_batch_metadata_sql(endpoint, &query).await?;
         #[derive(serde::Deserialize)]
         struct Row {
             schema: String,
@@ -157,9 +142,7 @@ impl PostgresAdapter {
         table: &str,
     ) -> Result<Table, DbOperationError> {
         let query = Self::table_columns_and_fks_query(schema, table);
-        let json = self
-            .execute_raw_output(&postgres_conninfo(endpoint), &query)
-            .await?;
+        let json = self.execute_raw_output(endpoint, &query).await?;
         let (exists, columns, foreign_keys) = Self::parse_table_columns_and_fks(&json)?;
         if !exists {
             return Err(postgres_table_not_found(schema, table));
@@ -189,6 +172,7 @@ impl PostgresAdapter {
 mod tests {
     use super::*;
     use crate::app::ports::outbound::AccessMode;
+    use crate::domain::RefreshScope;
     use crate::domain::connection::{PostgresConnectionConfig, SslMode};
     use url::Url;
 
@@ -271,17 +255,26 @@ mod tests {
     #[ignore = "requires PostgreSQL, tracked: #133"]
     async fn timeout_with_pg_sleep_returns_timeout_error() {
         let adapter = PostgresAdapter { timeout_secs: 1 };
-        let result = adapter
-            .execute_adhoc(
-                &postgres_test_dsn(),
-                "SELECT pg_sleep(5)",
-                AccessMode::ReadWrite,
-            )
-            .await;
+        let dsn = postgres_test_dsn();
+        let error = adapter
+            .execute_adhoc(&dsn, "SELECT pg_sleep(5)", AccessMode::ReadOnly)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, DbOperationError::Timeout(_)), "{error:?}");
 
+        let error = adapter
+            .execute_adhoc(&dsn, "SELECT pg_sleep(5)", AccessMode::ReadWrite)
+            .await
+            .unwrap_err();
         assert!(
-            matches!(result, Err(DbOperationError::Timeout(_))),
-            "Expected Timeout error, got: {result:?}"
+            matches!(
+                error,
+                DbOperationError::QueryFailedAfterChange {
+                    ref source,
+                    refresh_scope: RefreshScope::Metadata,
+                } if matches!(source.as_ref(), DbOperationError::Timeout(_))
+            ),
+            "{error:?}"
         );
     }
 
@@ -326,8 +319,77 @@ mod tests {
                 config.database = database.to_string();
                 Ok(PostgresEndpoint::Settings(config))
             }
-            PostgresEndpoint::Service(_) => Err("expected PostgreSQL test settings".to_string()),
+            PostgresEndpoint::Uri(_) | PostgresEndpoint::Service(_) => {
+                Err("expected PostgreSQL test settings".to_string())
+            }
         }
+    }
+
+    #[test]
+    fn combined_metadata_parses_tables_schemas_and_effective_user() {
+        let metadata = PostgresAdapter::parse_metadata(
+            r#"{
+                "database_name": "billing",
+                "schemas": [{"name": "public"}],
+                "tables": [{
+                    "schema": "public",
+                    "name": "users",
+                    "row_count_estimate": 4,
+                    "has_rls": true
+                }],
+                "effective_user": " app_user "
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(metadata.database_name, "billing");
+        assert_eq!(metadata.schemas[0].name, "public");
+        assert_eq!(metadata.table_summaries[0].qualified_name(), "public.users");
+        assert_eq!(metadata.table_summaries[0].row_count_estimate, Some(4));
+        assert_eq!(metadata.effective_user.as_deref(), Some("app_user"));
+    }
+
+    #[rstest::rstest]
+    #[case::non_object("[]")]
+    #[case::missing_tables(r#"{"database_name":"app","schemas":[]}"#)]
+    #[case::wrong_schema_type(r#"{"database_name":"app","schemas":["public"],"tables":[]}"#)]
+    #[case::missing_name(r#"{"database_name":"app","schemas":[{}],"tables":[]}"#)]
+    fn combined_metadata_rejects_invalid_catalog(#[case] json: &str) {
+        assert!(matches!(
+            PostgresAdapter::parse_metadata(json),
+            Err(DbOperationError::QueryFailed(_))
+        ));
+    }
+
+    #[test]
+    fn empty_catalog_keeps_the_connected_database_name() {
+        let metadata =
+            PostgresAdapter::parse_metadata(r#"{"database_name":"app","schemas":[],"tables":[]}"#)
+                .unwrap();
+
+        assert_eq!(metadata.database_name, "app");
+        assert!(metadata.schemas.is_empty());
+        assert!(metadata.table_summaries.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PostgreSQL"]
+    async fn real_libpq_metadata_reports_the_database_selected_by_uri_override() {
+        let dsn = std::env::var("SABIQL_TEST_DSN").unwrap_or_else(|_| DEFAULT_TEST_DSN.to_owned());
+        let mut url = Url::parse(&dsn).unwrap();
+        let actual = urlencoding::decode(url.path().trim_start_matches('/'))
+            .unwrap()
+            .into_owned();
+        url.set_path("/sabiql_unused_db");
+        url.query_pairs_mut().append_pair("dbname", &actual);
+        let endpoint = PostgresEndpoint::Uri(url.into());
+
+        let metadata = PostgresAdapter::new()
+            .fetch_metadata(&endpoint)
+            .await
+            .unwrap();
+
+        assert_eq!(metadata.database_name, actual);
     }
 
     #[tokio::test]

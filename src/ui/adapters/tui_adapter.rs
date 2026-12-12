@@ -22,11 +22,16 @@ impl<'a> TuiAdapter<'a> {
             last_cursor_insert: None,
         }
     }
-}
 
-impl Renderer for TuiAdapter<'_> {
-    fn draw(&mut self, state: &AppState, now: Instant) -> RenderResult<RenderOutput> {
-        let output = self.tui.draw_app(state, now)?;
+    fn draw_frame(
+        &mut self,
+        state: &AppState,
+        now: Instant,
+        draw_app: impl FnOnce(&mut TuiRunner, &AppState, Instant) -> std::io::Result<RenderOutput>,
+    ) -> RenderResult<RenderOutput> {
+        // OSC 52 writes must stay outside the complete terminal frame.
+        let _output_lock = std::io::stdout().lock();
+        let output = draw_app(self.tui, state, now)?;
         let uses_insert = uses_insert_cursor(state);
         if self.last_cursor_insert != Some(uses_insert) {
             execute!(
@@ -42,6 +47,16 @@ impl Renderer for TuiAdapter<'_> {
         Ok(output)
     }
 }
+
+impl Renderer for TuiAdapter<'_> {
+    fn draw(&mut self, state: &AppState, now: Instant) -> RenderResult<RenderOutput> {
+        self.draw_frame(state, now, TuiRunner::draw_app)
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[path = "tui_adapter/test_support.rs"]
+pub mod test_support;
 
 fn uses_insert_cursor(state: &AppState) -> bool {
     match state.input_mode() {

@@ -15,6 +15,7 @@ pub(in crate::update) fn settings_apply(state: &AppState) -> Vec<Effect> {
     let theme_id = state.settings.selected_theme();
     let settings = AppSettings {
         theme_id,
+        clipboard_backend: state.settings.selected_clipboard_backend(),
         icon_mode: state.settings.selected_icon_mode(),
         keymap_preset: state.settings.selected_keymap_preset(),
     };
@@ -44,6 +45,7 @@ pub(in crate::update) fn settings_saved(
     state.ui.theme_id = settings.theme_id;
     state.settings.commit_saved(
         settings.theme_id,
+        settings.clipboard_backend,
         settings.icon_mode,
         settings.keymap_preset,
     );

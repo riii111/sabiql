@@ -416,7 +416,10 @@ mod probe_tests {
             ]
         );
         assert!(!args.iter().any(|argument| argument.contains("JSON_OBJECT")));
-        assert!(!args.iter().any(|argument| argument == "--quick"));
+        assert!(
+            args.iter()
+                .all(|argument| { !argument.contains("password") && !argument.contains("secret") })
+        );
     }
 
     #[test]

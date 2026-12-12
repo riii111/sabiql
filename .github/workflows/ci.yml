@@ -94,6 +94,8 @@ jobs:
         run: |
           python3 scripts/ci_test_failure_summary.py \
             target/nextest/ci-all/junit-all-features.xml >> "$GITHUB_STEP_SUMMARY"
+      - name: Test release tag publication guard
+        run: python3 -B scripts/test_check_release_tag.py
       - name: Fail job if tests failed
         if: steps.test_all_features.outcome == 'failure'
         run: exit 1
@@ -192,6 +194,8 @@ jobs:
         run: cargo nextest run -p sabiql --run-ignored ignored-only -E 'test(tests::adapter_postgres)' --show-progress=none
       - name: Run PostgreSQL metadata provider lifecycle test
         run: cargo nextest run -p sabiql-infra --run-ignored ignored-only -E 'test(provider_classifies_full_and_light_missing_relations_without_losing_empty_tables)' --show-progress=none
+      - name: Verify PostgreSQL password transport with a local protocol fixture
+        run: cargo nextest run -p sabiql-infra --run-ignored ignored-only -E 'test(real_libpq_)' --no-tests=fail --show-progress=none
       - name: Run PostgreSQL timeout integration test
         run: cargo nextest run -p sabiql-infra --run-ignored ignored-only -E 'test(timeout_with_pg_sleep_returns_timeout_error)' --show-progress=none
       - name: Run Oracle MySQL 8.4 integration tests (Tier 2)

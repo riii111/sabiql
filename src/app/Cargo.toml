@@ -26,6 +26,8 @@ toml.workspace = true
 unicode-casefold.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
+url.workspace = true
+urlencoding.workspace = true
 sabiql-domain.workspace = true
 uuid.workspace = true
 

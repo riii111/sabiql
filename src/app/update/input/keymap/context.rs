@@ -386,6 +386,7 @@ fn is_dropdown_field(field: ConnectionField) -> bool {
         ConnectionField::DatabaseType
             | ConnectionField::Transport
             | ConnectionField::SslMode
+            | ConnectionField::GetServerPublicKey
             | ConnectionField::CleartextAuth
     )
 }

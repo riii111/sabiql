@@ -15,7 +15,9 @@ mod tests {
     use crate::model::shared::confirm_dialog::ConfirmIntent;
     use crate::model::shared::help::HelpMode;
     use crate::model::shared::input_mode::InputMode;
-    use crate::model::shared::settings::{IconMode, KeymapPreset};
+    use crate::model::shared::settings::{
+        ClipboardBackend, IconMode, KeymapPreset, SettingsSection,
+    };
     use crate::ports::outbound::AppSettings;
     use crate::test_support::endpoint;
     use crate::update::action::{
@@ -243,7 +245,7 @@ mod tests {
                 );
                 route(&mut state, Action::SettingsSelectNext, Instant::now());
 
-                route(&mut state, Action::SettingsPreviousSection, Instant::now());
+                state.settings.select_section(SettingsSection::Icons);
                 route(&mut state, Action::SettingsSelectNext, Instant::now());
 
                 let effects = route(&mut state, Action::SettingsApply, Instant::now());
@@ -273,6 +275,7 @@ mod tests {
                 let effects = route(
                     &mut state,
                     Action::SettingsSaved(Ok(AppSettings {
+                        clipboard_backend: ClipboardBackend::Auto,
                         theme_id: ThemeId::Light,
                         icon_mode: IconMode::Unicode,
                         keymap_preset: KeymapPreset::Ide,

@@ -14,7 +14,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::model::shared::settings::{IconMode, KeymapPreset};
+    use crate::model::shared::settings::{ClipboardBackend, IconMode, KeymapPreset};
     use crate::model::shared::theme_id::ThemeId;
     use crate::ports::outbound::SettingsStoreError;
 
@@ -47,6 +47,7 @@ mod tests {
 
         let action = save(
             AppSettings {
+                clipboard_backend: ClipboardBackend::Auto,
                 theme_id: ThemeId::Light,
                 icon_mode: IconMode::default(),
                 keymap_preset: KeymapPreset::Ide,
@@ -73,6 +74,7 @@ mod tests {
 
         let action = save(
             AppSettings {
+                clipboard_backend: ClipboardBackend::Auto,
                 theme_id: ThemeId::Light,
                 icon_mode: IconMode::default(),
                 keymap_preset: KeymapPreset::default(),

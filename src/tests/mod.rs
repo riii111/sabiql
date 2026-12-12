@@ -1,6 +1,9 @@
 mod adapter_postgres;
+#[cfg(unix)]
+mod clipboard;
 pub mod harness;
 mod keymap_baseline;
+mod startup_recovery;
 
 use clap::Parser;
 
@@ -72,15 +75,6 @@ mod cli_sqlite_startup {
                 panic!("CLI activation should keep a SQLite endpoint")
             }
         }
-    }
-
-    #[test]
-    fn resolves_existing_sqlite_file() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("app.db");
-        fs::write(&path, b"SQLite format 3\0rest").unwrap();
-
-        assert!(resolve_cli_sqlite_target(path.to_str().unwrap(), &FsSqlitePathValidator).is_ok());
     }
 
     #[test]

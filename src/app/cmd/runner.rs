@@ -20,8 +20,8 @@ use crate::cmd::utility as cmd_utility;
 use crate::model::app_state::AppState;
 use crate::ports::outbound::{
     CachedResultExporter, ClipboardWriter, ConnectionStore, ErDiagramExporter, FolderOpener,
-    MetadataProvider, MySqlConnectionProbe, PgServiceEntryReader, QueryExecutor, QueryHistoryStore,
-    Renderer, SettingsStore, SqliteDiagnosticsProvider, SqlitePathValidator,
+    MetadataProvider, MySqlConnectionProbe, PgServiceEntryReader, PreviewPage, QueryExecutor,
+    QueryHistoryStore, Renderer, SettingsStore, SqliteDiagnosticsProvider, SqlitePathValidator,
 };
 use crate::update::action::{Action, QueryContext};
 
@@ -49,6 +49,19 @@ pub struct UtilityDeps {
     pub folder_opener: Arc<dyn FolderOpener>,
 }
 
+#[derive(PartialEq, Eq)]
+struct PreviewCatalog {
+    connection_generation: u64,
+    metadata_generation: u64,
+    schema: String,
+    table: String,
+}
+
+struct TablePreviewOrder {
+    catalog: PreviewCatalog,
+    columns: Arc<tokio::sync::OnceCell<Vec<String>>>,
+}
+
 pub struct EffectRunner {
     metadata_provider: Arc<dyn MetadataProvider>,
     connection: ConnectionDeps,
@@ -57,6 +70,7 @@ pub struct EffectRunner {
     utility: UtilityDeps,
     settings_store: Arc<dyn SettingsStore>,
     action_tx: mpsc::Sender<Action>,
+    preview_order: Mutex<Option<TablePreviewOrder>>,
     query_tasks: SingleTaskOwner,
     table_detail_tasks: SingleTaskOwner,
     prefetch_task: SingleTaskOwner,
@@ -85,6 +99,7 @@ impl EffectRunner {
             utility,
             settings_store,
             action_tx,
+            preview_order: Mutex::default(),
             query_tasks: SingleTaskOwner::default(),
             table_detail_tasks: SingleTaskOwner::default(),
             prefetch_task: SingleTaskOwner::default(),
@@ -93,6 +108,42 @@ impl EffectRunner {
             sqlite_diagnostics_task: sqlite_diagnostics::SqliteDiagnosticsTaskOwner::default(),
             smart_er_refresh_task: SingleTaskOwner::default(),
             settings_save: Mutex::new(None),
+        }
+    }
+
+    fn preview_page(
+        &self,
+        state: &AppState,
+        schema: &str,
+        table: &str,
+        limit: usize,
+        offset: usize,
+    ) -> PreviewPage {
+        let catalog = PreviewCatalog {
+            connection_generation: state.session.database_generation(),
+            metadata_generation: state.session.metadata_generation(),
+            schema: schema.to_owned(),
+            table: table.to_owned(),
+        };
+        let mut cache = self
+            .preview_order
+            .lock()
+            .expect("preview order lock poisoned");
+        let columns = match &*cache {
+            Some(order) if order.catalog == catalog => Arc::clone(&order.columns),
+            _ => Arc::clone(
+                &cache
+                    .insert(TablePreviewOrder {
+                        catalog,
+                        columns: Arc::default(),
+                    })
+                    .columns,
+            ),
+        };
+        PreviewPage {
+            limit,
+            offset,
+            order_columns: columns,
         }
     }
 
@@ -170,14 +221,25 @@ impl EffectRunner {
                     Arc::clone(&self.utility.clipboard),
                     content,
                     target,
+                    state.settings.saved_clipboard_backend(),
                 ));
             }
-            Effect::OpenFolder { path } => {
-                let failure = cmd_utility::open_folder(self.utility.folder_opener.as_ref(), &path);
+            Effect::OpenFolder {
+                path,
+                revision,
+                export_message,
+            } => {
+                let failure = cmd_utility::open_folder(
+                    self.utility.folder_opener.as_ref(),
+                    &path,
+                    revision,
+                    export_message,
+                );
                 self.spawn_report(async move { failure });
             }
 
             Effect::SaveAndConnect {
+                password_update,
                 id,
                 name,
                 config,
@@ -188,9 +250,10 @@ impl EffectRunner {
                     self.connection.clone(),
                     metadata(),
                     SaveAndConnectRequest {
+                        password_update,
                         id,
                         name,
-                        config,
+                        config: *config,
                         run_id,
                         run_guard,
                     },
@@ -205,10 +268,11 @@ impl EffectRunner {
                 );
                 self.connection_task.replace(self.report(task)).await;
             }
-            Effect::LoadConnectionForEdit { id } => {
-                self.spawn_report(cmd_connection::load_connection_for_edit(
+            Effect::LoadConnectionProfile { id, run_id } => {
+                self.spawn_report(cmd_connection::load_connection_profile(
                     Arc::clone(&self.connection.connection_store),
                     id,
+                    run_id,
                 ));
             }
             Effect::LoadConnections => {
@@ -285,6 +349,7 @@ impl EffectRunner {
                 offset,
                 target_page,
             } => {
+                let page = self.preview_page(state, &schema, &table, limit, offset);
                 let task = cmd_query::execute_preview(
                     executor(),
                     endpoint,
@@ -295,8 +360,7 @@ impl EffectRunner {
                         generation,
                         target_page,
                     },
-                    limit,
-                    offset,
+                    page,
                 );
                 self.query_tasks.replace(self.report(task)).await;
             }
@@ -319,6 +383,7 @@ impl EffectRunner {
                     generation,
                     detail_run_id,
                 );
+                let page = self.preview_page(state, &schema, &table, limit, offset);
                 let preview = cmd_query::execute_preview(
                     executor(),
                     endpoint,
@@ -329,8 +394,7 @@ impl EffectRunner {
                         generation,
                         target_page,
                     },
-                    limit,
-                    offset,
+                    page,
                 );
                 // The preview supersedes the running query, which is stopped here because the detail task does not own the query slot.
                 self.query_tasks.cancel().await;
@@ -540,6 +604,43 @@ mod tests {
     use crate::ports::outbound::{MySqlConnectionProbeResult, RenderOutput, RenderResult};
     use crate::test_support::endpoint;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn preview_order_expires_on_table_change_reload_ddl_or_connection_activation() {
+        use crate::domain::ConnectionId;
+
+        let (tx, _) = mpsc::channel(1);
+        let runner = test_fixtures::make_runner(
+            Arc::new(MockMetadataProvider::new()),
+            Arc::new(MockQueryExecutor::new()),
+            Arc::new(MockConnectionStore::new()),
+            tx,
+        );
+        let mut state = AppState::new("test".into());
+        let order = |state: &AppState, table: &str| {
+            runner
+                .preview_page(state, "public", table, 10, 0)
+                .order_columns
+        };
+
+        let initial = order(&state, "users");
+        initial.set(vec!["id".into()]).unwrap();
+        assert_eq!(order(&state, "users").get(), initial.get());
+        assert!(order(&state, "orders").get().is_none());
+        let orders = order(&state, "orders");
+        let _ = state.session.begin_reload();
+        let reloaded = order(&state, "orders");
+        assert!(!Arc::ptr_eq(&orders, &reloaded));
+        let _ = state.session.begin_metadata_refresh();
+        let ddl = order(&state, "orders");
+        assert!(!Arc::ptr_eq(&reloaded, &ddl));
+        state.session.activate_connection(
+            &ConnectionId::new(),
+            "next",
+            &endpoint::postgres("postgres://localhost/next"),
+        );
+        assert!(!Arc::ptr_eq(&ddl, &order(&state, "orders")));
+    }
 
     mod generate_er_diagram {
         use super::*;
@@ -1010,8 +1111,7 @@ mod tests {
                 _endpoint: &ConnectionEndpoint,
                 _schema: &str,
                 _table: &str,
-                _limit: usize,
-                _offset: usize,
+                _page: PreviewPage,
             ) -> Result<QueryResult, DbOperationError> {
                 let _guard = DropFlag(Arc::clone(&self.dropped));
                 self.started
@@ -1344,7 +1444,7 @@ mod tests {
             let mut executor = MockQueryExecutor::new();
             executor
                 .expect_execute_preview()
-                .returning(|_, _, _, _, _| Ok(test_fixtures::sample_query_result()));
+                .returning(|_, _, _, _| Ok(test_fixtures::sample_query_result()));
             let (tx, _rx) = mpsc::channel(8);
             let runner = test_fixtures::make_runner(
                 Arc::new(provider),
@@ -1396,7 +1496,7 @@ mod tests {
             executor
                 .expect_execute_preview()
                 .once()
-                .returning(|_, _, _, _, _| Ok(test_fixtures::sample_query_result()));
+                .returning(|_, _, _, _| Ok(test_fixtures::sample_query_result()));
             let (tx, mut rx) = mpsc::channel(8);
             let runner = test_fixtures::make_runner(
                 Arc::new(GatedTableDetailProvider {
@@ -1463,97 +1563,17 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use tokio::sync::oneshot;
-        use tokio::time::{Duration, timeout};
 
         use super::*;
-        use crate::domain::Table;
         use crate::domain::connection::ConnectionId;
-        use crate::ports::outbound::DbOperationError;
 
         use crate::update::reducer::reduce;
 
-        struct PendingMetadataProvider {
-            metadata_started: Mutex<Option<oneshot::Sender<()>>>,
-            effective_user_started: Mutex<Option<oneshot::Sender<()>>>,
-            effective_user_result: Mutex<Option<oneshot::Receiver<String>>>,
-            dropped: Arc<AtomicUsize>,
-        }
-
-        #[async_trait::async_trait]
-        impl MetadataProvider for PendingMetadataProvider {
-            async fn fetch_metadata(
-                &self,
-                _endpoint: &ConnectionEndpoint,
-            ) -> Result<DatabaseMetadata, DbOperationError> {
-                let _guard = DropCounter(Arc::clone(&self.dropped));
-                self.metadata_started
-                    .lock()
-                    .expect("metadata started signal lock poisoned")
-                    .take()
-                    .expect("metadata should start once")
-                    .send(())
-                    .ok();
-                pending().await
-            }
-
-            async fn fetch_effective_user(
-                &self,
-                _endpoint: &ConnectionEndpoint,
-            ) -> Result<Option<String>, DbOperationError> {
-                let _guard = DropCounter(Arc::clone(&self.dropped));
-                self.effective_user_started
-                    .lock()
-                    .expect("effective user started signal lock poisoned")
-                    .take()
-                    .expect("effective user should start once")
-                    .send(())
-                    .ok();
-                let result = self.effective_user_result.lock().unwrap().take();
-                match result {
-                    Some(result) => Ok(Some(result.await.unwrap())),
-                    None => pending().await,
-                }
-            }
-
-            async fn fetch_table_detail(
-                &self,
-                _endpoint: &ConnectionEndpoint,
-                _schema: &str,
-                _table: &str,
-            ) -> Result<Table, DbOperationError> {
-                unreachable!("test only starts metadata tasks")
-            }
-
-            async fn fetch_table_columns_and_fks(
-                &self,
-                _endpoint: &ConnectionEndpoint,
-                _schema: &str,
-                _table: &str,
-            ) -> Result<Table, DbOperationError> {
-                unreachable!("test only starts metadata tasks")
-            }
-
-            async fn fetch_table_signatures(
-                &self,
-                _endpoint: &ConnectionEndpoint,
-            ) -> Result<TableSignatureSnapshot, DbOperationError> {
-                unreachable!("test only starts metadata tasks")
-            }
-        }
-
         #[tokio::test]
-        async fn removed_table_allows_new_effective_user_result_after_old_tasks_join() {
-            let (started_tx, started_rx) = oneshot::channel();
-            let (result_tx, result_rx) = oneshot::channel();
-            let provider = PendingMetadataProvider {
-                metadata_started: Mutex::new(None),
-                effective_user_started: Mutex::new(Some(started_tx)),
-                effective_user_result: Mutex::new(Some(result_rx)),
-                dropped: Arc::new(AtomicUsize::new(0)),
-            };
+        async fn removed_table_cancels_old_tasks_and_keeps_refreshed_user() {
             let (action_tx, mut action_rx) = mpsc::channel(8);
             let runner = test_fixtures::make_runner(
-                Arc::new(provider),
+                Arc::new(MockMetadataProvider::new()),
                 Arc::new(MockQueryExecutor::new()),
                 Arc::new(MockConnectionStore::new()),
                 action_tx,
@@ -1582,11 +1602,13 @@ mod tests {
                 .session
                 .select_table("public", "users", &mut state.query);
             let run_id = state.session.begin_metadata_refresh();
+            let mut metadata = DatabaseMetadata::new("test".into());
+            metadata.effective_user = Some("refreshed_user".into());
             let effects = reduce(
                 &mut state,
                 Action::MetadataLoaded {
                     run_id,
-                    outcome: Ok(Arc::new(DatabaseMetadata::new("test".to_string()))),
+                    outcome: Ok(Arc::new(metadata)),
                 },
                 Instant::now(),
             );
@@ -1595,25 +1617,15 @@ mod tests {
                 .execute_effects(effects, &mut NoopRenderer, &mut state)
                 .await
                 .unwrap();
-            timeout(Duration::from_secs(1), started_rx)
-                .await
-                .unwrap()
-                .unwrap();
             assert_eq!(old_dropped.load(Ordering::SeqCst), 1);
-            result_tx.send("refreshed_user".to_string()).unwrap();
-            let action = timeout(Duration::from_secs(1), action_rx.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(matches!(action, Action::EffectiveUserLoaded { .. }));
-            reduce(&mut state, action, Instant::now());
-
+            assert!(action_rx.try_recv().is_err());
             assert_eq!(state.session.effective_user(), Some("refreshed_user"));
             assert!(state.session.selected_table_key().is_none());
         }
     }
 
     mod connection_task_lifecycle {
+        use crate::ports::outbound::connection_store::PasswordUpdate;
         use std::fs;
         use std::future::pending;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1807,9 +1819,10 @@ mod tests {
             runner
                 .execute_effects(
                     vec![Effect::SaveAndConnect {
+                        password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "old".to_string(),
-                        config: mysql_config(),
+                        config: Box::new(mysql_config()),
                         run_id: 1,
                         run_guard: test_fixtures::active_connection_save_guard(1),
                     }],
@@ -1916,12 +1929,13 @@ mod tests {
             runner
                 .execute_effects(
                     vec![Effect::SaveAndConnect {
+                        password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "Local".to_string(),
-                        config: ConnectionConfig::SQLite(
+                        config: Box::new(ConnectionConfig::SQLite(
                             SqliteConnectionConfig::new(path.to_string_lossy().to_string())
                                 .unwrap(),
-                        ),
+                        )),
                         run_id,
                         run_guard,
                     }],
@@ -1967,9 +1981,10 @@ mod tests {
             runner
                 .execute_effects(
                     vec![Effect::SaveAndConnect {
+                        password_update: PasswordUpdate::UseInput,
                         id: None,
                         name: "PostgreSQL".to_string(),
-                        config: postgres_config(),
+                        config: Box::new(postgres_config()),
                         run_id: 1,
                         run_guard: test_fixtures::active_connection_save_guard(1),
                     }],

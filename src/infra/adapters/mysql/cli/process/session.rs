@@ -59,10 +59,24 @@ impl MySqlMetadataSession {
     pub(in crate::adapters::mysql) async fn prepare_read_only_and_probe(
         &mut self,
     ) -> Result<MySqlServerCapabilities, DbOperationError> {
+        self.prepare_read_only_with_identity(false)
+            .await
+            .map(|(capabilities, _)| capabilities)
+    }
+
+    pub(in crate::adapters::mysql) async fn prepare_read_only_with_identity(
+        &mut self,
+        include_effective_user: bool,
+    ) -> Result<(MySqlServerCapabilities, Option<String>), DbOperationError> {
         configure_mysql_session(&mut self.process, AccessMode::ReadOnly).await?;
         let marker = Uuid::new_v4().simple().to_string();
+        let identity_column = if include_effective_user {
+            ", CURRENT_USER() AS __sabiql_effective_user"
+        } else {
+            ""
+        };
         let query = format!(
-            "SELECT '{marker}' AS __sabiql_probe, VERSION() AS __sabiql_server_version, @@lower_case_table_names AS __sabiql_lower_case_table_names"
+            "SELECT '{marker}' AS __sabiql_probe, VERSION() AS __sabiql_server_version, @@lower_case_table_names AS __sabiql_lower_case_table_names{identity_column}"
         );
         let result = self.execute(&query).await?;
         validate_metadata_probe(&result, &marker)
@@ -128,6 +142,10 @@ impl MySqlMetadataSession {
         Ok(())
     }
 
+    pub(in crate::adapters::mysql) async fn cleanup(&mut self) {
+        cleanup_mysql_process(&mut self.process).await;
+    }
+
     pub(in crate::adapters::mysql) async fn finish_preview(
         &mut self,
     ) -> Result<(), DbOperationError> {
@@ -162,7 +180,7 @@ impl MySqlMetadataSession {
                 "mysql query exceeded the execution timeout".to_string(),
             )),
         };
-        cleanup_mysql_process(&mut self.process).await;
+        self.cleanup().await;
         result
     }
 }
@@ -179,25 +197,35 @@ fn normalize_empty_result_columns(result: &mut MySqlResultSet, expected_columns:
 fn validate_metadata_probe(
     result: &MySqlResultSet,
     marker: &str,
-) -> Result<MySqlServerCapabilities, DbOperationError> {
-    if result.values.len() != 1
-        || result.columns
+) -> Result<(MySqlServerCapabilities, Option<String>), DbOperationError> {
+    let unexpected = || {
+        DbOperationError::QueryFailed("mysql metadata probe returned an unexpected result".into())
+    };
+    let [values] = result.values.as_slice() else {
+        return Err(unexpected());
+    };
+    let columns = &result.columns;
+    if !matches!(columns.len(), 3 | 4)
+        || values.len() != columns.len()
+        || columns[..3]
             != [
                 "__sabiql_probe",
                 "__sabiql_server_version",
                 "__sabiql_lower_case_table_names",
             ]
+        || columns
+            .get(3)
+            .is_some_and(|name| name != "__sabiql_effective_user")
+        || values[0].as_str() != Some(marker)
     {
-        return Err(DbOperationError::QueryFailed(
-            "mysql metadata probe returned an unexpected result".to_string(),
-        ));
+        return Err(unexpected());
     }
-    let values = &result.values[0];
-    if values.len() != 3 || values[0].as_str() != Some(marker) {
-        return Err(DbOperationError::QueryFailed(
-            "mysql metadata probe returned an unexpected result".to_string(),
-        ));
-    }
+    let effective_user = values
+        .get(3)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
     let server_version = values[1].as_str().ok_or_else(|| {
         DbOperationError::QueryFailed("mysql metadata probe returned no server version".to_string())
     })?;
@@ -214,8 +242,8 @@ fn validate_metadata_probe(
             DbOperationError::QueryFailed("invalid MySQL lower_case_table_names value".to_string())
         })?;
     validate_lower_case_table_names(lower_case_table_names)?;
-    Ok(mysql_server_capabilities(
-        server_version,
-        lower_case_table_names,
+    Ok((
+        mysql_server_capabilities(server_version, lower_case_table_names),
+        effective_user,
     ))
 }

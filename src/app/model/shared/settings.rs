@@ -1,20 +1,64 @@
 use super::theme_id::ThemeId;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ClipboardBackend {
+    #[default]
+    Auto,
+    Native,
+    Osc52,
+}
+
+impl ClipboardBackend {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Native, Self::Osc52];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Native => "OS clipboard",
+            Self::Osc52 => "Terminal (OSC 52)",
+        }
+    }
+
+    pub fn config_value(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Native => "native",
+            Self::Osc52 => "osc52",
+        }
+    }
+
+    pub fn from_config_value(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|backend| backend.config_value() == value)
+    }
+
+    fn next(self) -> Self {
+        Self::ALL[(self as usize + 1).min(Self::ALL.len() - 1)]
+    }
+
+    fn previous(self) -> Self {
+        Self::ALL[(self as usize).saturating_sub(1)]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
     Appearance,
     Keymap,
     Icons,
+    Clipboard,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 3] = [Self::Appearance, Self::Keymap, Self::Icons];
+    pub const ALL: [Self; 4] = [Self::Appearance, Self::Keymap, Self::Icons, Self::Clipboard];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Keymap => "Keymap",
             Self::Icons => "Icons",
+            Self::Clipboard => "Clipboard",
         }
     }
 
@@ -131,6 +175,8 @@ impl KeymapPreset {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsState {
+    saved_clipboard_backend: ClipboardBackend,
+    selected_clipboard_backend: ClipboardBackend,
     previous_theme: ThemeId,
     selected_theme: ThemeId,
     saved_icon_mode: IconMode,
@@ -143,6 +189,8 @@ pub struct SettingsState {
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
+            saved_clipboard_backend: ClipboardBackend::Auto,
+            selected_clipboard_backend: ClipboardBackend::Auto,
             previous_theme: ThemeId::Default,
             selected_theme: ThemeId::Default,
             saved_icon_mode: IconMode::default(),
@@ -155,6 +203,19 @@ impl Default for SettingsState {
 }
 
 impl SettingsState {
+    pub fn load_clipboard_backend(&mut self, backend: ClipboardBackend) {
+        self.saved_clipboard_backend = backend;
+        self.selected_clipboard_backend = backend;
+    }
+
+    pub fn saved_clipboard_backend(&self) -> ClipboardBackend {
+        self.saved_clipboard_backend
+    }
+
+    pub fn selected_clipboard_backend(&self) -> ClipboardBackend {
+        self.selected_clipboard_backend
+    }
+
     pub fn load_icon_mode(&mut self, mode: IconMode) {
         self.saved_icon_mode = mode;
         self.selected_icon_mode = mode;
@@ -176,6 +237,7 @@ impl SettingsState {
     pub fn open(&mut self, current_theme: ThemeId) {
         self.previous_theme = current_theme;
         self.selected_theme = current_theme;
+        self.selected_clipboard_backend = self.saved_clipboard_backend;
         self.selected_icon_mode = self.saved_icon_mode;
         self.selected_keymap_preset = self.saved_keymap_preset;
         self.section = SettingsSection::Appearance;
@@ -215,6 +277,9 @@ impl SettingsState {
 
     pub fn select_next(&mut self) {
         match self.section {
+            SettingsSection::Clipboard => {
+                self.selected_clipboard_backend = self.selected_clipboard_backend.next();
+            }
             SettingsSection::Appearance => {
                 self.selected_theme = self.selected_theme.next();
             }
@@ -227,6 +292,9 @@ impl SettingsState {
 
     pub fn select_previous(&mut self) {
         match self.section {
+            SettingsSection::Clipboard => {
+                self.selected_clipboard_backend = self.selected_clipboard_backend.previous();
+            }
             SettingsSection::Appearance => {
                 self.selected_theme = self.selected_theme.previous();
             }
@@ -240,13 +308,16 @@ impl SettingsState {
     pub fn commit_saved(
         &mut self,
         theme: ThemeId,
+        clipboard_backend: ClipboardBackend,
         icon_mode: IconMode,
         keymap_preset: KeymapPreset,
     ) {
         // A save completes after later input can arrive, so a selection edited since the save is kept instead of being reset to the saved values.
-        let edited_since_save = self.selected_theme != theme
+        let edited_since_save = self.selected_clipboard_backend != clipboard_backend
+            || self.selected_theme != theme
             || self.selected_icon_mode != icon_mode
             || self.selected_keymap_preset != keymap_preset;
+        self.saved_clipboard_backend = clipboard_backend;
         self.previous_theme = theme;
         self.saved_icon_mode = icon_mode;
         self.saved_keymap_preset = keymap_preset;
@@ -257,6 +328,7 @@ impl SettingsState {
 
     pub fn discard_selection(&mut self) {
         self.selected_theme = self.previous_theme;
+        self.selected_clipboard_backend = self.saved_clipboard_backend;
         self.selected_icon_mode = self.saved_icon_mode;
         self.selected_keymap_preset = self.saved_keymap_preset;
     }

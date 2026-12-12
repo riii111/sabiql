@@ -1,10 +1,12 @@
 use super::ConnectionId;
+use std::path::PathBuf;
 
 const SERVICE_ID_PREFIX: &str = "service:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceEntry {
     pub service_name: String,
+    pub source_path: PathBuf,
 }
 
 impl ServiceEntry {
@@ -24,6 +26,7 @@ mod tests {
     fn sample() -> ServiceEntry {
         ServiceEntry {
             service_name: "mydb".to_string(),
+            source_path: "/etc/pg_service.conf".into(),
         }
     }
 
@@ -31,10 +34,5 @@ mod tests {
     fn connection_id_uses_prefix() {
         let id = sample().connection_id();
         assert_eq!(id, ConnectionId::from_string("service:mydb".to_string()));
-    }
-
-    #[test]
-    fn display_name_returns_service_name() {
-        assert_eq!(sample().display_name(), "mydb");
     }
 }

@@ -8,6 +8,6 @@ expression: output
 │  Name:       [                            ]                │
 │  Path:       [ /tmp/app.db                ]                │
 │                                                            │
-│  Note: Connection info is stored locally in plain text     │
+│  Note: Passwords use the OS secret store when supported    │
 │                                                            │
 ╰ Tab/⇧Tab: Field │ Enter: Toggle │ ^S: Connect │ Esc: Cancel╯

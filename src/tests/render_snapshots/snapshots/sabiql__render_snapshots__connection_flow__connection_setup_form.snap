@@ -33,7 +33,7 @@ expression: output
 │                                       ││          │                                                            │                                                  │
 │                                       ││          │  → host='localhost' port='5432' dbname='mydb' user='postg  │                                                  │
 │                                       ││          │    res' sslmode='prefer'                                   │                                                  │
-│                                       ││          │  Note: Connection info is stored locally in plain text     │                                                  │
+│                                       ││          │  Note: Passwords use the OS secret store when supported    │                                                  │
 │                                       ││          │                                                            │                                                  │
 │                                       ││          ╰ Tab/⇧Tab: Field │ Enter: Toggle │ ^S: Connect │ Esc: Cancel╯                                                  │
 │                                       ││                                                                                                                          │

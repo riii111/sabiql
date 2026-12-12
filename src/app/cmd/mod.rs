@@ -1,4 +1,5 @@
 pub(in crate::cmd) mod browse;
+pub mod cli_connection;
 pub mod cli_sqlite;
 pub(in crate::cmd) mod connection;
 pub mod effect;

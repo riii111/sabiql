@@ -1,3 +1,6 @@
+use crate::model::shared::settings::ClipboardBackend;
+use crate::ports::outbound::ClipboardOutcome;
+use crate::ports::outbound::ServiceFileContents;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -10,7 +13,7 @@ use tokio::sync::mpsc;
 use crate::cmd::effect::Effect;
 use crate::cmd::runner::{ConnectionDeps, EffectRunner, ErDeps, QueryDeps, UtilityDeps};
 use crate::domain::SqliteDiagnosticsSnapshot;
-use crate::domain::connection::{ConnectionEndpoint, ServiceEntry};
+use crate::domain::connection::ConnectionEndpoint;
 use crate::domain::query_history::{QueryHistoryEntry, QueryHistoryScope};
 use crate::domain::{
     DiagnosticField, ErTableInfo, QueryResult, QuerySource, SqlitePathError,
@@ -134,15 +137,22 @@ impl MySqlConnectionProbe for NoopMySqlConnectionProbe {
 
 pub struct NoopPgServiceEntryReader;
 impl PgServiceEntryReader for NoopPgServiceEntryReader {
-    fn read_services(&self) -> Result<(Vec<ServiceEntry>, PathBuf), ServiceFileError> {
-        Ok((vec![], PathBuf::new()))
+    fn read_services(&self) -> Result<ServiceFileContents, ServiceFileError> {
+        Ok(ServiceFileContents {
+            entries: vec![],
+            warning: None,
+        })
     }
 }
 
 pub struct NoopClipboardWriter;
 impl ClipboardWriter for NoopClipboardWriter {
-    fn copy_text(&self, _content: &str) -> Result<(), ClipboardError> {
-        Ok(())
+    fn copy_text(
+        &self,
+        _content: &str,
+        _: ClipboardBackend,
+    ) -> Result<ClipboardOutcome, ClipboardError> {
+        Ok(ClipboardOutcome::Copied)
     }
 }
 

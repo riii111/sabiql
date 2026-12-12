@@ -27,7 +27,7 @@ const FIELD_HEIGHT: u16 = 1;
 const MODAL_VERTICAL_CHROME: u16 = 6;
 const MODAL_HORIZONTAL_CHROME: u16 = 6;
 const MIN_PREVIEW_LINES: usize = 2;
-const CLEARTEXT_AUTH_OPTIONS: &[&str] = &["disabled", "enabled"];
+const BOOLEAN_OPTIONS: &[&str] = &["disabled", "enabled"];
 
 fn bracketed_input(content: &str, border_style: Style, theme: &ThemePalette) -> Line<'static> {
     Line::from(vec![
@@ -136,6 +136,15 @@ impl ConnectionSetup {
                     form_state.validation_error(ConnectionField::CleartextAuth),
                     theme,
                 ),
+                ConnectionField::GetServerPublicKey => Self::render_dropdown_field(
+                    frame,
+                    chunks[idx],
+                    field.label(),
+                    get_server_public_key_label(form_state),
+                    form_state.focused_field() == ConnectionField::GetServerPublicKey,
+                    form_state.validation_error(ConnectionField::GetServerPublicKey),
+                    theme,
+                ),
                 field => Self::render_text_field(
                     frame,
                     chunks[idx],
@@ -151,16 +160,21 @@ impl ConnectionSetup {
             Self::render_dsn_preview(frame, chunks[field_count + 1], &preview_lines, theme);
         }
 
+        let field_hint = match form_state.focused_field() {
+            ConnectionField::ServerPublicKeyPath => {
+                "Local file containing the server's RSA public key"
+            }
+            ConnectionField::GetServerPublicKey => "Fetch the RSA public key from the MySQL server",
+            _ => form_state.password_storage_hint(),
+        };
         let notice = if form_state.cleartext_auth_plugin_enabled() {
             vec![
                 Line::from("Note: password is sent via mysql_clear_password"),
                 Line::from("TLS required: REQUIRED, VERIFY_CA, or VERIFY_IDENTITY"),
-                Line::from("Note: Connection info is stored locally in plain text"),
+                Line::from(field_hint),
             ]
         } else {
-            vec![Line::from(
-                "Note: Connection info is stored locally in plain text",
-            )]
+            vec![Line::from(field_hint)]
         };
         let notice_para =
             Paragraph::new(notice).style(Style::default().fg(theme.component.feedback.note_text));
@@ -210,13 +224,15 @@ impl ConnectionSetup {
                     selected_index,
                     theme,
                 ),
-                ConnectionDropdown::CleartextAuth => Self::render_dropdown_list(
-                    frame,
-                    field_area,
-                    CLEARTEXT_AUTH_OPTIONS.iter().copied(),
-                    selected_index,
-                    theme,
-                ),
+                ConnectionDropdown::CleartextAuth | ConnectionDropdown::GetServerPublicKey => {
+                    Self::render_dropdown_list(
+                        frame,
+                        field_area,
+                        BOOLEAN_OPTIONS.iter().copied(),
+                        selected_index,
+                        theme,
+                    );
+                }
             }
         }
     }
@@ -481,6 +497,14 @@ fn ssl_mode_label(state: &ConnectionSetupState) -> String {
 
 fn cleartext_auth_label(state: &ConnectionSetupState) -> &'static str {
     if state.cleartext_auth_plugin_enabled() {
+        "enabled"
+    } else {
+        "disabled"
+    }
+}
+
+fn get_server_public_key_label(state: &ConnectionSetupState) -> &'static str {
+    if state.get_server_public_key_enabled() {
         "enabled"
     } else {
         "disabled"
@@ -812,26 +836,32 @@ mod tests {
     }
 
     #[test]
-    fn preview_lines_use_two_rows_with_ellipsis() {
-        assert_eq!(
-            preview_lines("host='localhost' port='5432'", 12, 2),
-            vec!["→ host='loca".to_string(), "  lhost' po…".to_string()]
-        );
-    }
+    fn preview_lines_preserve_ascii_and_unicode_rows() {
+        let cases = [
+            (
+                "host='localhost' port='5432'",
+                12,
+                2,
+                vec!["→ host='loca".to_string(), "  lhost' po…".to_string()],
+            ),
+            (
+                "dbname='日本語db' sslmode='prefer'",
+                12,
+                2,
+                vec!["→ dbname='日".to_string(), "  本語db' s…".to_string()],
+            ),
+        ];
 
-    #[test]
-    fn preview_lines_respect_display_width() {
-        let lines = preview_lines("dbname='日本語db' sslmode='prefer'", 12, 2);
+        for (input, width, rows, expected) in cases {
+            let lines = preview_lines(input, width, rows);
 
-        assert_eq!(
-            lines,
-            vec!["→ dbname='日".to_string(), "  本語db' s…".to_string()]
-        );
-        assert!(
-            lines
-                .iter()
-                .all(|line| UnicodeWidthStr::width(line.as_str()) <= 12)
-        );
+            assert_eq!(lines, expected);
+            assert!(
+                lines
+                    .iter()
+                    .all(|line| UnicodeWidthStr::width(line.as_str()) <= width)
+            );
+        }
     }
 
     #[test]

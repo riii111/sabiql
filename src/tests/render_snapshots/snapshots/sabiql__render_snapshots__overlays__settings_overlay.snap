@@ -4,7 +4,7 @@ expression: output
 ---
 ╭ Settings ───────────────────────────────────────────────────────────────────────────────────────╮
 │                                                                                                 │
-│    Appearance  Keymap  Icons                                                                    │
+│    Appearance  Keymap  Icons  Clipboard                                                         │
 │                                                                                                 │
 │   Theme─────────────────────────   ┌ Schema preview ────────────────────────────────────────┐   │
 │   ▸ Sabiql Dark  saved             │ ▦ orders                                               │   │

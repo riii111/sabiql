@@ -12,9 +12,9 @@ use crate::domain::connection::{
     SqliteConnectionConfig, SqliteConnectionConfigError, SslMode,
 };
 
-pub(crate) const CURRENT_VERSION: u32 = 3;
+pub(crate) const CURRENT_VERSION: u32 = 4;
 // Version 2 remains readable because older config files omit db_type and map to PostgreSQL.
-const SUPPORTED_CONFIG_VERSIONS: &[u32] = &[2, CURRENT_VERSION];
+const SUPPORTED_CONFIG_VERSIONS: &[u32] = &[2, 3, CURRENT_VERSION];
 
 pub(crate) fn is_supported_config_version(version: u32) -> bool {
     SUPPORTED_CONFIG_VERSIONS.contains(&version)
@@ -25,7 +25,7 @@ pub(crate) struct ConfigVersionCheck {
     pub version: u32,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ConnectionConfigFile {
     pub version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -33,19 +33,23 @@ pub(crate) struct ConnectionConfigFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard_backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keymap_preset: Option<String>,
     pub connections: Vec<ConnectionConfigEntry>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ConnectionConfigEntry {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_ref: Option<String>,
     #[serde(flatten)]
     pub engine: EngineConfigEntry,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "db_type")]
 pub(crate) enum EngineConfigEntry {
     #[serde(rename = "postgresql")]
@@ -56,7 +60,7 @@ pub(crate) enum EngineConfigEntry {
     MySQL(MySqlConfigEntry),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PostgresConfigEntry {
     #[serde(default)]
     pub host: String,
@@ -66,17 +70,18 @@ pub(crate) struct PostgresConfigEntry {
     #[serde(default)]
     pub username: String,
     #[serde(default)]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub password: String,
     #[serde(default)]
     pub ssl_mode: SslMode,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SqliteConfigEntry {
     pub path: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct MySqlConfigEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
@@ -86,6 +91,7 @@ pub(crate) struct MySqlConfigEntry {
     pub database: Option<String>,
     pub username: Option<String>,
     #[serde(default)]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub password: String,
     #[serde(rename = "mysql_ssl_mode", default)]
     pub ssl_mode: MySqlSslMode,
@@ -106,6 +112,12 @@ pub(crate) struct MySqlConfigEntry {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub enable_cleartext_plugin: bool,
+    #[serde(
+        rename = "mysql_get_server_public_key",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub get_server_public_key: bool,
     #[serde(rename = "mysql_transport", default, skip_serializing_if = "is_tcp")]
     pub transport: MySqlTransport,
     #[serde(
@@ -152,26 +164,50 @@ impl<'de> Deserialize<'de> for EngineConfigEntry {
 impl Default for ConnectionConfigFile {
     fn default() -> Self {
         Self {
-            version: CURRENT_VERSION,
+            version: 3,
             theme: None,
             icon_mode: None,
+            clipboard_backend: None,
             keymap_preset: None,
             connections: Vec::new(),
         }
     }
 }
 
-impl ConnectionConfigFile {
-    pub(crate) fn profiles(&self) -> Result<Vec<ConnectionProfile>, ConnectionProfileError> {
-        self.connections
-            .iter()
-            .map(ConnectionProfile::try_from)
-            .collect()
+impl ConnectionConfigEntry {
+    pub(crate) fn password(&self) -> Option<&str> {
+        match &self.engine {
+            EngineConfigEntry::PostgreSQL(pg) => Some(&pg.password),
+            EngineConfigEntry::MySQL(mysql) => Some(&mysql.password),
+            EngineConfigEntry::SQLite(_) => None,
+        }
     }
 
-    pub(crate) fn set_profiles(&mut self, profiles: &[ConnectionProfile]) {
-        self.version = CURRENT_VERSION;
-        self.connections = profiles.iter().map(ConnectionConfigEntry::from).collect();
+    pub(crate) fn from_profile_with_password_ref(
+        profile: &ConnectionProfile,
+        password_ref: Option<String>,
+    ) -> Self {
+        let mut entry = Self::from(profile);
+        match &mut entry.engine {
+            EngineConfigEntry::PostgreSQL(pg) => pg.password.clear(),
+            EngineConfigEntry::MySQL(mysql) => mysql.password.clear(),
+            EngineConfigEntry::SQLite(_) => {}
+        }
+        entry.password_ref = password_ref;
+        entry
+    }
+
+    pub(crate) fn to_profile_with_password(
+        &self,
+        password: String,
+    ) -> Result<ConnectionProfile, ConnectionProfileError> {
+        let mut profile = ConnectionProfile::try_from(self)?;
+        match &mut profile.config {
+            ConnectionConfig::PostgreSQL(pg) => pg.password = password,
+            ConnectionConfig::MySQL(mysql) => mysql.password = password,
+            ConnectionConfig::SQLite(_) => {}
+        }
+        Ok(profile)
     }
 }
 
@@ -209,6 +245,7 @@ impl From<&ConnectionProfile> for ConnectionConfigEntry {
                     ssl_key: config.ssl_key.clone(),
                     server_public_key_path: config.server_public_key_path.clone(),
                     enable_cleartext_plugin: config.enable_cleartext_plugin,
+                    get_server_public_key: config.get_server_public_key,
                     transport: config.transport,
                     transport_path: config.transport_path.clone(),
                 })
@@ -217,6 +254,7 @@ impl From<&ConnectionProfile> for ConnectionConfigEntry {
         Self {
             id: profile.id.as_str().to_string(),
             name: profile.name.as_str().to_string(),
+            password_ref: None,
             engine,
         }
     }
@@ -263,6 +301,7 @@ impl TryFrom<&ConnectionConfigEntry> for ConnectionProfile {
                 )
                 .with_server_public_key_path(entry.server_public_key_path.clone())
                 .with_transport(entry.transport, entry.transport_path.clone())
+                .with_get_server_public_key(entry.get_server_public_key)
                 .with_cleartext_auth_plugin(entry.enable_cleartext_plugin),
             ),
         };
@@ -322,6 +361,7 @@ mod tests {
         ConnectionConfigEntry {
             id: "test-id".to_string(),
             name: "Test".to_string(),
+            password_ref: None,
             engine: EngineConfigEntry::PostgreSQL(PostgresConfigEntry {
                 host: "localhost".to_string(),
                 port: 5432,
@@ -337,6 +377,7 @@ mod tests {
         ConnectionConfigEntry {
             id: "sqlite-id".to_string(),
             name: "Local".to_string(),
+            password_ref: None,
             engine: EngineConfigEntry::SQLite(SqliteConfigEntry {
                 path: path.map(str::to_string),
             }),
@@ -356,6 +397,7 @@ mod tests {
             ssl_key: None,
             server_public_key_path: None,
             enable_cleartext_plugin: false,
+            get_server_public_key: false,
             transport: MySqlTransport::Tcp,
             transport_path: None,
         }
@@ -365,6 +407,7 @@ mod tests {
         ConnectionConfigEntry {
             id: "mysql-id".to_string(),
             name: "MySQL".to_string(),
+            password_ref: None,
             engine: EngineConfigEntry::MySQL(fields),
         }
     }
@@ -471,8 +514,10 @@ mysql_ssl_mode = "REQUIRED"
             }))
             .unwrap(),
         ];
-        let mut file = ConnectionConfigFile::default();
-        file.set_profiles(&profiles);
+        let file = ConnectionConfigFile {
+            connections: profiles.iter().map(ConnectionConfigEntry::from).collect(),
+            ..ConnectionConfigFile::default()
+        };
 
         assert_eq!(
             toml::to_string_pretty(&file).unwrap(),

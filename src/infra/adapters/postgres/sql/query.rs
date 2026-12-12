@@ -93,8 +93,12 @@ impl PostgresAdapter {
         "
     }
 
-    pub(in crate::adapters::postgres) fn effective_user_query() -> &'static str {
-        "SELECT current_user"
+    pub(in crate::adapters::postgres) fn metadata_query() -> String {
+        format!(
+            "SELECT json_build_object('database_name', current_database(), 'schemas', ({schemas}), 'tables', ({tables}), 'effective_user', current_user)",
+            schemas = Self::schemas_query().trim(),
+            tables = Self::tables_query().trim(),
+        )
     }
 
     pub(in crate::adapters::postgres) fn columns_query(schema: &str, table: &str) -> String {
@@ -435,14 +439,6 @@ impl PostgresAdapter {
 #[cfg(test)]
 mod tests {
     use crate::adapters::postgres::PostgresAdapter;
-
-    #[test]
-    fn effective_user_query_selects_current_user() {
-        assert_eq!(
-            PostgresAdapter::effective_user_query(),
-            "SELECT current_user"
-        );
-    }
 
     mod preview_query {
         use super::*;

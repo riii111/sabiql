@@ -90,13 +90,16 @@ pub(in crate::update) fn csv_exported(
             return vec![];
         }
     };
-    state
-        .messages
-        .set_success_at(format!("Exported {row_count} rows → {path}"), now);
+    let export_message = format!("Exported {row_count} rows → {path}");
+    state.messages.set_success_at(export_message.clone(), now);
     let folder = Path::new(&path)
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    vec![Effect::OpenFolder { path: folder }]
+    vec![Effect::OpenFolder {
+        path: folder,
+        revision: state.messages.revision(),
+        export_message,
+    }]
 }
 
 pub(in crate::update) fn result_next_page(state: &mut AppState, now: Instant) -> Vec<Effect> {

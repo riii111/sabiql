@@ -25,18 +25,27 @@ pub fn build_dsn(endpoint: &ConnectionEndpoint) -> String {
 )]
 pub fn postgres_conninfo(endpoint: &PostgresEndpoint) -> String {
     match endpoint {
-        PostgresEndpoint::Settings(config) => settings_conninfo(config),
-        PostgresEndpoint::Service(service_name) => format!("service={service_name}"),
+        PostgresEndpoint::Uri(uri) => uri.clone(),
+        PostgresEndpoint::Settings(config) => settings_conninfo(config, &config.password),
+        PostgresEndpoint::Service(service_name) => {
+            format!("service={}", quote_conninfo_value(service_name))
+        }
     }
 }
 
-fn settings_conninfo(config: &PostgresConnectionConfig) -> String {
+impl PostgresConnectionConfig {
+    pub fn conninfo_without_password(&self) -> String {
+        settings_conninfo(self, "")
+    }
+}
+
+fn settings_conninfo(config: &PostgresConnectionConfig, password: &str) -> String {
     let mut parts = Vec::new();
     push_conninfo_part(&mut parts, "host", config.host.trim());
     push_conninfo_part(&mut parts, "port", &config.port.to_string());
     push_conninfo_part(&mut parts, "dbname", config.database.trim());
     push_conninfo_part(&mut parts, "user", config.username.trim());
-    push_conninfo_part(&mut parts, "password", config.password.as_str());
+    push_conninfo_part(&mut parts, "password", password);
     push_conninfo_part(&mut parts, "sslmode", &config.ssl_mode.to_string());
     parts.join(" ")
 }
@@ -47,7 +56,7 @@ fn push_conninfo_part(parts: &mut Vec<String>, key: &str, value: &str) {
     }
 }
 
-fn quote_conninfo_value(value: &str) -> String {
+pub fn quote_conninfo_value(value: &str) -> String {
     let escaped = value.replace('\\', "\\\\").replace('\'', "\\'");
     format!("'{escaped}'")
 }
@@ -91,6 +100,10 @@ fn mysql_dsn(config: &MySqlConnectionConfig) -> String {
     }
     if let Some(path) = config.ssl_key.as_deref() {
         url.query_pairs_mut().append_pair("ssl-key", path);
+    }
+    if config.get_server_public_key {
+        url.query_pairs_mut()
+            .append_pair("get-server-public-key", "true");
     }
     if let Some(path) = config.server_public_key_path.as_deref() {
         url.query_pairs_mut()

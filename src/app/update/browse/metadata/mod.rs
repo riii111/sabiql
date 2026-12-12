@@ -360,7 +360,7 @@ mod tests {
         }
 
         #[test]
-        fn table_disappeared_clears_selection_and_cancels_before_effective_user_fetch() {
+        fn table_disappeared_clears_pagination_and_result() {
             let mut state = state_with_dsn("postgres://localhost/test");
             let _ = state
                 .session
@@ -370,13 +370,7 @@ mod tests {
             let action = metadata_loaded_action(&mut state, metadata);
             let effects = route(&mut state, action, Instant::now());
 
-            assert!(matches!(
-                effects.as_slice(),
-                [
-                    Effect::CancelTrackedTasks,
-                    Effect::FetchEffectiveUser { .. }
-                ]
-            ));
+            assert!(matches!(effects.as_slice(), [Effect::CancelTrackedTasks]));
 
             assert!(state.query.pagination.table().is_empty());
             assert!(state.query.current_result().is_none());
@@ -434,7 +428,7 @@ mod tests {
             assert_eq!(state.ui.explorer_selected(), 1);
             assert!(matches!(
                 effects.as_slice(),
-                [Effect::FetchEffectiveUser { .. }, Effect::LoadTable { table, .. }]
+                [Effect::LoadTable { table, .. }]
                     if table == "users"
             ));
         }
@@ -447,10 +441,7 @@ mod tests {
             let action = metadata_loaded_action(&mut state, metadata);
             let effects = route(&mut state, action, Instant::now());
 
-            assert!(matches!(
-                effects.as_slice(),
-                [Effect::FetchEffectiveUser { .. }]
-            ));
+            assert!(effects.is_empty());
 
             assert_eq!(state.ui.explorer_selected(), 0);
         }

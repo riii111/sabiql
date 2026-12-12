@@ -1,3 +1,7 @@
+use crate::domain::connection::ConnectionProfile;
+use crate::model::connection::list::ProfileLoadPurpose;
+use crate::ports::outbound::connection_store::{PasswordUpdate, StoredProfile};
+use crate::update::action::ConnectionTarget;
 use std::time::Instant;
 
 use crate::cmd::effect::Effect;
@@ -9,12 +13,14 @@ use crate::update::connection::helpers::reset_active_connection_state;
 use crate::update::query_context::termination_effects;
 
 pub(in crate::update) fn open_modal_connection_selector(state: &mut AppState) -> Vec<Effect> {
+    state.ui.cancel_profile_load();
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
     vec![Effect::LoadConnections]
 }
 
 pub(in crate::update) fn request_delete_selected_connection(state: &mut AppState) -> Vec<Effect> {
+    state.ui.cancel_profile_load();
     use crate::model::connection::list::ConnectionListItem;
     let selected_idx = state.ui.connection_list_selected();
     let profile_idx = match state.connection_list_items().get(selected_idx) {
@@ -103,25 +109,86 @@ pub(in crate::update) fn connection_deleted(
     }
 }
 
-pub(in crate::update) fn request_edit_selected_connection(state: &AppState) -> Vec<Effect> {
+pub(in crate::update) fn selected_profile(state: &AppState) -> Option<&ConnectionProfile> {
     use crate::model::connection::list::ConnectionListItem;
-    let selected_idx = state.ui.connection_list_selected();
-    let profile_idx = match state.connection_list_items().get(selected_idx) {
-        Some(ConnectionListItem::Profile(i)) => *i,
-        _ => return vec![],
+    let ConnectionListItem::Profile(index) = state
+        .connection_list_items()
+        .get(state.ui.connection_list_selected())?
+    else {
+        return None;
     };
-    if let Some(connection) = state.connections().get(profile_idx) {
-        let id = connection.id.clone();
-        vec![Effect::LoadConnectionForEdit { id }]
-    } else {
-        vec![]
+    state.connections().get(*index)
+}
+
+pub(in crate::update) fn load_selected_profile(
+    state: &mut AppState,
+    purpose: ProfileLoadPurpose,
+) -> Vec<Effect> {
+    let Some(profile) = selected_profile(state) else {
+        return vec![];
+    };
+    let id = profile.id.clone();
+    let Some(run_id) = state.ui.request_profile(&id, purpose) else {
+        return vec![];
+    };
+    vec![Effect::LoadConnectionProfile { id, run_id }]
+}
+
+pub(in crate::update) fn profile_loaded(
+    state: &mut AppState,
+    run_id: u64,
+    outcome: Result<Box<StoredProfile>, String>,
+) -> Vec<Effect> {
+    let Some((id, purpose)) = state.ui.finish_profile_load(run_id) else {
+        return vec![];
+    };
+    if state.input_mode() != InputMode::ConnectionSelector
+        || selected_profile(state).is_none_or(|profile| profile.id != id)
+    {
+        return vec![];
+    }
+    let profile = match outcome {
+        Ok(profile) => profile,
+        Err(message) => {
+            state.messages.set_error(message);
+            return vec![];
+        }
+    };
+    match purpose {
+        ProfileLoadPurpose::Edit => {
+            let update = match (profile.credential_revision, profile.password_read_failure) {
+                (Some(reference), Some(reason)) => {
+                    state.messages.set_error(reason.to_string());
+                    PasswordUpdate::Unreadable {
+                        reference,
+                        reason,
+                        edited: false,
+                    }
+                }
+                (revision, _) => PasswordUpdate::KeepStored(revision),
+            };
+            super::setup::connection_edit_loaded(state, &profile.profile, update)
+        }
+        ProfileLoadPurpose::Connect => {
+            if let Some(reason) = profile.password_read_failure {
+                state
+                    .messages
+                    .set_error(format!("{reason}. Press e to edit this connection."));
+                return vec![];
+            }
+            state.modal.set_mode(InputMode::Normal);
+            super::lifecycle::switch_connection(
+                state,
+                ConnectionTarget::from_profile(&profile.profile),
+            )
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::connection::{ConnectionId, ConnectionProfile, DatabaseType, SslMode};
+    use crate::domain::connection::{ConnectionId, DatabaseType, SslMode};
     use crate::model::connection::list::build_connection_list;
     use crate::model::shared::ui_state::ResultNavMode;
     use crate::test_support::endpoint;
@@ -261,16 +328,14 @@ mod tests {
                 Instant::now(),
             );
 
-            assert_eq!(
-                state.modal.return_destination(),
-                InputMode::ConnectionSelector
-            );
+            assert_eq!(state.modal.pop_mode(), InputMode::ConnectionSelector);
         }
     }
 
     mod connection_deleted {
         use super::*;
         use crate::domain::SqliteDiagnosticsSnapshot;
+        use crate::model::connection::cache::ConnectionCache;
         use crate::model::connection::state::ConnectionState;
         use crate::model::er_state::ErStatus;
         use crate::model::shared::inspector_tab::InspectorTab;
@@ -279,7 +344,6 @@ mod tests {
         use crate::test_support::connection::{
             assert_explain_state_cleared, assert_sqlite_diagnostics_cleared,
         };
-        use crate::update::action::ConnectionTarget;
 
         #[test]
         fn removes_connection_from_list() {
@@ -298,6 +362,43 @@ mod tests {
             assert_eq!(state.connections().len(), 1);
             assert_eq!(state.connections()[0].name.as_str(), "Second");
             assert_eq!(state.connection_list_items(), build_connection_list(1, 0));
+        }
+
+        #[test]
+        fn cleanup_warning_removes_deleted_connection_and_remains_visible() {
+            let mut state = AppState::new("test".to_string());
+            let deleted = create_profile("Deleted");
+            let id = deleted.id.clone();
+            state.set_connections(vec![deleted, create_profile("Remaining")]);
+            state.session.activate_connection(
+                &id,
+                "Deleted",
+                &endpoint::postgres("postgres://localhost/db"),
+            );
+            state
+                .session
+                .set_connection_state(ConnectionState::Connected);
+            state
+                .connection_caches
+                .insert(id.clone(), ConnectionCache::default());
+            let deleted_id = id.clone();
+            let warning =
+                "Configuration changes were saved; cleanup could not be confirmed".to_string();
+
+            route(
+                &mut state,
+                Action::ConnectionDeletedWithCleanupWarning {
+                    id,
+                    warning: warning.clone(),
+                },
+                Instant::now(),
+            );
+
+            assert!(state.session.active_connection_id().is_none());
+            assert!(!state.connection_caches.contains_key(&deleted_id));
+            assert_eq!(state.connections().len(), 1);
+            assert_eq!(state.connections()[0].name.as_str(), "Remaining");
+            assert_eq!(state.messages.last_error(), Some(warning.as_str()));
         }
 
         #[test]
@@ -444,6 +545,9 @@ mod tests {
                 Instant::now(),
             );
 
+            assert!(state.session.active_connection_id().is_none());
+            assert!(state.session.endpoint().is_none());
+            assert!(state.session.connection_state().is_not_connected());
             assert_eq!(state.query.pagination.current_page(), 0);
             assert_eq!(
                 state.result_interaction.selection().mode(),
@@ -560,6 +664,7 @@ mod tests {
                 vec![profile],
                 vec![ServiceEntry {
                     service_name: "mydb".to_string(),
+                    source_path: "/etc/pg_service.conf".into(),
                 }],
             );
             state.modal.set_mode(InputMode::Normal);

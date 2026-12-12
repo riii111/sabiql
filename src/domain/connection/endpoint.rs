@@ -6,9 +6,7 @@ use super::config::{
 use super::database_type::DatabaseType;
 use super::service_entry::ServiceEntry;
 
-const MASKED_PASSWORD: &str = "****";
-
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionEndpoint {
     PostgreSQL(PostgresEndpoint),
     SQLite(SqliteConnectionConfig),
@@ -17,6 +15,7 @@ pub enum ConnectionEndpoint {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum PostgresEndpoint {
+    Uri(String),
     Settings(PostgresConnectionConfig),
     Service(String),
 }
@@ -67,9 +66,9 @@ impl ConnectionEndpoint {
     pub fn is_postgres_service(&self) -> bool {
         match self {
             Self::PostgreSQL(PostgresEndpoint::Service(_)) => true,
-            Self::PostgreSQL(PostgresEndpoint::Settings(_)) | Self::SQLite(_) | Self::MySQL(_) => {
-                false
-            }
+            Self::PostgreSQL(PostgresEndpoint::Settings(_) | PostgresEndpoint::Uri(_))
+            | Self::SQLite(_)
+            | Self::MySQL(_) => false,
         }
     }
 }
@@ -97,39 +96,11 @@ impl From<&ServiceEntry> for ConnectionEndpoint {
     }
 }
 
-impl fmt::Debug for ConnectionEndpoint {
-    #[deny(
-        clippy::wildcard_enum_match_arm,
-        clippy::match_wildcard_for_single_variants,
-        reason = "Every engine must name its own answer so a new engine fails to compile instead of silently inheriting another engine's behavior."
-    )]
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::PostgreSQL(endpoint) => {
-                formatter.debug_tuple("PostgreSQL").field(endpoint).finish()
-            }
-            Self::SQLite(config) => formatter.debug_tuple("SQLite").field(config).finish(),
-            Self::MySQL(config) => {
-                let masked = MySqlConnectionConfig {
-                    password: MASKED_PASSWORD.to_string(),
-                    ..config.clone()
-                };
-                formatter.debug_tuple("MySQL").field(&masked).finish()
-            }
-        }
-    }
-}
-
 impl fmt::Debug for PostgresEndpoint {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Settings(config) => {
-                let masked = PostgresConnectionConfig {
-                    password: MASKED_PASSWORD.to_string(),
-                    ..config.clone()
-                };
-                formatter.debug_tuple("Settings").field(&masked).finish()
-            }
+            Self::Settings(config) => formatter.debug_tuple("Settings").field(config).finish(),
+            Self::Uri(_) => formatter.write_str("Uri(<redacted>)"),
             Self::Service(service_name) => formatter
                 .debug_tuple("Service")
                 .field(service_name)
@@ -173,6 +144,7 @@ mod tests {
 
     fn service_entry() -> ServiceEntry {
         ServiceEntry {
+            source_path: "/etc/pg_service.conf".into(),
             service_name: "my service".to_string(),
         }
     }

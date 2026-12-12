@@ -1,3 +1,5 @@
+use crate::ports::outbound::ClipboardOutcome;
+use crate::ports::outbound::connection_store::StoredProfile;
 use std::sync::Arc;
 
 use crate::domain::connection::{
@@ -267,6 +269,7 @@ pub struct ErDiagramInfo {
 
 #[derive(Debug, Clone)]
 pub struct SavedConnection {
+    pub cleanup_warning: Option<String>,
     pub target: ConnectionTarget,
     pub mysql_lower_case_table_names: Option<u8>,
     pub metadata: Option<Arc<DatabaseMetadata>>,
@@ -296,7 +299,6 @@ pub struct CsvExport {
 pub struct ConnectionsLoadedPayload {
     pub profiles: Vec<ConnectionProfile>,
     pub services: Vec<ServiceEntry>,
-    pub service_file_path: Option<std::path::PathBuf>,
     pub profile_load_warning: Option<String>,
     pub service_load_warning: Option<String>,
 }
@@ -422,7 +424,10 @@ pub enum Action {
         run_id: u64,
         outcome: Result<u8, DbOperationError>,
     },
-    ConnectionEditLoaded(Result<Box<ConnectionProfile>, String>),
+    ConnectionProfileLoaded {
+        run_id: u64,
+        outcome: Result<Box<StoredProfile>, String>,
+    },
     CloseConnectionError,
     ToggleConnectionErrorDetails,
     CopyConnectionError,
@@ -430,6 +435,10 @@ pub enum Action {
     RetryConnection,
     RequestDeleteSelectedConnection,
     ConnectionDeleted(Result<ConnectionId, String>),
+    ConnectionDeletedWithCleanupWarning {
+        id: ConnectionId,
+        warning: String,
+    },
     RequestEditSelectedConnection,
 
     // SQLite diagnostics
@@ -541,9 +550,12 @@ pub enum Action {
     SubmitCellEditWrite,
     Copied {
         target: CopyTarget,
-        outcome: Result<(), ClipboardError>,
+        outcome: Result<ClipboardOutcome, ClipboardError>,
     },
-    OpenFolderFailed(Arc<std::io::Error>),
+    OpenFolderFailed {
+        revision: u64,
+        message: String,
+    },
     ToggleFocus,
     ToggleReadOnly,
 
@@ -952,56 +964,56 @@ mod tests {
                     "copied SqlModal",
                     Action::Copied {
                         target: CopyTarget::Panel(FlashId::SqlModal),
-                        outcome: Ok(()),
+                        outcome: Ok(ClipboardOutcome::Copied),
                     },
                 ),
                 (
                     "copied Ddl",
                     Action::Copied {
                         target: CopyTarget::Panel(FlashId::Ddl),
-                        outcome: Ok(()),
+                        outcome: Ok(ClipboardOutcome::Copied),
                     },
                 ),
                 (
                     "copied JsonDetail",
                     Action::Copied {
                         target: CopyTarget::Panel(FlashId::JsonDetail),
-                        outcome: Ok(()),
+                        outcome: Ok(ClipboardOutcome::Copied),
                     },
                 ),
                 (
                     "copied CellDetail",
                     Action::Copied {
                         target: CopyTarget::Panel(FlashId::CellDetail),
-                        outcome: Ok(()),
+                        outcome: Ok(ClipboardOutcome::Copied),
                     },
                 ),
                 (
                     "copied RowDetail",
                     Action::Copied {
                         target: CopyTarget::Panel(FlashId::RowDetail),
-                        outcome: Ok(()),
+                        outcome: Ok(ClipboardOutcome::Copied),
                     },
                 ),
                 (
                     "copied ResultCell",
                     Action::Copied {
                         target: CopyTarget::ResultCell { row: 0, col: 0 },
-                        outcome: Ok(()),
+                        outcome: Ok(ClipboardOutcome::Copied),
                     },
                 ),
                 (
                     "copied ResultRow",
                     Action::Copied {
                         target: CopyTarget::ResultRow { row: 0 },
-                        outcome: Ok(()),
+                        outcome: Ok(ClipboardOutcome::Copied),
                     },
                 ),
                 (
                     "copied ConnectionError",
                     Action::Copied {
                         target: CopyTarget::ConnectionError,
-                        outcome: Ok(()),
+                        outcome: Ok(ClipboardOutcome::Copied),
                     },
                 ),
                 (

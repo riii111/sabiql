@@ -73,8 +73,20 @@ impl MySqlAdapter {
     ) -> Result<DatabaseMetadata, DbOperationError> {
         let target = NormalizedMySqlConfig::new(config)?;
         let database = catalog::selected_database(&target)?;
-        let tables = catalog::fetch_metadata_snapshot(&target, database).await?;
+        let (capabilities, table_result, effective_user) = catalog::fetch_table_catalog(
+            &target,
+            std::ffi::OsStr::new("mysql"),
+            super::cli::MYSQL_QUERY_TIMEOUT,
+        )
+        .await?;
+        let tables = catalog::metadata_snapshot_from_result(
+            database,
+            None,
+            &table_result,
+            capabilities.lower_case_table_names,
+        )?;
         let mut metadata = DatabaseMetadata::new(database.to_string());
+        metadata.effective_user = effective_user;
         metadata.schemas = vec![Schema::new(database.to_string())];
         metadata.table_summaries = tables.into_iter().map(catalog::table_summary).collect();
         Ok(metadata)
@@ -117,12 +129,7 @@ impl MySqlAdapter {
         config: &MySqlConnectionConfig,
         tables: &[(String, String)],
     ) -> Result<Vec<Table>, DbOperationError> {
-        let requested: std::collections::HashSet<_> = tables.iter().collect();
-        let details = signature::fetch_table_details(config).await?;
-        Ok(details
-            .into_iter()
-            .filter(|table| requested.contains(&(table.schema.clone(), table.name.clone())))
-            .collect())
+        signature::fetch_table_details(config, tables).await
     }
 
     pub async fn fetch_table_signatures(

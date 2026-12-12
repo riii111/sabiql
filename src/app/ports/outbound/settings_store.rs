@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
-use crate::model::shared::settings::{IconMode, KeymapPreset};
+use crate::model::shared::settings::{ClipboardBackend, IconMode, KeymapPreset};
 use crate::model::shared::theme_id::ThemeId;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppSettings {
+    pub clipboard_backend: ClipboardBackend,
     pub theme_id: ThemeId,
     pub icon_mode: IconMode,
     pub keymap_preset: KeymapPreset,
@@ -13,6 +14,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            clipboard_backend: ClipboardBackend::Auto,
             theme_id: ThemeId::Default,
             icon_mode: IconMode::default(),
             keymap_preset: KeymapPreset::Default,

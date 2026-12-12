@@ -1,3 +1,4 @@
+use crate::ports::outbound::connection_store::PasswordUpdate;
 use std::sync::Arc;
 
 use crate::domain::connection::{ConnectionConfig, ConnectionEndpoint, ConnectionId};
@@ -12,9 +13,10 @@ pub enum Effect {
     Render,
 
     SaveAndConnect {
+        password_update: PasswordUpdate,
         id: Option<ConnectionId>,
         name: String,
-        config: ConnectionConfig,
+        config: Box<ConnectionConfig>,
         run_id: u64,
         run_guard: Arc<ConnectionSaveGuard>,
     },
@@ -22,8 +24,9 @@ pub enum Effect {
         target: ConnectionTarget,
         run_id: u64,
     },
-    LoadConnectionForEdit {
+    LoadConnectionProfile {
         id: ConnectionId,
+        run_id: u64,
     },
     LoadConnections,
     DeleteConnection {
@@ -124,6 +127,8 @@ pub enum Effect {
         target: CopyTarget,
     },
     OpenFolder {
+        revision: u64,
+        export_message: String,
         path: std::path::PathBuf,
     },
 

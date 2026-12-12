@@ -4,6 +4,7 @@
 // - Perform I/O operations
 // - Spawn async tasks
 
+use crate::model::connection::list::ProfileLoadPurpose;
 use std::time::Instant;
 
 use super::{
@@ -196,8 +197,8 @@ pub(in crate::update) fn route(state: &mut AppState, action: Action, now: Instan
             run_id,
             outcome,
         } => connection::lifecycle::mysql_connection_probed(state, target, run_id, outcome),
-        Action::ConnectionEditLoaded(outcome) => {
-            connection::setup::connection_edit_loaded(state, outcome)
+        Action::ConnectionProfileLoaded { run_id, outcome } => {
+            connection::selector::profile_loaded(state, run_id, outcome)
         }
         Action::CloseConnectionError => connection::error::close_connection_error(state),
         Action::ToggleConnectionErrorDetails => {
@@ -210,11 +211,16 @@ pub(in crate::update) fn route(state: &mut AppState, action: Action, now: Instan
         Action::RequestDeleteSelectedConnection => {
             connection::selector::request_delete_selected_connection(state)
         }
+        Action::ConnectionDeletedWithCleanupWarning { id, warning } => {
+            let effects = connection::selector::connection_deleted(state, Ok(id), now);
+            state.messages.set_error(warning);
+            effects
+        }
         Action::ConnectionDeleted(outcome) => {
             connection::selector::connection_deleted(state, outcome, now)
         }
         Action::RequestEditSelectedConnection => {
-            connection::selector::request_edit_selected_connection(state)
+            connection::selector::load_selected_profile(state, ProfileLoadPurpose::Edit)
         }
         Action::RunSqliteDiagnosticsQuickCheck => {
             modal::sqlite_diagnostics::run_sqlite_diagnostics_quick_check(state)
@@ -435,10 +441,8 @@ pub(in crate::update) fn route(state: &mut AppState, action: Action, now: Instan
             clipboard::copied(state, target, outcome, now);
             vec![]
         }
-        Action::OpenFolderFailed(error) => {
-            state
-                .messages
-                .set_error(format!("Failed to open folder: {error}"));
+        Action::OpenFolderFailed { revision, message } => {
+            state.messages.keep_success_with_detail(revision, message);
 
             vec![]
         }
@@ -564,6 +568,7 @@ fn select_table(state: &mut AppState, table: &TableSummary, now: Instant) -> Vec
 
 #[cfg(test)]
 mod tests {
+    use crate::ports::outbound::ClipboardOutcome;
     use std::sync::Arc;
 
     use super::*;
@@ -826,7 +831,7 @@ mod tests {
                 &mut json_state,
                 Action::Copied {
                     target: CopyTarget::Panel(FlashId::JsonDetail),
-                    outcome: Ok(()),
+                    outcome: Ok(ClipboardOutcome::Copied),
                 },
             );
             assert_unsupported_action_is_a_noop(&mut json_state, Action::JsonEnterEdit);
@@ -1468,19 +1473,12 @@ mod tests {
         }
 
         #[test]
-        fn reload_failure_keeps_pending_effective_user_fetch_alive() {
+        fn reload_failure_keeps_last_known_effective_user() {
             let mut state = create_test_state();
-            let metadata_action =
-                metadata_loaded_action(&mut state, DatabaseMetadata::new("test".to_string()));
-            let metadata_effects = reduce(&mut state, metadata_action, Instant::now());
-            let user_run_id = metadata_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::FetchEffectiveUser { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .expect("metadata load should start user fetch");
-
+            let mut metadata = DatabaseMetadata::new("test".into());
+            metadata.effective_user = Some("postgres".into());
+            let action = metadata_loaded_action(&mut state, metadata);
+            reduce(&mut state, action, Instant::now());
             let reload_effects = reduce(&mut state, Action::ReloadMetadata, Instant::now());
             let reload_run_id = reload_effects
                 .iter()
@@ -1502,17 +1500,6 @@ mod tests {
             );
 
             assert!(state.session.connection_state().is_connected());
-            assert!(state.session.is_current_effective_user_run(user_run_id));
-
-            reduce(
-                &mut state,
-                Action::EffectiveUserLoaded {
-                    run_id: user_run_id,
-                    effective_user: Some("postgres".to_string()),
-                },
-                Instant::now(),
-            );
-
             assert_eq!(state.session.effective_user(), Some("postgres"));
         }
 
@@ -1732,7 +1719,7 @@ mod tests {
                 &mut state,
                 Action::Copied {
                     target: CopyTarget::ConnectionError,
-                    outcome: Ok(()),
+                    outcome: Ok(ClipboardOutcome::Copied),
                 },
                 now,
             );
@@ -2054,6 +2041,7 @@ mod tests {
                 Action::ConnectionSaved {
                     run_id,
                     outcome: Ok(SavedConnection {
+                        cleanup_warning: None,
                         target: ConnectionTarget {
                             id: ConnectionId::new(),
                             name: "Test Connection".to_string(),
@@ -2792,7 +2780,7 @@ mod tests {
             assert!(!state.ui.pending_er_picker());
             assert_eq!(state.input_mode(), InputMode::ErTablePicker);
             assert!(
-                effects
+                !effects
                     .iter()
                     .any(|effect| matches!(effect, Effect::FetchEffectiveUser { .. }))
             );

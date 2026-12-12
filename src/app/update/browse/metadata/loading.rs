@@ -33,12 +33,10 @@ pub(in crate::update) fn metadata_loaded(
 
     let has_tables = !metadata.table_summaries.is_empty();
     state.session.mark_connected(Arc::clone(&metadata));
-    let effective_user_run_id = state.session.begin_effective_user_fetch();
-
-    let mut effects = vec![Effect::FetchEffectiveUser {
-        endpoint: Arc::clone(&endpoint),
-        run_id: effective_user_run_id,
-    }];
+    state
+        .session
+        .mark_effective_user_loaded(metadata.effective_user.clone());
+    let mut effects = Vec::new();
 
     if state.query.pagination.table().is_empty() {
         state

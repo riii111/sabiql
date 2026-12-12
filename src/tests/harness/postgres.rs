@@ -132,7 +132,9 @@ fn uri_path_decodes_percent_encoded_dbname() {
     let endpoint = postgres_endpoint_from_url("postgres://localhost/my%2Fdb");
     match endpoint {
         PostgresEndpoint::Settings(config) => assert_eq!(config.database, "my/db"),
-        PostgresEndpoint::Service(_) => panic!("expected PostgreSQL settings"),
+        PostgresEndpoint::Uri(_) | PostgresEndpoint::Service(_) => {
+            panic!("expected PostgreSQL settings")
+        }
     }
 }
 

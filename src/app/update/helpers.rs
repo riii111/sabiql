@@ -508,6 +508,7 @@ fn validate_mysql_field(state: &mut ConnectionSetupState, field: ConnectionField
             }
         }
         ConnectionField::DatabaseType
+        | ConnectionField::GetServerPublicKey
         | ConnectionField::Name
         | ConnectionField::Transport
         | ConnectionField::Host

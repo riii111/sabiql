@@ -13,8 +13,8 @@ mod connection {
 
     use crate::adapters::mysql::MySqlAdapter;
     use crate::adapters::mysql::integration_harness::{
-        MYSQL_FIXTURE_TABLE, mysql_cache_miss_config, mysql_integration_config, mysql_tls_config,
-        with_mysql_test_db,
+        MYSQL_FIXTURE_TABLE, mysql_cache_miss_config, mysql_cache_miss_retrieval_config,
+        mysql_integration_config, mysql_tls_config, with_mysql_test_db,
     };
     use sabiql_app::model::connection::error::ConnectionErrorInfo;
     use sabiql_app::ports::outbound::{AccessMode, DbOperationError};
@@ -100,6 +100,26 @@ mod connection {
             })
         })
         .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Oracle MySQL 8.4 server and mysql CLI"]
+    async fn connects_with_server_public_key_retrieval() {
+        let config = mysql_cache_miss_retrieval_config()
+            .with_server_public_key_path(None)
+            .with_get_server_public_key(true);
+        assert!(config.server_public_key_path.is_none());
+        let adapter = MySqlAdapter::new();
+        adapter.probe(&config).await.unwrap();
+        let result = adapter
+            .execute_adhoc(
+                &config,
+                &format!("SELECT id FROM {MYSQL_FIXTURE_TABLE}"),
+                AccessMode::ReadOnly,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.values(), [[QueryValue::Text("1".to_string())]]);
     }
 
     fn mysql_tls_test_config() -> MySqlConnectionConfig {
@@ -346,6 +366,47 @@ mod metadata_fetch {
             })
         })
         .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Oracle MySQL 8.4 server and CLI"]
+    async fn batch_reads_only_requested_catalog_rows_and_keeps_outgoing_references() {
+        use crate::adapters::mysql::sql::{
+            requested_table_pairs, signature_columns_query, signature_foreign_keys_query,
+            signature_unique_columns_query, tables_query,
+        };
+
+        with_mysql_test_db(|db| {
+            Box::pin(async move {
+                let selected = [("sabiql_test".to_owned(), MYSQL_FK_CHILD.to_owned())];
+                let details = db.adapter().fetch_table_columns_and_fks_batch(db.config(), &selected)
+                    .await.map_err(|error| error.to_string())?;
+                let [child] = details.as_slice() else { return Err(format!("unexpected batch: {details:?}")); };
+                if child.name != MYSQL_FK_CHILD || child.columns.len() != 3 || child.foreign_keys.len() != 1
+                    || child.foreign_keys[0].to_table != MYSQL_FK_PARENT
+                {
+                    return Err(format!("unexpected child table: {child:?}"));
+                }
+
+                let pairs = requested_table_pairs(&selected);
+                for (query, expected) in [
+                    (tables_query as fn(&str) -> String, 1),
+                    (signature_columns_query, 3),
+                    (signature_foreign_keys_query, 2),
+                    (signature_unique_columns_query, 0),
+                ] {
+                    let row_count = |filter| format!("SELECT COUNT(*) FROM ({}) AS batch_rows", query(filter));
+                    let selected_rows = db.run_cli_script(&row_count(&pairs)).await?;
+                    let all_rows = db.run_cli_script(&row_count("")).await?;
+                    let all: usize = all_rows.trim().parse().map_err(|e| format!("invalid count: {e}"))?;
+                    let selected_count: usize = selected_rows.trim().parse().map_err(|e| format!("invalid selected row count: {e}"))?;
+                    if selected_count != expected || all <= expected {
+                        return Err(format!("expected {expected} selected rows out of a larger catalog, got {selected_rows} out of {all}"));
+                    }
+                }
+                Ok(())
+            })
+        }).await;
     }
 
     #[tokio::test]

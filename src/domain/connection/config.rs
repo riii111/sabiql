@@ -158,7 +158,7 @@ impl FromStr for MySqlSslMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostgresConnectionConfig {
     pub host: String,
     pub port: u16,
@@ -166,6 +166,20 @@ pub struct PostgresConnectionConfig {
     pub username: String,
     pub password: String,
     pub ssl_mode: SslMode,
+}
+
+impl std::fmt::Debug for PostgresConnectionConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PostgresConnectionConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("username", &self.username)
+            .field("password", &"****")
+            .field("ssl_mode", &self.ssl_mode)
+            .finish()
+    }
 }
 
 impl PostgresConnectionConfig {
@@ -188,7 +202,7 @@ impl PostgresConnectionConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MySqlConnectionConfig {
     #[serde(default)]
     pub transport: MySqlTransport,
@@ -207,9 +221,33 @@ pub struct MySqlConnectionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_public_key_path: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub get_server_public_key: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub enable_cleartext_plugin: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport_path: Option<String>,
+}
+
+impl std::fmt::Debug for MySqlConnectionConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MySqlConnectionConfig")
+            .field("transport", &self.transport)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("username", &self.username)
+            .field("password", &"****")
+            .field("ssl_mode", &self.ssl_mode)
+            .field("ssl_ca", &self.ssl_ca)
+            .field("ssl_cert", &self.ssl_cert)
+            .field("ssl_key", &self.ssl_key)
+            .field("server_public_key_path", &self.server_public_key_path)
+            .field("get_server_public_key", &self.get_server_public_key)
+            .field("enable_cleartext_plugin", &self.enable_cleartext_plugin)
+            .field("transport_path", &self.transport_path)
+            .finish()
+    }
 }
 
 impl MySqlConnectionConfig {
@@ -233,6 +271,7 @@ impl MySqlConnectionConfig {
             ssl_cert: None,
             ssl_key: None,
             server_public_key_path: None,
+            get_server_public_key: false,
             enable_cleartext_plugin: false,
             transport_path: None,
         }
@@ -254,6 +293,12 @@ impl MySqlConnectionConfig {
     #[must_use]
     pub fn with_server_public_key_path(mut self, path: Option<String>) -> Self {
         self.server_public_key_path = path;
+        self
+    }
+
+    #[must_use]
+    pub fn with_get_server_public_key(mut self, enabled: bool) -> Self {
+        self.get_server_public_key = enabled;
         self
     }
 
@@ -373,6 +418,14 @@ pub enum ConnectionConfig {
 }
 
 impl ConnectionConfig {
+    pub fn password_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::PostgreSQL(config) => Some(&mut config.password),
+            Self::MySQL(config) => Some(&mut config.password),
+            Self::SQLite(_) => None,
+        }
+    }
+
     pub fn database_type(&self) -> super::DatabaseType {
         match self {
             Self::PostgreSQL(_) => super::DatabaseType::PostgreSQL,
@@ -408,6 +461,7 @@ impl ConnectionConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
 
     #[test]
     fn mysql_tls_modes_use_mysql_option_names() {
@@ -493,6 +547,11 @@ mod tests {
                 serde_json::from_str(r#"{ "path": "/tmp/app.db" }"#).unwrap();
 
             assert_eq!(config.path(), "/tmp/app.db");
+
+            let config: SqliteConnectionConfig =
+                serde_json::from_str(r#"{ "path": "./relative/app.db" }"#).unwrap();
+
+            assert_eq!(config.path(), "./relative/app.db");
         }
 
         #[test]
@@ -521,24 +580,18 @@ mod tests {
             ));
         }
 
-        #[test]
-        fn rejects_uri_filename() {
+        #[rstest]
+        #[case("file:/tmp/app.db?mode=ro")]
+        #[case("FILE:/tmp/app.db")]
+        fn rejects_uri_filename_case_insensitively(#[case] path: &str) {
             let result = serde_json::from_str::<SqliteConnectionConfig>(
-                r#"{ "path": "file:/tmp/app.db?mode=ro" }"#,
+                &serde_json::json!({ "path": path }).to_string(),
             );
 
             assert!(matches!(
                 result,
                 Err(error) if error.to_string().contains("URI filename")
             ));
-        }
-
-        #[test]
-        fn rejects_uri_filename_case_insensitively() {
-            let result =
-                serde_json::from_str::<SqliteConnectionConfig>(r#"{ "path": "FILE:/tmp/app.db" }"#);
-
-            assert!(result.is_err());
         }
     }
 
@@ -560,32 +613,6 @@ mod tests {
             assert!(!MySqlConnectionConfig::is_valid_host(" localhost "));
             assert!(!MySqlConnectionConfig::is_valid_host(
                 "db?ssl-mode=REQUIRED"
-            ));
-        }
-    }
-
-    mod validate_sqlite_path {
-        use super::*;
-
-        #[test]
-        fn accepts_regular_file_path() {
-            assert!(validate_sqlite_path("/tmp/app.db").is_ok());
-            assert!(validate_sqlite_path("./relative/app.db").is_ok());
-        }
-
-        #[test]
-        fn rejects_memory_database() {
-            assert!(matches!(
-                validate_sqlite_path(":memory:"),
-                Err(SqliteConnectionConfigError::UnsupportedInMemoryDatabase)
-            ));
-        }
-
-        #[test]
-        fn rejects_file_uri() {
-            assert!(matches!(
-                validate_sqlite_path("file:memdb?mode=memory"),
-                Err(SqliteConnectionConfigError::UnsupportedUriFilename)
             ));
         }
     }

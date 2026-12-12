@@ -1,3 +1,4 @@
+use crate::ports::outbound::connection_store::PasswordUpdate;
 use std::time::Instant;
 
 use crate::cmd::effect::Effect;
@@ -34,18 +35,13 @@ pub(in crate::update) fn open_modal_connection_setup(state: &mut AppState) -> Ve
 
 pub(in crate::update) fn connection_edit_loaded(
     state: &mut AppState,
-    outcome: Result<Box<ConnectionProfile>, String>,
+    profile: &ConnectionProfile,
+    password_update: PasswordUpdate,
 ) -> Vec<Effect> {
-    let profile = match outcome {
-        Ok(profile) => profile,
-        Err(error) => {
-            state.messages.set_error(error);
-            return vec![];
-        }
-    };
     state.session.cancel_connection_save_and_disconnect();
     let cancel_effects = cancel_connection_task_effects(state);
-    state.connection_setup = ConnectionSetupState::from(&*profile);
+    state.connection_setup = ConnectionSetupState::from(profile);
+    state.connection_setup.password_update = password_update;
     state.modal.set_mode(InputMode::ConnectionSetup);
     cancel_effects
 }
@@ -104,6 +100,7 @@ pub(in crate::update) fn connection_setup_save(state: &mut AppState) -> Vec<Effe
         &state.query,
         vec![Effect::SaveAndConnect {
             id: state.connection_setup.editing_id().cloned(),
+            password_update: state.connection_setup.password_update.clone(),
             name: state
                 .connection_setup
                 .input(ConnectionField::Name)
@@ -111,7 +108,7 @@ pub(in crate::update) fn connection_setup_save(state: &mut AppState) -> Vec<Effe
                 .content()
                 .trim()
                 .to_string(),
-            config,
+            config: Box::new(config),
             run_id,
             run_guard,
         }],
@@ -159,6 +156,7 @@ fn connection_save_completed(
     now: Instant,
 ) -> Vec<Effect> {
     let SavedConnection {
+        cleanup_warning,
         target,
         mysql_lower_case_table_names,
         metadata,
@@ -174,11 +172,16 @@ fn connection_save_completed(
             .session
             .set_mysql_lower_case_table_names(lower_case_table_names);
     }
-    if endpoint.engine() == DatabaseType::MySQL {
-        return mysql_connection_completion_effects(state, endpoint);
+    let effects = if endpoint.engine() == DatabaseType::MySQL {
+        mysql_connection_completion_effects(state, endpoint)
+    } else {
+        let run_id = state.session.begin_connecting();
+        connection_save_fetch_effects(state, endpoint, run_id, metadata, now)
+    };
+    if let Some(warning) = cleanup_warning {
+        state.messages.set_error(warning);
     }
-    let run_id = state.session.begin_connecting();
-    connection_save_fetch_effects(state, endpoint, run_id, metadata, now)
+    effects
 }
 
 fn connection_save_failed(state: &mut AppState, e: ConnectionSaveError) -> Vec<Effect> {
@@ -221,8 +224,17 @@ fn edit_form_input<R>(
     setup: &mut ConnectionSetupState,
     edit: impl FnOnce(&mut TextInputState) -> R,
 ) -> Option<R> {
+    let is_password = setup.focused_field() == ConnectionField::Password;
     let input = setup.focused_input_mut()?;
-    Some(input.edit_with_viewport(CONNECTION_INPUT_VISIBLE_WIDTH, edit))
+    let previous_len = input.char_count();
+    let result = input.edit_with_viewport(CONNECTION_INPUT_VISIBLE_WIDTH, edit);
+    if is_password && input.char_count() != previous_len {
+        match &mut setup.password_update {
+            PasswordUpdate::Unreadable { edited, .. } => *edited = true,
+            update => *update = PasswordUpdate::UseInput,
+        }
+    }
+    Some(result)
 }
 
 fn insert_form_value(setup: &mut ConnectionSetupState, text: &str) {
@@ -252,6 +264,15 @@ pub(in crate::update) fn edit_text(
     yank_text: Option<&str>,
 ) -> String {
     let setup = &mut state.connection_setup;
+    if setup.focused_field() == ConnectionField::Password
+        && matches!(
+            edit,
+            TextEdit::Backspace | TextEdit::Delete | TextEdit::Kill(_)
+        )
+        && let PasswordUpdate::Unreadable { edited, .. } = &mut setup.password_update
+    {
+        *edited = true;
+    }
     match edit {
         TextEdit::Insert(ch) => {
             insert_form_value(setup, ch.encode_utf8(&mut [0; 4]));
@@ -283,7 +304,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::domain::connection::{ConnectionConfig, SslMode};
+    use crate::domain::connection::SslMode;
     use crate::domain::{ConnectionId, DatabaseType};
     use crate::model::er_state::ErStatus;
     use crate::test_support::endpoint;
@@ -743,6 +764,7 @@ mod tests {
                 &Action::ConnectionSaved {
                     run_id,
                     outcome: Ok(SavedConnection {
+                        cleanup_warning: None,
                         target: ConnectionTarget {
                             id: ConnectionId::new(),
                             name: "stale".to_string(),
@@ -778,6 +800,7 @@ mod tests {
                 &Action::ConnectionSaved {
                     run_id: save_run_id,
                     outcome: Ok(SavedConnection {
+                        cleanup_warning: None,
                         target: ConnectionTarget {
                             id: ConnectionId::new(),
                             name: "stale".to_string(),
@@ -948,10 +971,41 @@ mod tests {
             assert!(matches!(
                 effects.as_slice(),
                 [Effect::CancelTrackedTasks, Effect::SaveAndConnect {
-                    config: ConnectionConfig::PostgreSQL(config),
+                    config,
                     ..
-                }] if config.ssl_mode == SslMode::Require
+                }] if config.as_postgres().is_some_and(|config| config.ssl_mode == SslMode::Require)
             ));
+        }
+
+        #[test]
+        fn editing_a_name_preserves_the_password_and_clearing_the_password_replaces_it() {
+            let profile = create_profile("Original");
+            let mut state = AppState::new("test".into());
+            connection_edit_loaded(
+                &mut state,
+                &profile,
+                PasswordUpdate::KeepStored(Some("revision".into())),
+            );
+            state.connection_setup.focused_field = ConnectionField::Name;
+            insert_form_value(&mut state.connection_setup, "2");
+            let effects = connection_setup_save(&mut state);
+            assert!(effects.iter().any(|effect| matches!(
+                effect,
+                Effect::SaveAndConnect {
+                    password_update: PasswordUpdate::KeepStored(_),
+                    ..
+                }
+            )));
+
+            state.session.cancel_connection_save_and_disconnect();
+            state.connection_setup.focused_field = ConnectionField::Password;
+            super::super::edit_text(
+                &mut state,
+                TextEdit::Kill(TextKillDirection::ToLineStart),
+                None,
+            );
+            let effects = connection_setup_save(&mut state);
+            assert!(effects.iter().any(|effect| matches!(effect, Effect::SaveAndConnect { password_update: PasswordUpdate::UseInput, config, .. } if config.as_postgres().is_some_and(|pg| pg.password.is_empty()))));
         }
 
         #[test]
@@ -985,13 +1039,13 @@ mod tests {
                 effects.as_slice(),
                 [Effect::CancelTrackedTasks, Effect::SaveAndConnect {
                     name,
-                    config: ConnectionConfig::PostgreSQL(config),
+                    config,
                     ..
                 }] if name == "test-db"
-                    && config.host == "localhost"
+                    && config.as_postgres().is_some_and(|config| config.host == "localhost"
                     && config.database == "mydb"
                     && config.username == "postgres"
-                    && config.password == "  pass  "
+                    && config.password == "  pass  ")
             ));
         }
 
@@ -1004,6 +1058,7 @@ mod tests {
             let action = Action::ConnectionSaved {
                 run_id,
                 outcome: Ok(SavedConnection {
+                    cleanup_warning: None,
                     target: ConnectionTarget {
                         id: ConnectionId::new(),
                         name: "new_db".to_string(),
@@ -1049,6 +1104,7 @@ mod tests {
             let action = Action::ConnectionSaved {
                 run_id,
                 outcome: Ok(SavedConnection {
+                    cleanup_warning: None,
                     target: ConnectionTarget {
                         id: ConnectionId::new(),
                         name: "new.db".to_string(),
@@ -1131,6 +1187,7 @@ mod tests {
             let action = Action::ConnectionSaved {
                 run_id,
                 outcome: Ok(SavedConnection {
+                    cleanup_warning: None,
                     target: ConnectionTarget {
                         id: saved_id.clone(),
                         name: "new.db".to_string(),
@@ -1158,6 +1215,7 @@ mod tests {
             let action = Action::ConnectionSaved {
                 run_id,
                 outcome: Ok(SavedConnection {
+                    cleanup_warning: None,
                     target: ConnectionTarget {
                         id: ConnectionId::new(),
                         name: "app.db".to_string(),
@@ -1181,6 +1239,7 @@ mod tests {
             let action = Action::ConnectionSaved {
                 run_id,
                 outcome: Ok(SavedConnection {
+                    cleanup_warning: None,
                     target: ConnectionTarget {
                         id: ConnectionId::new(),
                         name: "mysql".to_string(),
@@ -1311,10 +1370,10 @@ mod tests {
         fn loading_edit_clears_pending_probe() {
             let mut state = state_with_pending_mysql_probe();
 
-            let effects = reduce(
+            let effects = connection_edit_loaded(
                 &mut state,
-                &Action::ConnectionEditLoaded(Ok(Box::new(create_profile("edited")))),
-                Instant::now(),
+                &create_profile("edited"),
+                PasswordUpdate::KeepStored(None),
             );
 
             assert!(state.session.pending_mysql_connection_probe().is_none());
@@ -1325,10 +1384,10 @@ mod tests {
         fn loading_edit_retries_interrupted_table_detail() {
             let mut state = state_with_interrupted_table_detail();
 
-            let effects = reduce(
+            let effects = connection_edit_loaded(
                 &mut state,
-                &Action::ConnectionEditLoaded(Ok(Box::new(create_profile("edited")))),
-                Instant::now(),
+                &create_profile("edited"),
+                PasswordUpdate::KeepStored(None),
             );
 
             assert!(state.session.pending_mysql_connection_probe().is_none());

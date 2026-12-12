@@ -6,23 +6,23 @@ use color_eyre::eyre::Result;
 use tokio::sync::mpsc;
 use tokio::time::sleep_until;
 
-use sabiql_app::cmd::cli_sqlite::{
-    CliSqliteTarget, activate_cli_sqlite_connection, resolve_cli_sqlite_target,
+use sabiql_app::cmd::cli_connection::{
+    CliConnectionTarget, activate_cli_connection, resolve_cli_connection_env,
+    resolve_cli_connection_target,
 };
 use sabiql_app::cmd::effect::Effect;
 use sabiql_app::cmd::render_schedule::next_animation_deadline;
 use sabiql_app::cmd::runner::{ConnectionDeps, EffectRunner, ErDeps, QueryDeps, UtilityDeps};
 use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::input_mode::InputMode;
-use sabiql_app::ports::outbound::{
-    AppSettings, ConnectionStore, ConnectionStoreError, PgServiceEntryReader, ServiceFileError,
-};
+use sabiql_app::ports::outbound::{AppSettings, ConnectionStore, PgServiceEntryReader};
 use sabiql_app::update::action::Action;
 use sabiql_app::update::input::handle_event;
 use sabiql_app::update::reducer::reduce;
 use sabiql_infra::adapters::{
-    ArboardClipboard, CsvCachedResultExporter, DbAdapterRegistry, FileQueryHistoryStore,
-    FsSqlitePathValidator, NativeFolderOpener, PgServiceFileReader, TomlConfigStore,
+    CsvCachedResultExporter, DbAdapterRegistry, FileQueryHistoryStore, FsSqlitePathValidator,
+    NativeFolderOpener, PgServiceFileReader, RoutingClipboard, TomlConfigStore,
+    run_secret_store_helper,
 };
 use sabiql_infra::config::project_root::{find_project_root, get_project_name};
 use sabiql_infra::export::DotExporter;
@@ -47,11 +47,16 @@ mod tests;
 )]
 mod render_snapshots;
 
-#[derive(Parser, Debug)]
+#[derive(Parser)]
 #[command(author, version, about, long_about = None)]
 struct Args {
-    /// SQLite database file path or sqlite:// DSN
+    /// SQLite path/DSN or PostgreSQL/MySQL URI (URI credentials may be visible in shell history and process arguments; use --connection-env NAME for an environment variable)
+    #[arg(conflicts_with = "connection_env", value_name = "TARGET")]
     database: Option<String>,
+
+    /// Read a PostgreSQL/MySQL URI from the named environment variable without saving a profile
+    #[arg(long, value_name = "NAME", conflicts_with = "database")]
+    connection_env: Option<String>,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -68,12 +73,21 @@ enum Command {
     Update,
 }
 
-#[tokio::main]
+fn main() -> Result<()> {
+    if run_secret_store_helper() {
+        return Ok(());
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(run_application())
+}
+
 #[allow(
     clippy::print_stderr,
     reason = "CLI error output before TUI initialization"
 )]
-async fn main() -> Result<()> {
+async fn run_application() -> Result<()> {
     panic_hooks::install_hooks()?;
 
     let args = Args::parse();
@@ -84,12 +98,11 @@ async fn main() -> Result<()> {
         }
         #[cfg(not(feature = "self-update"))]
         {
-            eprintln!("{}", self_update_disabled_message());
-            std::process::exit(1);
+            return Err(color_eyre::eyre::eyre!(self_update_disabled_message()));
         }
     }
 
-    let cli_sqlite = resolve_cli_database(args.database)?;
+    let cli_connection = resolve_cli_connection(args.database, args.connection_env)?;
     let project_root = find_project_root()?;
     let project_name = get_project_name(&project_root);
     let infrastructure = build_infrastructure()?;
@@ -97,17 +110,29 @@ async fn main() -> Result<()> {
     let state = initialize_state(
         project_name,
         app_settings,
-        cli_sqlite.as_ref(),
+        cli_connection.as_ref(),
         &infrastructure,
     )?;
     let runtime = Runtime::new(state, infrastructure)?;
     Box::pin(runtime.run()).await
 }
 
-fn resolve_cli_database(database: Option<String>) -> Result<Option<CliSqliteTarget>> {
-    Ok(database
-        .map(|database| resolve_cli_sqlite_target(&database, &FsSqlitePathValidator))
-        .transpose()?)
+fn resolve_cli_connection(
+    database: Option<String>,
+    connection_env: Option<String>,
+) -> Result<Option<CliConnectionTarget>> {
+    match (database, connection_env) {
+        (Some(database), None) => Ok(Some(resolve_cli_connection_target(
+            &database,
+            &FsSqlitePathValidator,
+        )?)),
+        (None, Some(name)) => Ok(Some(resolve_cli_connection_env(
+            &name,
+            &FsSqlitePathValidator,
+        )?)),
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) => unreachable!("clap rejects conflicting connection inputs"),
+    }
 }
 
 struct Infrastructure {
@@ -132,50 +157,63 @@ fn build_infrastructure() -> Result<Infrastructure> {
 fn initialize_state(
     project_name: String,
     app_settings: AppSettings,
-    cli_sqlite: Option<&CliSqliteTarget>,
+    cli_connection: Option<&CliConnectionTarget>,
     infrastructure: &Infrastructure,
 ) -> Result<AppState> {
     let mut state = AppState::new(project_name);
     state.motion.enable();
     apply_app_settings(&mut state, app_settings);
 
-    match infrastructure.config_store.load_all() {
-        Ok(mut profiles) => {
-            let has_saved_profiles = !profiles.is_empty();
-            profiles.sort_by(|a, b| {
-                a.display_name()
-                    .to_lowercase()
-                    .cmp(&b.display_name().to_lowercase())
-            });
-            state.set_connections(profiles);
-            load_service_entries(&mut state, infrastructure.pg_service_entry_reader.as_ref());
-            configure_initial_connection_view(&mut state, cli_sqlite.is_some(), has_saved_profiles);
-        }
-        Err(ConnectionStoreError::VersionMismatch { found, expected }) if cli_sqlite.is_none() => {
-            eprintln!(
-                "Error: Configuration file version mismatch (found v{}, expected v{}).\n\
-                 Please delete {} and reconfigure.",
-                found,
-                expected,
-                infrastructure.config_store.storage_path().display()
-            );
-            std::process::exit(1);
-        }
-        Err(_) if cli_sqlite.is_none() => {
-            state.connection_setup.set_first_run(true);
-            state.modal.set_mode(InputMode::ConnectionSetup);
-        }
-        Err(_) => {}
-    }
+    initialize_connection_list(
+        &mut state,
+        cli_connection.is_some(),
+        infrastructure.config_store.as_ref(),
+        infrastructure.pg_service_entry_reader.as_ref(),
+    )?;
 
-    if let Some(target) = cli_sqlite {
-        activate_cli_sqlite_connection(&mut state, target, &FsSqlitePathValidator)?;
+    if let Some(target) = cli_connection {
+        activate_cli_connection(&mut state, target, &FsSqlitePathValidator)?;
     }
 
     Ok(state)
 }
 
+#[allow(
+    clippy::print_stderr,
+    reason = "sanitized startup warning before TUI initialization"
+)]
+fn initialize_connection_list(
+    state: &mut AppState,
+    has_cli_connection: bool,
+    store: &dyn ConnectionStore,
+    service_reader: &dyn PgServiceEntryReader,
+) -> Result<()> {
+    match store.list_profiles() {
+        Ok(mut profiles) => {
+            let has_saved_profiles = !profiles.is_empty();
+            profiles.sort_by_key(|profile| profile.display_name().to_lowercase());
+            state.set_connections(profiles);
+            load_service_entries(state, service_reader);
+            configure_initial_connection_view(state, has_cli_connection, has_saved_profiles);
+            Ok(())
+        }
+        Err(error) => {
+            let message = error.load_failure_message();
+            if has_cli_connection {
+                eprintln!("Warning: {message}");
+                state.messages.set_error(message);
+                Ok(())
+            } else {
+                Err(color_eyre::eyre::eyre!(message))
+            }
+        }
+    }
+}
+
 fn apply_app_settings(state: &mut AppState, app_settings: AppSettings) {
+    state
+        .settings
+        .load_clipboard_backend(app_settings.clipboard_backend);
     state.ui.theme_id = app_settings.theme_id;
     state.settings.load_icon_mode(app_settings.icon_mode);
     state
@@ -185,11 +223,12 @@ fn apply_app_settings(state: &mut AppState, app_settings: AppSettings) {
 
 fn load_service_entries(state: &mut AppState, reader: &dyn PgServiceEntryReader) {
     match reader.read_services() {
-        Ok((services, path)) if !services.is_empty() => {
-            state.set_service_entries(services);
-            state.set_service_file_path(Some(path));
+        Ok(contents) => {
+            state.set_service_entries(contents.entries);
+            if let Some(warning) = contents.warning {
+                state.messages.set_error(warning.to_string());
+            }
         }
-        Ok(_) | Err(ServiceFileError::NotFound(_)) => {}
         Err(e) => {
             state.messages.set_error(e.to_string());
         }
@@ -198,10 +237,10 @@ fn load_service_entries(state: &mut AppState, reader: &dyn PgServiceEntryReader)
 
 fn configure_initial_connection_view(
     state: &mut AppState,
-    has_cli_database: bool,
+    has_cli_connection: bool,
     has_saved_profiles: bool,
 ) {
-    if has_cli_database {
+    if has_cli_connection {
         return;
     }
 
@@ -285,6 +324,20 @@ fn self_update_disabled_message() -> String {
     )
 }
 
+#[cfg(unix)]
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut hangup = signal(SignalKind::hangup())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = hangup.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    })
+}
+
 const MAX_DRAIN: usize = 32;
 
 struct Runtime {
@@ -320,7 +373,7 @@ impl Runtime {
                 er_exporter: Arc::new(DotExporter::new()),
             },
             UtilityDeps {
-                clipboard: Arc::new(ArboardClipboard::new()),
+                clipboard: Arc::new(RoutingClipboard::from_environment()),
                 folder_opener: Arc::new(NativeFolderOpener),
             },
             Arc::clone(&infrastructure.config_store) as _,
@@ -336,6 +389,12 @@ impl Runtime {
     }
 
     async fn run(mut self) -> Result<()> {
+        #[cfg(unix)]
+        let shutdown = shutdown_signal()?;
+        #[cfg(not(unix))]
+        let shutdown = std::future::pending::<()>();
+        tokio::pin!(shutdown);
+
         self.tui.enter()?;
 
         let initial_size = self.tui.terminal().size()?;
@@ -351,6 +410,7 @@ impl Runtime {
             let deadline = next_animation_deadline(&self.state, now);
 
             tokio::select! {
+                () = &mut shutdown => break,
                 event = self.tui.next_event() => {
                     let event = event?;
                     let action = handle_event(event, &self.state);

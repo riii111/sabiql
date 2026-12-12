@@ -1,3 +1,4 @@
+use crate::ports::outbound::connection_store::PasswordUpdate;
 use std::collections::HashMap;
 
 use crate::domain::connection::{
@@ -28,6 +29,7 @@ pub enum ConnectionField {
     SslCert,
     SslKey,
     ServerPublicKeyPath,
+    GetServerPublicKey,
 }
 
 impl ConnectionField {
@@ -59,6 +61,7 @@ impl ConnectionField {
                 fields.extend([Self::Database, Self::User, Self::Password, Self::SslMode]);
                 fields.push(Self::CleartextAuth);
                 fields.push(Self::ServerPublicKeyPath);
+                fields.push(Self::GetServerPublicKey);
                 match mysql_ssl_mode {
                     MySqlSslMode::Disabled => {}
                     MySqlSslMode::Preferred | MySqlSslMode::Required => {
@@ -84,7 +87,11 @@ impl ConnectionField {
             | Self::ServerPublicKeyPath => Some(4096),
             Self::Host | Self::Database | Self::User | Self::Password => Some(255),
             Self::Port => Some(5),
-            Self::DatabaseType | Self::Transport | Self::SslMode | Self::CleartextAuth => None,
+            Self::DatabaseType
+            | Self::Transport
+            | Self::SslMode
+            | Self::CleartextAuth
+            | Self::GetServerPublicKey => None,
         }
     }
 
@@ -121,13 +128,15 @@ impl ConnectionField {
             Self::SslCa => "CA Path:",
             Self::SslCert => "Cert Path:",
             Self::SslKey => "Key Path:",
-            Self::ServerPublicKeyPath => "Server Key:",
+            Self::ServerPublicKeyPath => "RSA file:",
+            Self::GetServerPublicKey => "Fetch key:",
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionDropdown {
+    GetServerPublicKey,
     DatabaseType,
     Transport,
     SslMode,
@@ -140,6 +149,7 @@ impl ConnectionDropdown {
             Self::DatabaseType => ConnectionField::DatabaseType,
             Self::Transport => ConnectionField::Transport,
             Self::SslMode => ConnectionField::SslMode,
+            Self::GetServerPublicKey => ConnectionField::GetServerPublicKey,
             Self::CleartextAuth => ConnectionField::CleartextAuth,
         }
     }
@@ -156,6 +166,7 @@ pub struct ConnectionSetupState {
     pub(crate) database: TextInputState,
     pub(crate) user: TextInputState,
     pub(crate) password: TextInputState,
+    pub(crate) password_update: PasswordUpdate,
     pub(crate) ssl_ca: TextInputState,
     pub(crate) ssl_cert: TextInputState,
     pub(crate) ssl_key: TextInputState,
@@ -164,6 +175,7 @@ pub struct ConnectionSetupState {
     pub(crate) mysql_ssl_mode: MySqlSslMode,
     pub(crate) mysql_transport: MySqlTransport,
     pub(crate) enable_cleartext_plugin: bool,
+    pub(crate) get_server_public_key: bool,
 
     pub(crate) focused_field: ConnectionField,
     open_dropdown: Option<(ConnectionDropdown, usize)>,
@@ -186,6 +198,7 @@ impl Default for ConnectionSetupState {
             database: TextInputState::default(),
             user: TextInputState::default(),
             password: TextInputState::default(),
+            password_update: PasswordUpdate::UseInput,
             ssl_ca: TextInputState::default(),
             ssl_cert: TextInputState::default(),
             ssl_key: TextInputState::default(),
@@ -194,6 +207,7 @@ impl Default for ConnectionSetupState {
             mysql_ssl_mode: MySqlSslMode::Preferred,
             mysql_transport: MySqlTransport::Tcp,
             enable_cleartext_plugin: false,
+            get_server_public_key: false,
             focused_field: ConnectionField::DatabaseType,
             open_dropdown: None,
             validation_errors: HashMap::new(),
@@ -222,6 +236,24 @@ impl ConnectionSetupState {
 
     pub fn cleartext_auth_plugin_enabled(&self) -> bool {
         self.enable_cleartext_plugin
+    }
+
+    pub fn get_server_public_key_enabled(&self) -> bool {
+        self.get_server_public_key
+    }
+
+    pub fn password_storage_hint(&self) -> &'static str {
+        match &self.password_update {
+            PasswordUpdate::Unreadable { edited: false, .. } => {
+                "Keeping saved password. Backspace in Password to unlink."
+            }
+            PasswordUpdate::Unreadable { edited: true, .. }
+                if self.password.content().is_empty() =>
+            {
+                "Saving will unlink the stored password."
+            }
+            _ => "Note: Passwords use the OS secret store when supported",
+        }
     }
 
     pub fn focused_field(&self) -> ConnectionField {
@@ -267,7 +299,8 @@ impl ConnectionSetupState {
             ConnectionField::DatabaseType
             | ConnectionField::Transport
             | ConnectionField::SslMode
-            | ConnectionField::CleartextAuth => None,
+            | ConnectionField::CleartextAuth
+            | ConnectionField::GetServerPublicKey => None,
             ConnectionField::Name => Some(&self.name),
             ConnectionField::SqlitePath => Some(&self.sqlite_path),
             ConnectionField::TransportPath => Some(&self.transport_path),
@@ -292,7 +325,8 @@ impl ConnectionSetupState {
             ConnectionField::DatabaseType
             | ConnectionField::Transport
             | ConnectionField::SslMode
-            | ConnectionField::CleartextAuth => None,
+            | ConnectionField::CleartextAuth
+            | ConnectionField::GetServerPublicKey => None,
             ConnectionField::Name => Some(&mut self.name),
             ConnectionField::SqlitePath => Some(&mut self.sqlite_path),
             ConnectionField::TransportPath => Some(&mut self.transport_path),
@@ -416,6 +450,10 @@ impl ConnectionSetupState {
                         .unwrap_or(2)
                 },
             ),
+            ConnectionField::GetServerPublicKey => (
+                ConnectionDropdown::GetServerPublicKey,
+                usize::from(self.get_server_public_key),
+            ),
             ConnectionField::CleartextAuth => (
                 ConnectionDropdown::CleartextAuth,
                 usize::from(self.enable_cleartext_plugin),
@@ -434,7 +472,7 @@ impl ConnectionSetupState {
                     MySqlSslMode::all_variants().len()
                 }
                 ConnectionDropdown::SslMode => SslMode::all_variants().len(),
-                ConnectionDropdown::CleartextAuth => 2,
+                ConnectionDropdown::CleartextAuth | ConnectionDropdown::GetServerPublicKey => 2,
             };
             *index = (*index + 1).min(count - 1);
         }
@@ -459,6 +497,7 @@ impl ConnectionSetupState {
                 self.set_mysql_ssl_mode(MySqlSslMode::all_variants()[index]);
             }
             ConnectionDropdown::SslMode => self.ssl_mode = SslMode::all_variants()[index],
+            ConnectionDropdown::GetServerPublicKey => self.get_server_public_key = index == 1,
             ConnectionDropdown::CleartextAuth => self.enable_cleartext_plugin = index == 1,
         }
     }
@@ -567,6 +606,7 @@ impl ConnectionSetupState {
                         .flatten(),
                 )
                 .with_server_public_key_path(optional_path(&self.server_public_key_path))
+                .with_get_server_public_key(self.get_server_public_key)
                 .with_cleartext_auth_plugin(self.enable_cleartext_plugin),
             ),
         })
@@ -634,6 +674,7 @@ impl From<&ConnectionProfile> for ConnectionSetupState {
                     TextInputState::new(&config.password, config.password.chars().count());
                 state.mysql_ssl_mode = config.ssl_mode;
                 state.enable_cleartext_plugin = config.enable_cleartext_plugin;
+                state.get_server_public_key = config.get_server_public_key;
                 if config.ssl_mode.uses_ca()
                     && let Some(path) = config.ssl_ca.as_deref()
                 {
@@ -717,6 +758,7 @@ mod tests {
                     ConnectionField::SslMode,
                     ConnectionField::CleartextAuth,
                     ConnectionField::ServerPublicKeyPath,
+                    ConnectionField::GetServerPublicKey,
                     ConnectionField::SslCert,
                     ConnectionField::SslKey,
                 ]
@@ -743,6 +785,7 @@ mod tests {
                     ConnectionField::SslMode,
                     ConnectionField::CleartextAuth,
                     ConnectionField::ServerPublicKeyPath,
+                    ConnectionField::GetServerPublicKey,
                 ]
             );
         }
@@ -760,6 +803,7 @@ mod tests {
             assert_eq!(ConnectionField::SslMode.max_chars(), None);
             assert_eq!(ConnectionField::CleartextAuth.max_chars(), None);
             assert_eq!(ConnectionField::ServerPublicKeyPath.max_chars(), Some(4096));
+            assert_eq!(ConnectionField::GetServerPublicKey.max_chars(), None);
         }
 
         #[rstest]
@@ -822,6 +866,27 @@ mod tests {
             };
             assert!(config.enable_cleartext_plugin);
         }
+
+        #[test]
+        fn server_public_key_retrieval_dropdown_updates_config() {
+            let mut state = ConnectionSetupState::default();
+            state.set_database_type(DatabaseType::MySQL);
+            let ConnectionConfig::MySQL(config) = state.to_connection_config().unwrap() else {
+                panic!("expected MySQL config");
+            };
+            assert!(!config.get_server_public_key);
+
+            state.focused_field = ConnectionField::GetServerPublicKey;
+            state.toggle_focused_dropdown();
+            state.dropdown_next();
+            state.confirm_dropdown();
+
+            assert!(state.get_server_public_key_enabled());
+            let ConnectionConfig::MySQL(config) = state.to_connection_config().unwrap() else {
+                panic!("expected MySQL config");
+            };
+            assert!(config.get_server_public_key);
+        }
     }
 
     mod connection_setup_state {
@@ -839,6 +904,7 @@ mod tests {
             assert_eq!(state.ssl_mode, SslMode::Prefer);
             assert_eq!(state.focused_field, ConnectionField::DatabaseType);
             assert!(state.is_first_run());
+            assert!(!state.is_edit_mode());
             assert!(state.editing_id.is_none());
         }
 
@@ -981,49 +1047,24 @@ mod tests {
             assert_eq!(state.user.content(), "testuser");
             assert_eq!(state.password.content(), "secret");
             assert_eq!(state.ssl_mode, SslMode::Require);
+            assert!(state.is_edit_mode());
             assert_eq!(state.editing_id, Some(profile.id));
             assert!(!state.is_first_run());
         }
 
-        #[test]
-        fn is_edit_mode_returns_false_for_new() {
-            let state = ConnectionSetupState::default();
-            assert!(!state.is_edit_mode());
-        }
-
-        #[test]
-        fn is_edit_mode_returns_true_for_edit() {
-            let profile = ConnectionProfile::new_postgres(
-                "Test",
-                "localhost",
-                5432,
-                "db",
-                "user",
-                "",
-                SslMode::Prefer,
-            )
-            .unwrap();
-            let state = ConnectionSetupState::from(&profile);
-            assert!(state.is_edit_mode());
-        }
-
-        #[test]
-        fn focused_input_returns_correct_field() {
+        #[rstest]
+        #[case(ConnectionField::Host, Some("localhost"))]
+        #[case(ConnectionField::SslMode, None)]
+        fn focused_input_matches_field(
+            #[case] field: ConnectionField,
+            #[case] expected: Option<&str>,
+        ) {
             let state = ConnectionSetupState {
-                focused_field: ConnectionField::Host,
+                focused_field: field,
                 ..Default::default()
             };
-            assert!(state.focused_input().is_some());
-            assert_eq!(state.focused_input().unwrap().content(), "localhost");
-        }
 
-        #[test]
-        fn focused_input_returns_none_for_ssl() {
-            let state = ConnectionSetupState {
-                focused_field: ConnectionField::SslMode,
-                ..Default::default()
-            };
-            assert!(state.focused_input().is_none());
+            assert_eq!(state.focused_input().map(TextInputState::content), expected);
         }
     }
 }

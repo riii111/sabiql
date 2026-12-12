@@ -71,6 +71,8 @@ sabiql uses the CLI for the database you want to open:
 
 Graphviz is required only for PostgreSQL and MySQL ER diagrams. SQLite does not support ER diagrams.
 
+ER diagrams are generated and opened on the host running sabiql. Running sabiql itself on an SSH or other headless host is outside the guaranteed workflow for ER generation and viewer display; a local sabiql instance connecting to a database through an SSH tunnel remains supported.
+
 Windows support is experimental.
 
 See [MySQL support and limitations](docs/mysql.md) and [SQLite support and limitations](docs/sqlite.md) for supported versions and database-specific limitations.
@@ -89,9 +91,33 @@ You can also open an existing SQLite database directly:
 sabiql /path/to/app.db
 ```
 
+For a non-saved PostgreSQL or MySQL connection, pass a URI or the name of an
+environment variable containing one:
+
+```bash
+sabiql 'postgresql://user@localhost/app'
+sabiql --connection-env DATABASE_URL
+```
+
+Supported URI schemes are `postgres://`, `postgresql://`, and `mysql://`.
+A MySQL URI requires one database name and accepts an optional trailing slash.
+For example, `/accounts/` selects `accounts`, while `/accounts/archive` is rejected.
+For a Unix socket, you can omit the host, as in
+`mysql:///accounts?transport=UNIX_SOCKET&transport-path=%2Ftmp%2Fmysql.sock`.
+Passing a URI with credentials can expose the secret in shell history and
+process arguments; `--connection-env` avoids putting the URI in the command
+line. The connection profile is not saved, but query history and CSV exports
+follow their normal persistence behavior.
+
 Use `Ctrl+R` before browsing data when you want to block writes. Press `?` for help, or open Settings with `,` to change the theme and keymap.
 
+Copying automatically chooses the local clipboard or your SSH terminal. Open Settings with `,` and choose **Clipboard** to change the destination without restarting. Your terminal and any multiplexer must support and allow OSC 52; sending a value does not confirm clipboard acceptance.
+
 To change icons, open Settings with `,`, use `Tab` to reach **Icons**, select a mode with `j` or `k`, and press `Enter` to save. Choose **Nerd Font** with a [Nerd Font Mono](https://www.nerdfonts.com/) configured in your terminal, **Unicode** (the default) for standard symbols, **ASCII** for letter and punctuation markers, or **Off** for text-only labels.
+
+### Saved passwords
+
+New or changed passwords are saved in your OS password store. Linux/FreeBSD require Secret Service; Android/Termux cannot save passwords. Back up your configuration before upgrading. See [password storage and recovery](docs/password-storage.md) for setup, compatibility, and error recovery.
 
 ## Roadmap
 

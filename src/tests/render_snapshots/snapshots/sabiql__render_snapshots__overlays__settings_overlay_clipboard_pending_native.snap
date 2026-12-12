@@ -1,0 +1,24 @@
+---
+source: src/tests/render_snapshots/overlays.rs
+expression: output
+---
+╭ Settings ───────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                 │
+│    Appearance  Keymap  Icons  Clipboard                                                         │
+│                                                                                                 │
+│   Clipboard─────────────────────                                                                │
+│     Auto  saved                                                                                 │
+│   ▸ OS clipboard                                                                                │
+│     Terminal (OSC 52)                                                                           │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+│                                                                                                 │
+╰ Enter: Apply │ Tab/⇧Tab: Section │ Esc: Cancel ─────────────────────────────────────────────────╯
