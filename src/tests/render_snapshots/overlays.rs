@@ -155,7 +155,7 @@ fn sql_modal_completion_popup_with_scroll() {
 }
 
 #[test]
-fn sql_modal_unknown_risk_acknowledge() {
+fn sql_modal_unknown_effect_acknowledge() {
     let mut state = postgres_connected_state();
     let mut terminal = create_test_terminal();
 
@@ -179,7 +179,7 @@ fn sql_modal_unknown_risk_acknowledge() {
 }
 
 #[test]
-fn sql_modal_high_risk_without_target_acknowledge() {
+fn sql_modal_unknown_effect_confirmation() {
     let mut state = postgres_connected_state();
     let mut terminal = create_test_terminal();
 
@@ -227,7 +227,7 @@ fn sql_modal_non_atomic_transaction_acknowledge() {
 }
 
 #[test]
-fn sql_modal_analyze_unknown_risk_acknowledge() {
+fn sql_modal_analyze_unknown_effect_acknowledge() {
     let mut state = postgres_connected_state();
     let mut terminal = create_test_terminal();
 

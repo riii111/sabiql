@@ -61,10 +61,6 @@ impl MySqlStatement {
     pub fn may_limit_rows(&self) -> bool {
         self.may_limit_rows
     }
-
-    pub fn target(&self) -> Option<&str> {
-        self.target.as_deref()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -558,7 +554,7 @@ mod tests {
 
             assert_eq!(statements.len(), 1);
             assert_eq!(statements[0].kind(), &MySqlStatementKind::Replace);
-            assert_eq!(statements[0].target(), Some("items"));
+            assert_eq!(statements[0].target.as_deref(), Some("items"));
         }
 
         #[test]

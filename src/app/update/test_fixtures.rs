@@ -42,7 +42,6 @@ pub fn state_after_delete_success() -> AppState {
         operation: WriteOperation::Delete,
         sql: "DELETE FROM \"public\".\"users\" WHERE \"id\" = '2';".to_string(),
         target_summary: TargetSummary {
-            schema: "public".to_string(),
             table: "users".to_string(),
             key_values: vec![("id".to_string(), QueryValue::text("2"))],
         },

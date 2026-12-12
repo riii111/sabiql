@@ -80,7 +80,7 @@ fn confirmation_reason(sql: &str, kind: &StatementKind) -> ConfirmationReason {
                 ConfirmationReason::DeleteAllRows
             }
         }
-        (Some("drop"), _) => match drop_subtype(statement).as_deref() {
+        (Some("drop"), _) => match tokens.get(1).map(String::as_str) {
             Some("table") => ConfirmationReason::DropTable,
             Some(_) => ConfirmationReason::DropObject,
             None => ConfirmationReason::UnknownEffect,
@@ -230,11 +230,28 @@ fn aggregate_statements<Statement>(
 }
 
 fn mysql_statement_risk(statement: &MySqlStatement) -> SqlRiskDecision {
-    let mut decision = mysql_statement_risk_inner(statement);
-    if matches!(decision.confirmation, ConfirmationType::Immediate) {
-        return decision;
-    }
-    decision.confirmation_reason = match statement.kind() {
+    let reason = match statement.kind() {
+        MySqlStatementKind::Select
+        | MySqlStatementKind::Table
+        | MySqlStatementKind::Show
+        | MySqlStatementKind::Describe => {
+            return immediate(!has_mysql_read_only_side_effect(statement.sql()).unwrap_or(true));
+        }
+        MySqlStatementKind::Begin
+        | MySqlStatementKind::StartTransaction
+        | MySqlStatementKind::Commit
+        | MySqlStatementKind::Rollback
+        | MySqlStatementKind::Savepoint
+        | MySqlStatementKind::RollbackToSavepoint
+        | MySqlStatementKind::ReleaseSavepoint
+        | MySqlStatementKind::Insert
+        | MySqlStatementKind::CreateTable { .. }
+        | MySqlStatementKind::CreateView
+        | MySqlStatementKind::CreateIndex
+        | MySqlStatementKind::Update { has_where: true }
+        | MySqlStatementKind::Delete { has_where: true }
+        | MySqlStatementKind::RenameTable
+        | MySqlStatementKind::AlterView => return immediate(false),
         MySqlStatementKind::Update { has_where: false } => {
             if statement.may_limit_rows() {
                 ConfirmationReason::MissingWhere
@@ -256,47 +273,10 @@ fn mysql_statement_risk(statement: &MySqlStatement) -> SqlRiskDecision {
         MySqlStatementKind::TruncateTable => ConfirmationReason::Truncate,
         MySqlStatementKind::Replace => ConfirmationReason::Replace,
         MySqlStatementKind::AlterTable => ConfirmationReason::AlterTable,
-        _ => ConfirmationReason::UnknownEffect,
     };
-    decision
-}
-
-fn mysql_statement_risk_inner(statement: &MySqlStatement) -> SqlRiskDecision {
-    match statement.kind() {
-        MySqlStatementKind::Select
-        | MySqlStatementKind::Table
-        | MySqlStatementKind::Show
-        | MySqlStatementKind::Describe => {
-            low_immediate(!has_mysql_read_only_side_effect(statement.sql()).unwrap_or(true))
-        }
-        MySqlStatementKind::Begin
-        | MySqlStatementKind::StartTransaction
-        | MySqlStatementKind::Commit
-        | MySqlStatementKind::Rollback
-        | MySqlStatementKind::Savepoint
-        | MySqlStatementKind::RollbackToSavepoint
-        | MySqlStatementKind::ReleaseSavepoint
-        | MySqlStatementKind::Insert
-        | MySqlStatementKind::CreateTable { .. }
-        | MySqlStatementKind::CreateView
-        | MySqlStatementKind::CreateIndex => low_immediate(false),
-        MySqlStatementKind::Update { has_where: true }
-        | MySqlStatementKind::Delete { has_where: true }
-        | MySqlStatementKind::RenameTable
-        | MySqlStatementKind::AlterView => SqlRiskDecision {
-            executes_analyze: false,
-            confirmation_reason: ConfirmationReason::Review,
-            confirmation: ConfirmationType::Immediate,
-            read_only_allowed: false,
-        },
-        MySqlStatementKind::AlterTable
-        | MySqlStatementKind::Replace
-        | MySqlStatementKind::Update { has_where: false }
-        | MySqlStatementKind::Delete { has_where: false }
-        | MySqlStatementKind::DropTable { .. }
-        | MySqlStatementKind::DropView
-        | MySqlStatementKind::DropIndex
-        | MySqlStatementKind::TruncateTable => acknowledge(),
+    SqlRiskDecision {
+        confirmation_reason: reason,
+        ..acknowledge()
     }
 }
 
@@ -416,7 +396,7 @@ fn contains_cli_meta_command(database_type: DatabaseType, sql: &str) -> bool {
     false
 }
 
-fn low_immediate(read_only_allowed: bool) -> SqlRiskDecision {
+fn immediate(read_only_allowed: bool) -> SqlRiskDecision {
     SqlRiskDecision {
         executes_analyze: false,
         confirmation_reason: ConfirmationReason::Review,
@@ -472,13 +452,17 @@ fn evaluate_sql_risk_for_database_inner(
     }
 
     match kind {
-        StatementKind::Select | StatementKind::Transaction => low_immediate(true),
-        StatementKind::Insert | StatementKind::Create => low_immediate(false),
+        StatementKind::Select | StatementKind::Transaction => immediate(true),
+        StatementKind::Insert
+        | StatementKind::Create
+        | StatementKind::Update { has_where: true }
+        | StatementKind::Delete { has_where: true }
+        | StatementKind::Alter => immediate(false),
         StatementKind::Unsupported | StatementKind::Other => {
             // Empty / comment-only input has nothing to execute; gating it
             // would show a confirm dialog for a no-op.
             if sql.trim().is_empty() || is_comment_only(sql) {
-                return low_immediate(true);
+                return immediate(true);
             }
             SqlRiskDecision {
                 executes_analyze: false,
@@ -487,19 +471,11 @@ fn evaluate_sql_risk_for_database_inner(
                 read_only_allowed: false,
             }
         }
-        StatementKind::Update { has_where: true }
-        | StatementKind::Delete { has_where: true }
-        | StatementKind::Alter => SqlRiskDecision {
-            executes_analyze: false,
-            confirmation_reason: ConfirmationReason::Review,
-            confirmation: ConfirmationType::Immediate,
-            read_only_allowed: false,
-        },
         StatementKind::Drop => {
             if matches!(drop_subtype(sql).as_deref(), Some("table" | "database")) {
                 acknowledge()
             } else {
-                low_immediate(false)
+                immediate(false)
             }
         }
         StatementKind::Update { has_where: false }
@@ -656,15 +632,8 @@ fn sqlite_drop_risk(sql: &str) -> Option<SqlRiskDecision> {
 
 fn sqlite_pragma_risk(sql: &str) -> Option<SqlRiskDecision> {
     match sqlite_statement_classification(sql) {
-        SqliteStatementClassification::ReadOnly => return Some(low_immediate(true)),
-        SqliteStatementClassification::TransactionalWrite => {
-            return Some(SqlRiskDecision {
-                executes_analyze: false,
-                confirmation_reason: ConfirmationReason::Review,
-                confirmation: ConfirmationType::Immediate,
-                read_only_allowed: false,
-            });
-        }
+        SqliteStatementClassification::ReadOnly => return Some(immediate(true)),
+        SqliteStatementClassification::TransactionalWrite => return Some(immediate(false)),
         SqliteStatementClassification::SessionSideEffect
         | SqliteStatementClassification::TransactionIncompatible
         | SqliteStatementClassification::TransactionControl => {}
@@ -978,31 +947,28 @@ mod tests {
             #[case::transaction(StatementKind::Transaction, "BEGIN")]
             #[case::insert(StatementKind::Insert, "INSERT INTO users VALUES (1)")]
             #[case::create(StatementKind::Create, "CREATE TABLE t (id INT)")]
-            fn low_risk_returns_immediate(#[case] kind: StatementKind, #[case] sql: &str) {
+            fn ordinary_statements_return_immediate(
+                #[case] kind: StatementKind,
+                #[case] sql: &str,
+            ) {
                 let result = evaluate_sql_risk(&kind, sql);
 
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
 
             #[rstest]
-            #[case::grant(StatementKind::Unsupported, "GRANT SELECT ON users TO role1", "GRANT")]
-            #[case::do_block(
-                StatementKind::Unsupported,
-                "DO $$ BEGIN DELETE FROM users; END $$",
-                "DO"
-            )]
-            #[case::copy(StatementKind::Unsupported, "COPY users FROM '/tmp/data.csv'", "COPY")]
+            #[case::grant(StatementKind::Unsupported, "GRANT SELECT ON users TO role1")]
+            #[case::do_block(StatementKind::Unsupported, "DO $$ BEGIN DELETE FROM users; END $$")]
+            #[case::copy(StatementKind::Unsupported, "COPY users FROM '/tmp/data.csv'")]
             #[case::cte_unsupported(
                 StatementKind::Unsupported,
-                "WITH c AS (SELECT 1) CALL refresh()",
-                "CALL"
+                "WITH c AS (SELECT 1) CALL refresh()"
             )]
-            #[case::select_into(StatementKind::Other, "SELECT * INTO backup FROM users", "SELECT")]
-            #[case::unparseable(StatementKind::Other, "??? invalid", "INVALID")]
+            #[case::select_into(StatementKind::Other, "SELECT * INTO backup FROM users")]
+            #[case::unparseable(StatementKind::Other, "??? invalid")]
             fn unassessable_requires_acknowledgment(
                 #[case] kind: StatementKind,
                 #[case] sql: &str,
-                #[case] _expected_label: &str,
             ) {
                 let result = evaluate_sql_risk(&kind, sql);
 
@@ -1021,12 +987,11 @@ mod tests {
             }
 
             #[rstest]
-            #[case::drop_multiple(StatementKind::Drop, "DROP TABLE a, b", "DROP")]
-            #[case::truncate_multiple(StatementKind::Truncate, "TRUNCATE a, b", "TRUNCATE")]
-            fn high_without_target_requires_acknowledgment(
+            #[case::drop_multiple(StatementKind::Drop, "DROP TABLE a, b")]
+            #[case::truncate_multiple(StatementKind::Truncate, "TRUNCATE a, b")]
+            fn multiple_targets_require_acknowledgment(
                 #[case] kind: StatementKind,
                 #[case] sql: &str,
-                #[case] _expected_label: &str,
             ) {
                 let result = evaluate_sql_risk(&kind, sql);
 
@@ -1046,7 +1011,10 @@ mod tests {
             #[case::update_where(StatementKind::Update { has_where: true }, "UPDATE users SET x=1 WHERE id=1")]
             #[case::delete_where(StatementKind::Delete { has_where: true }, "DELETE FROM users WHERE id=1")]
             #[case::alter(StatementKind::Alter, "ALTER TABLE users ADD COLUMN x INT")]
-            fn filtered_writes_return_immediate(#[case] kind: StatementKind, #[case] sql: &str) {
+            fn filtered_writes_and_alter_execute_immediately(
+                #[case] kind: StatementKind,
+                #[case] sql: &str,
+            ) {
                 let result = evaluate_sql_risk(&kind, sql);
 
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
@@ -1057,7 +1025,7 @@ mod tests {
             #[case::delete_no_where(StatementKind::Delete { has_where: false }, "DELETE FROM users")]
             #[case::drop(StatementKind::Drop, "DROP TABLE users")]
             #[case::truncate(StatementKind::Truncate, "TRUNCATE users")]
-            fn changes_without_where_require_confirmation(
+            fn destructive_statements_require_confirmation(
                 #[case] kind: StatementKind,
                 #[case] sql: &str,
             ) {
@@ -1067,10 +1035,11 @@ mod tests {
             }
 
             #[test]
-            fn drop_database_returns_changes_without_where_require_confirmation() {
+            fn drop_database_requires_confirmation() {
                 let result = evaluate_sql_risk(&StatementKind::Drop, "DROP DATABASE production");
 
                 assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
+                assert_eq!(result.confirmation_reason, ConfirmationReason::DropObject);
             }
 
             #[test]
@@ -1088,7 +1057,7 @@ mod tests {
             #[case::drop_schema("DROP SCHEMA s")]
             #[case::drop_owned_by("DROP OWNED BY role")]
             #[case::drop_tablespace("DROP TABLESPACE fastdisk")]
-            fn non_table_drop_returns_low_immediate(#[case] sql: &str) {
+            fn non_table_drop_returns_immediate(#[case] sql: &str) {
                 let result = evaluate_sql_risk(&StatementKind::Drop, sql);
 
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
@@ -1099,7 +1068,7 @@ mod tests {
             use super::*;
 
             #[test]
-            fn sqlite_read_only_pragma_returns_low_immediate() {
+            fn sqlite_read_only_pragma_returns_immediate() {
                 let sql = "PRAGMA table_info(users)";
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
@@ -1109,7 +1078,7 @@ mod tests {
             }
 
             #[test]
-            fn sqlite_allowlisted_parameterized_pragma_returns_low_immediate() {
+            fn sqlite_allowlisted_parameterized_pragma_returns_immediate() {
                 let sql = "PRAGMA index_info(users_name_idx)";
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
@@ -1230,16 +1199,16 @@ mod tests {
             }
         }
 
-        mod sqlite_high_risk_statements {
+        mod sqlite_confirmation_statements {
             use super::*;
 
             #[rstest]
-            #[case::attach("ATTACH DATABASE 'other.db' AS other", "ATTACH")]
-            #[case::detach("DETACH DATABASE other", "DETACH")]
-            #[case::vacuum("VACUUM INTO 'copy.db'", "VACUUM")]
-            #[case::reindex("REINDEX users_name_idx", "REINDEX")]
-            #[case::analyze("ANALYZE users", "ANALYZE")]
-            fn requires_acknowledgment(#[case] sql: &str, #[case] _expected_label: &str) {
+            #[case::attach("ATTACH DATABASE 'other.db' AS other")]
+            #[case::detach("DETACH DATABASE other")]
+            #[case::vacuum("VACUUM INTO 'copy.db'")]
+            #[case::reindex("REINDEX users_name_idx")]
+            #[case::analyze("ANALYZE users")]
+            fn requires_acknowledgment(#[case] sql: &str) {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
@@ -1268,37 +1237,28 @@ mod tests {
             use super::*;
 
             #[rstest]
-            #[case::drop_index("DROP INDEX my_index", "my_index", "DROP INDEX")]
-            #[case::drop_index_if_exists("DROP INDEX IF EXISTS my_index", "my_index", "DROP INDEX")]
-            #[case::drop_view("DROP VIEW my_view", "my_view", "DROP VIEW")]
-            #[case::drop_view_if_exists("DROP VIEW IF EXISTS my_view", "my_view", "DROP VIEW")]
-            #[case::drop_trigger("DROP TRIGGER my_trigger", "my_trigger", "DROP TRIGGER")]
-            #[case::drop_trigger_if_exists(
-                "DROP TRIGGER IF EXISTS main.my_trigger",
-                "main.my_trigger",
-                "DROP TRIGGER"
-            )]
-            #[case::drop_index_quoted("DROP INDEX `my index`", "my index", "DROP INDEX")]
-            #[case::drop_view_quoted(r#"DROP VIEW "my view""#, "my view", "DROP VIEW")]
-            #[case::drop_trigger_quoted("DROP TRIGGER [my trigger]", "my trigger", "DROP TRIGGER")]
-            fn sqlite_drop_requires_confirmation(
-                #[case] sql: &str,
-                #[case] _expected_target: &str,
-                #[case] _expected_label: &str,
-            ) {
+            #[case::drop_index("DROP INDEX my_index")]
+            #[case::drop_index_if_exists("DROP INDEX IF EXISTS my_index")]
+            #[case::drop_view("DROP VIEW my_view")]
+            #[case::drop_view_if_exists("DROP VIEW IF EXISTS my_view")]
+            #[case::drop_trigger("DROP TRIGGER my_trigger")]
+            #[case::drop_trigger_if_exists("DROP TRIGGER IF EXISTS main.my_trigger")]
+            #[case::drop_index_quoted("DROP INDEX `my index`")]
+            #[case::drop_view_quoted(r#"DROP VIEW "my view""#)]
+            #[case::drop_trigger_quoted("DROP TRIGGER [my trigger]")]
+            fn sqlite_drop_requires_confirmation(#[case] sql: &str) {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
                 assert!(!result.read_only_allowed);
                 assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
+                assert_eq!(result.confirmation_reason, ConfirmationReason::DropObject);
             }
 
             #[rstest]
             #[case::drop_policy("DROP POLICY p ON t")]
             #[case::drop_schema("DROP SCHEMA s")]
-            fn sqlite_unhandled_drop_subtypes_fall_back_to_generic_low_immediate(
-                #[case] sql: &str,
-            ) {
+            fn sqlite_unhandled_drop_subtypes_fall_back_to_generic_immediate(#[case] sql: &str) {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
@@ -1460,7 +1420,7 @@ mod tests {
             }
 
             #[test]
-            fn sqlite_incompatible_transaction_preserves_high_risk_acknowledgement() {
+            fn sqlite_incompatible_transaction_preserves_confirmation() {
                 let result = evaluate_multi_statement_for_database(
                     DatabaseType::SQLite,
                     "PRAGMA foreign_keys = OFF; CREATE TABLE users(id INTEGER)",
@@ -1475,7 +1435,7 @@ mod tests {
             }
 
             #[test]
-            fn sqlite_incompatible_transaction_preserves_commented_high_risk_acknowledgement() {
+            fn sqlite_incompatible_transaction_preserves_commented_confirmation() {
                 let result = evaluate_multi_statement_for_database(
                     DatabaseType::SQLite,
                     "PRAGMA foreign_keys = /* comment */ OFF; CREATE TABLE users(id INTEGER)",
@@ -1490,8 +1450,7 @@ mod tests {
             }
 
             #[test]
-            fn sqlite_foreign_keys_no_in_incompatible_transaction_preserves_high_risk_acknowledgement()
-             {
+            fn sqlite_foreign_keys_no_in_incompatible_transaction_preserves_confirmation() {
                 let result = evaluate_multi_statement_for_database(
                     DatabaseType::SQLite,
                     "PRAGMA foreign_keys = ON; PRAGMA foreign_keys = NO; PRAGMA foreign_keys;",
@@ -1586,12 +1545,9 @@ mod tests {
             use super::*;
 
             #[rstest]
-            #[case::bracket_contains_drop("SELECT [1; DROP TABLE users]", "users")]
-            #[case::backtick_contains_drop("SELECT `1; DROP TABLE users`", "users")]
-            fn postgres_brackets_and_backticks_do_not_hide_dangerous_statements(
-                #[case] sql: &str,
-                #[case] _expected_target: &str,
-            ) {
+            #[case::bracket_contains_drop("SELECT [1; DROP TABLE users]")]
+            #[case::backtick_contains_drop("SELECT `1; DROP TABLE users`")]
+            fn postgres_brackets_and_backticks_do_not_hide_dangerous_statements(#[case] sql: &str) {
                 let result = evaluate_multi_statement(sql);
 
                 match result {
@@ -1607,14 +1563,11 @@ mod tests {
             }
 
             #[rstest]
-            #[case::update_backtick_where_identifier("UPDATE `where` SET x = 1", "where")]
-            #[case::delete_bracket_quoted_dot("DELETE FROM [main.users]", "main.users")]
-            #[case::drop_table_backtick_qualified("DROP TABLE main.`my.table`", "main.my.table")]
-            #[case::drop_table_bracket_reserved_word("DROP TABLE [select]", "select")]
-            fn sqlite_quoted_targets_require_confirmation(
-                #[case] sql: &str,
-                #[case] _expected_target: &str,
-            ) {
+            #[case::update_backtick_where_identifier("UPDATE `where` SET x = 1")]
+            #[case::delete_bracket_quoted_dot("DELETE FROM [main.users]")]
+            #[case::drop_table_backtick_qualified("DROP TABLE main.`my.table`")]
+            #[case::drop_table_bracket_reserved_word("DROP TABLE [select]")]
+            fn sqlite_quoted_targets_require_confirmation(#[case] sql: &str) {
                 let result = evaluate_multi_statement_for_database(DatabaseType::SQLite, sql);
 
                 match result {
@@ -1723,7 +1676,7 @@ mod tests {
                 }
 
                 #[test]
-                fn drop_index_returns_low_immediate_for_postgres() {
+                fn drop_index_returns_immediate_for_postgres() {
                     let result = evaluate_multi_statement("DROP INDEX my_index");
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
@@ -1734,7 +1687,7 @@ mod tests {
                 }
 
                 #[test]
-                fn drop_owned_by_returns_low_immediate() {
+                fn drop_owned_by_returns_immediate() {
                     let result = evaluate_multi_statement("DROP OWNED BY role");
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
@@ -1898,25 +1851,19 @@ mod mysql_tests {
     }
 
     #[rstest]
-    #[case::add_column("ALTER TABLE items ADD COLUMN value INT", "items")]
-    #[case::table_named_comment("ALTER TABLE comment ADD COLUMN value INT", "comment")]
-    #[case::table_named_repair("ALTER TABLE repair ADD COLUMN value INT", "repair")]
-    #[case::table_named_secondary_load(
-        "ALTER TABLE secondary_load ADD COLUMN value INT",
-        "secondary_load"
-    )]
-    #[case::table_named_secondary_unload(
-        "ALTER TABLE secondary_unload ADD COLUMN value INT",
-        "secondary_unload"
-    )]
-    #[case::table_option("ALTER TABLE items AVG_ROW_LENGTH=100", "items")]
-    #[case::no_op("ALTER TABLE items", "items")]
-    #[case::tablespace("ALTER TABLE items TABLESPACE ts", "items")]
-    #[case::check_partition("ALTER TABLE items CHECK PARTITION p0", "items")]
-    #[case::drop_column("ALTER TABLE items DROP COLUMN value", "items")]
-    #[case::drop_partition("ALTER TABLE items DROP PARTITION p0", "items")]
-    #[case::truncate_partition("ALTER TABLE items TRUNCATE PARTITION p0", "items")]
-    fn alter_table_requires_confirmation(#[case] sql: &str, #[case] _target: &str) {
+    #[case::add_column("ALTER TABLE items ADD COLUMN value INT")]
+    #[case::table_named_comment("ALTER TABLE comment ADD COLUMN value INT")]
+    #[case::table_named_repair("ALTER TABLE repair ADD COLUMN value INT")]
+    #[case::table_named_secondary_load("ALTER TABLE secondary_load ADD COLUMN value INT")]
+    #[case::table_named_secondary_unload("ALTER TABLE secondary_unload ADD COLUMN value INT")]
+    #[case::table_option("ALTER TABLE items AVG_ROW_LENGTH=100")]
+    #[case::no_op("ALTER TABLE items")]
+    #[case::tablespace("ALTER TABLE items TABLESPACE ts")]
+    #[case::check_partition("ALTER TABLE items CHECK PARTITION p0")]
+    #[case::drop_column("ALTER TABLE items DROP COLUMN value")]
+    #[case::drop_partition("ALTER TABLE items DROP PARTITION p0")]
+    #[case::truncate_partition("ALTER TABLE items TRUNCATE PARTITION p0")]
+    fn alter_table_requires_confirmation(#[case] sql: &str) {
         let MultiStatementDecision::Allow { risk, .. } = mysql(sql) else {
             panic!("expected Allow: {sql}");
         };
@@ -1926,7 +1873,7 @@ mod mysql_tests {
     }
 
     #[test]
-    fn replace_has_destructive_risk_mapping() {
+    fn replace_requires_confirmation() {
         let statement = classify_mysql_statement("REPLACE INTO items VALUES (1)").unwrap();
         let risk = mysql_statement_risk(&statement);
 

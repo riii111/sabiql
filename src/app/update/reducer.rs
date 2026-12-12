@@ -2183,7 +2183,6 @@ mod tests {
                 operation: WriteOperation::Delete,
                 sql: delete_sql.clone(),
                 target_summary: TargetSummary {
-                    schema: "public".to_string(),
                     table: "users".to_string(),
                     key_values: vec![("id".to_string(), QueryValue::text("2"))],
                 },
@@ -2253,7 +2252,6 @@ mod tests {
                 operation: WriteOperation::Delete,
                 sql: "DELETE FROM t WHERE id='1'".to_string(),
                 target_summary: TargetSummary {
-                    schema: "public".to_string(),
                     table: "t".to_string(),
                     key_values: vec![],
                 },

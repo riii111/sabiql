@@ -14,13 +14,13 @@ sabiql brings database browsing, querying, and editing into the terminal while u
 
 Like [oil.nvim](https://github.com/stevearc/oil.nvim), sabiql keeps its interface out of your way. Following oil.nvim's "oil and vinegar" philosophy, UI elements appear only when needed. Vim-native keybindings such as `j/k`, `dd`, and `/` keep navigation and editing familiar.
 
-Safety follows a plan-before-apply flow familiar from Terraform: inline edits and row deletions show the SQL and its risk level before you confirm the change. Read-only mode (`Ctrl+R`) also blocks writes at the database client level.
+Safety follows a plan-before-apply flow familiar from Terraform: inline edits and row deletions show a preview and SQL before you confirm the change. Read-only mode (`Ctrl+R`) also blocks writes at the database client level.
 
 ## Features
 
 - **Browse and inspect** — Find tables with fuzzy search, inspect columns, constraints, indexes, foreign keys, triggers, and DDL
 - **Run SQL** — Write ad-hoc queries with completion for tables, columns, and keywords, then recall them from query history. When prompted, review the SQL and press `y` to execute or `Esc` to return.
-- **Edit with previews** — Update cells or delete rows only after reviewing the SQL and its risk level
+- **Edit with previews** — Update cells or delete rows only after reviewing the change preview and SQL
 - **Browse in read-only mode** (`Ctrl+R`) — Block writes while investigating data
 - **Analyze queries** — View and compare PostgreSQL or MySQL execution plans, or inspect SQLite query plans
 - **Work with data** — Copy cell values, export the shown result to CSV, and inspect or edit PostgreSQL and MySQL JSON documents

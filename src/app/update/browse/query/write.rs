@@ -94,7 +94,6 @@ fn build_update_preview(state: &AppState) -> Result<WritePreview, EditGuardrailE
         reject_sqlite_null_pk(state.session.active_database_type_or_default(), pairs)?;
     }
     let target = TargetSummary {
-        schema: state.query.pagination.schema().to_string(),
         table: state.query.pagination.table().to_string(),
         key_values: identity_pairs.clone().unwrap_or_default(),
     };
@@ -115,7 +114,7 @@ fn build_update_preview(state: &AppState) -> Result<WritePreview, EditGuardrailE
         .active_database_type_or_default()
         .dialect()
         .update_sql(
-            &target.schema,
+            state.query.pagination.schema(),
             &target.table,
             &column_name,
             &new_value,
@@ -1393,7 +1392,6 @@ mod tests {
                 operation: WriteOperation::Delete,
                 sql: "DELETE FROM \"public\".\"users\"\nWHERE \"id\" = '2';".to_string(),
                 target_summary: TargetSummary {
-                    schema: "public".to_string(),
                     table: "users".to_string(),
                     key_values: vec![("id".to_string(), QueryValue::text("2"))],
                 },

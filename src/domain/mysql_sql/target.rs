@@ -292,7 +292,7 @@ mod tests {
                     )
                     .unwrap_or_else(|error| panic!("{sql}: {error}"));
                     assert_eq!(statements[0].target_database.as_deref(), Some("APP"));
-                    assert_eq!(statements[0].target(), Some("items"));
+                    assert_eq!(statements[0].target.as_deref(), Some("items"));
                 }
             }
 
@@ -323,7 +323,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(exact[0].target_database.as_deref(), Some("äpp"));
-            assert_eq!(exact[0].target(), Some("éléments"));
+            assert_eq!(exact[0].target.as_deref(), Some("éléments"));
 
             for lower_case_table_names in [1, 2] {
                 let statements = classify_mysql_multi_statement_with_lower_case_table_names(
@@ -333,7 +333,7 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(statements[0].target_database.as_deref(), Some("ÄPP"));
-                assert_eq!(statements[0].target(), Some("éléments"));
+                assert_eq!(statements[0].target.as_deref(), Some("éléments"));
             }
 
             assert!(
@@ -389,7 +389,7 @@ mod tests {
                 .unwrap();
 
                 assert_eq!(statements[0].target_database.as_deref(), Some("ÄPP"));
-                assert_eq!(statements[0].target(), Some("items"));
+                assert_eq!(statements[0].target.as_deref(), Some("items"));
             }
 
             assert!(

@@ -117,7 +117,6 @@ pub enum WriteOperation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetSummary {
-    pub schema: String,
     pub table: String,
     pub key_values: Vec<(String, QueryValue)>,
 }

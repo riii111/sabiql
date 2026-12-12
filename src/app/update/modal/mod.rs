@@ -447,7 +447,6 @@ mod tests {
                     operation: WriteOperation::Update,
                     sql: "UPDATE t SET x=1".to_string(),
                     target_summary: TargetSummary {
-                        schema: "public".to_string(),
                         table: "t".to_string(),
                         key_values: vec![],
                     },
@@ -514,7 +513,6 @@ mod tests {
                     operation: WriteOperation::Update,
                     sql: "UPDATE t SET x=1".to_string(),
                     target_summary: TargetSummary {
-                        schema: "public".to_string(),
                         table: "t".to_string(),
                         key_values: vec![],
                     },
@@ -760,7 +758,6 @@ mod tests {
                     operation: WriteOperation::Delete,
                     sql: "DELETE FROM users WHERE id = 4".to_string(),
                     target_summary: TargetSummary {
-                        schema: "public".to_string(),
                         table: "users".to_string(),
                         key_values: vec![],
                     },
