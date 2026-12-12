@@ -5,7 +5,7 @@ use crate::app::model::app_state::AppState;
 use crate::app::model::shared::confirm_dialog::ConfirmIntent;
 use crate::app::model::shared::render_output::ConfirmPreviewLayout;
 use crate::app::policy::json::json_diff::JsonDiffLine;
-use crate::app::policy::write::write_guardrails::{RiskLevel, WriteOperation};
+use crate::app::policy::write::write_guardrails::WriteOperation;
 use crate::app::policy::write::write_update::escape_preview_value;
 use crate::app::update::input::keymap::{HintSurface, KeyContext, confirm_hints};
 use crate::domain::{DatabaseType, QueryValue};
@@ -51,11 +51,15 @@ impl ConfirmDialog {
     ) -> ConfirmPreviewLayout {
         let dialog = &state.confirm_dialog;
         let hint = Self::hint_bar(state);
+        let message = if matches!(dialog.intent(), Some(ConfirmIntent::ExecuteWrite { .. })) {
+            "Write preview is unavailable. Cancel and try again."
+        } else {
+            dialog.message()
+        };
 
         let full_area = frame.area();
         let max_modal_width = full_area.width.saturating_sub(2).max(20);
-        let message_max_line = dialog
-            .message()
+        let message_max_line = message
             .lines()
             .map(|line| line.chars().count() as u16)
             .max()
@@ -67,7 +71,7 @@ impl ConfirmDialog {
         let modal_width = preferred_width.min(max_modal_width);
 
         let message_width = modal_width.saturating_sub(4).max(1);
-        let message_height = wrapped_line_count(dialog.message(), message_width);
+        let message_height = wrapped_line_count(message, message_width);
         let max_modal_height = full_area.height.saturating_sub(2).max(6);
         let modal_height = (message_height + 2).clamp(6, max_modal_height);
 
@@ -95,7 +99,7 @@ impl ConfirmDialog {
             };
 
         let inner = modal_inner.inner(Margin::new(1, 0));
-        let message_para = Paragraph::new(dialog.message().to_owned())
+        let message_para = Paragraph::new(message.to_owned())
             .style(Style::default().fg(theme.semantic.text.primary))
             .alignment(Alignment::Left)
             .wrap(Wrap { trim: false });
@@ -117,28 +121,25 @@ impl ConfirmDialog {
             .pending_write_preview()
             .expect("write preview must be set");
 
-        let border_color = theme.risk_color(preview.guardrail.risk_level);
         let title = format!(" {} ", state.confirm_dialog.title());
 
         let mut content_lines: Vec<Line> = Vec::new();
 
-        let risk_label = match preview.guardrail.risk_level {
-            RiskLevel::Low => "✓ LOW RISK".to_string(),
-            RiskLevel::Medium => "⚠ MEDIUM RISK: Multiple rows may be affected".to_string(),
-            RiskLevel::High => format!(
-                "⚠ HIGH RISK: {}",
+        if preview.guardrail.blocked {
+            let reason = format!(
+                "Execution blocked: {}",
                 preview
                     .guardrail
                     .reason
                     .as_deref()
-                    .unwrap_or("Execution is blocked")
-            ),
-        };
-        content_lines.push(Line::from(Span::styled(
-            risk_label,
-            Style::default().fg(border_color),
-        )));
-        content_lines.push(Line::from(""));
+                    .unwrap_or("Write operation is unavailable")
+            );
+            content_lines.push(Line::from(Span::styled(
+                reason,
+                Style::default().fg(theme.semantic.status.error),
+            )));
+            content_lines.push(Line::from(""));
+        }
 
         match preview.operation {
             WriteOperation::Update => {
@@ -234,13 +235,12 @@ impl ConfirmDialog {
 
         let hint = Self::hint_bar(state);
 
-        let (_, modal_inner) = render_modal_with_border_color(
+        let (_, modal_inner) = render_modal(
             frame,
             Constraint::Length(modal_width),
             Constraint::Length(modal_height),
             &title,
             hint,
-            border_color,
             theme,
         );
 

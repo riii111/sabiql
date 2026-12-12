@@ -4,11 +4,11 @@ expression: output
 ---
 ╭ Confirm UPDATE: users ─────────────╮
 │                                    │
-│ ✓ LOW RISK                         │
-│                                    │
 │ Diff                               │
 │   metadata:                        │
 │     {                              │
 │   -   "company_size":              │
+│ "enterprise",                      │
+│   +   "company_size": "startup",   │
 │                                    │
 ╰ Enter: Confirm │ Esc: Cancel ──────╯

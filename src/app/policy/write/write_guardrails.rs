@@ -141,18 +141,6 @@ pub struct TargetSummary {
     pub key_values: Vec<(String, QueryValue)>,
 }
 
-impl TargetSummary {
-    pub fn format_compact(&self) -> String {
-        let key_str = self
-            .key_values
-            .iter()
-            .map(|(k, v)| format!("{k}={}", v.display_value()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("{}.{} ({})", self.schema, self.table, key_str)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuardrailDecision {
     pub risk_level: RiskLevel,
@@ -270,16 +258,6 @@ mod tests {
             let decision = evaluate_guardrails(true, true, Some(target));
             assert_eq!(decision.risk_level, RiskLevel::Low);
             assert!(!decision.blocked);
-        }
-
-        #[test]
-        fn target_summary_with_single_key_returns_compact_format() {
-            let target = TargetSummary {
-                schema: "public".to_string(),
-                table: "users".to_string(),
-                key_values: vec![("id".to_string(), QueryValue::text("42"))],
-            };
-            assert_eq!(target.format_compact(), "public.users (id=42)");
         }
     }
 
