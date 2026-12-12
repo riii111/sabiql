@@ -5,7 +5,7 @@ use crate::app::model::app_state::AppState;
 use crate::app::model::shared::confirm_dialog::ConfirmIntent;
 use crate::app::model::shared::render_output::ConfirmPreviewLayout;
 use crate::app::policy::json::json_diff::JsonDiffLine;
-use crate::app::policy::write::write_guardrails::{RiskLevel, WriteOperation};
+use crate::app::policy::write::write_guardrails::WriteOperation;
 use crate::app::policy::write::write_update::escape_preview_value;
 use crate::app::update::input::keymap::{HintSurface, KeyContext, confirm_hints};
 use crate::domain::{DatabaseType, QueryValue};
@@ -117,28 +117,25 @@ impl ConfirmDialog {
             .pending_write_preview()
             .expect("write preview must be set");
 
-        let border_color = theme.risk_color(preview.guardrail.risk_level);
         let title = format!(" {} ", state.confirm_dialog.title());
 
         let mut content_lines: Vec<Line> = Vec::new();
 
-        let risk_label = match preview.guardrail.risk_level {
-            RiskLevel::Low => "✓ LOW RISK".to_string(),
-            RiskLevel::Medium => "⚠ MEDIUM RISK: Multiple rows may be affected".to_string(),
-            RiskLevel::High => format!(
-                "⚠ HIGH RISK: {}",
+        if preview.guardrail.blocked {
+            let reason = format!(
+                "Execution blocked: {}",
                 preview
                     .guardrail
                     .reason
                     .as_deref()
-                    .unwrap_or("Execution is blocked")
-            ),
-        };
-        content_lines.push(Line::from(Span::styled(
-            risk_label,
-            Style::default().fg(border_color),
-        )));
-        content_lines.push(Line::from(""));
+                    .unwrap_or("Write operation is unavailable")
+            );
+            content_lines.push(Line::from(Span::styled(
+                reason,
+                Style::default().fg(theme.semantic.status.error),
+            )));
+            content_lines.push(Line::from(""));
+        }
 
         match preview.operation {
             WriteOperation::Update => {
@@ -234,13 +231,12 @@ impl ConfirmDialog {
 
         let hint = Self::hint_bar(state);
 
-        let (_, modal_inner) = render_modal_with_border_color(
+        let (_, modal_inner) = render_modal(
             frame,
             Constraint::Length(modal_width),
             Constraint::Length(modal_height),
             &title,
             hint,
-            border_color,
             theme,
         );
 

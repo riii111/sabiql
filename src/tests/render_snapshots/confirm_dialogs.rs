@@ -60,6 +60,7 @@ fn blocked_write_preview_only_offers_cancel() {
     let mut state = postgres_connected_state();
     let mut preview = make_update_preview(Vec::new(), "UPDATE users SET id = 1".to_string());
     preview.guardrail.blocked = true;
+    preview.guardrail.reason = Some("Missing row identity".to_string());
     state.result_interaction.set_write_preview(preview);
     open_write_confirm(&mut state, "Confirm UPDATE", "UPDATE users SET id = 1");
     let mut terminal = create_test_terminal();
@@ -68,6 +69,33 @@ fn blocked_write_preview_only_offers_cancel() {
 
     assert!(output.contains("Esc: Cancel"));
     assert!(!output.contains("Enter: Confirm"));
+    assert!(output.contains("Execution blocked: Missing row identity"));
+}
+
+#[test]
+fn write_preview_appearance_does_not_depend_on_risk() {
+    let mut state = postgres_connected_state();
+    let sql = "UPDATE users SET name = 'new' WHERE id = 1";
+    let mut preview = make_update_preview(
+        vec![ColumnDiff {
+            column: "name".to_string(),
+            before: "old".to_string(),
+            after: "new".to_string(),
+            json_diff: None,
+        }],
+        sql.to_string(),
+    );
+    open_write_confirm(&mut state, "Confirm UPDATE", sql);
+    let mut terminal = create_test_terminal();
+    state.result_interaction.set_write_preview(preview.clone());
+    let expected = render_and_get_buffer_at(&mut terminal, &mut state, test_instant());
+
+    for level in [RiskLevel::Medium, RiskLevel::High] {
+        preview.guardrail.risk_level = level;
+        state.result_interaction.set_write_preview(preview.clone());
+        let actual = render_and_get_buffer_at(&mut terminal, &mut state, test_instant());
+        assert_eq!(actual, expected);
+    }
 }
 
 #[test]

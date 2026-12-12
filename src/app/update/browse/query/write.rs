@@ -13,7 +13,7 @@ use crate::policy::preview_cell_text::{
 };
 use crate::policy::write::inline_cell_edit::build_inline_edited_value;
 use crate::policy::write::write_guardrails::{
-    ColumnDiff, RiskLevel, TargetSummary, WriteOperation, WritePreview, evaluate_guardrails,
+    ColumnDiff, TargetSummary, WriteOperation, WritePreview, evaluate_guardrails,
 };
 use crate::policy::write::write_update::escape_preview_value;
 use crate::ports::outbound::DbOperationError;
@@ -144,8 +144,15 @@ fn build_update_preview(state: &AppState) -> Result<WritePreview, EditGuardrailE
 
 fn build_write_preview_fallback_message(preview: &WritePreview) -> String {
     let mut lines = Vec::new();
-    if preview.guardrail.risk_level != RiskLevel::Low {
-        lines.push(format!("Risk: {}", preview.guardrail.risk_level.as_str()));
+    if preview.guardrail.blocked {
+        lines.push(format!(
+            "Execution blocked: {}",
+            preview
+                .guardrail
+                .reason
+                .as_deref()
+                .unwrap_or("Write operation is unavailable")
+        ));
     }
     match preview.operation {
         WriteOperation::Update => {
@@ -418,6 +425,30 @@ mod tests {
     use crate::policy::write::write_guardrails::{
         GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
     };
+
+    #[test]
+    fn fallback_preview_shows_block_reason_without_risk_rating() {
+        let preview = WritePreview {
+            operation: WriteOperation::Delete,
+            sql: "DELETE FROM users WHERE id = 1".to_string(),
+            target_summary: TargetSummary {
+                schema: "public".to_string(),
+                table: "users".to_string(),
+                key_values: vec![("id".to_string(), QueryValue::text("1"))],
+            },
+            diff: vec![],
+            guardrail: GuardrailDecision {
+                risk_level: RiskLevel::High,
+                blocked: true,
+                reason: Some("Missing row identity".to_string()),
+                target_summary: None,
+            },
+        };
+        let message = build_write_preview_fallback_message(&preview);
+        assert!(message.contains("Execution blocked: Missing row identity"));
+        assert!(message.contains("Target:"));
+        assert!(!message.contains("Risk:"));
+    }
     use crate::ports::outbound::DbOperationError;
     use crate::update::action::Action;
     use crate::update::browse::query::tests::*;

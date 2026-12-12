@@ -4,8 +4,6 @@ expression: output
 ---
 ╭ Confirm DELETE: users ───────────────────────────────╮
 │                                                      │
-│ ✓ LOW RISK                                           │
-│                                                      │
 │ Target                                               │
 │   id: "3"                                            │
 │                                                      │
