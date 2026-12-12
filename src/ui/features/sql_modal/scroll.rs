@@ -4,6 +4,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::app::model::explain_context::ExplainLineLayout;
+use crate::app::model::shared::render_output::ExplainViewport;
+
 // One grapheme can start at most one wrapped row, even in a one-column pane.
 const MAX_CHUNK_GRAPHEMES: usize = 32_768;
 
@@ -76,6 +79,30 @@ pub(super) fn measure_line(line: Line<'_>, width: u16) -> usize {
         .into_iter()
         .map(|chunk| wrapped_height(chunk, width))
         .sum()
+}
+
+pub(super) fn render_confirmation(
+    frame: &mut Frame,
+    area: Rect,
+    lines: Vec<Line<'_>>,
+    offset: usize,
+) -> ExplainViewport {
+    let layout = ExplainLineLayout::new(
+        area.width,
+        lines
+            .iter()
+            .cloned()
+            .map(|line| measure_line(line, area.width)),
+    );
+    let max_scroll = layout.max_scroll(area.height);
+    let (start, wrapped_offset) = layout.position(offset.min(max_scroll));
+    let visible = lines
+        .into_iter()
+        .skip(start)
+        .take(usize::from(area.height))
+        .collect();
+    render_lines(frame, area, visible, wrapped_offset);
+    ExplainViewport { layout, max_scroll }
 }
 
 pub(super) fn render_lines(

@@ -19,7 +19,7 @@ Safety follows a plan-before-apply flow familiar from Terraform: inline edits an
 ## Features
 
 - **Browse and inspect** — Find tables with fuzzy search, inspect columns, constraints, indexes, foreign keys, triggers, and DDL
-- **Run SQL** — Write ad-hoc queries with completion for tables, columns, and keywords, then recall them from query history
+- **Run SQL** — Write ad-hoc queries with completion for tables, columns, and keywords, then recall them from query history. When prompted, review the SQL and press `y` to execute or `Esc` to return.
 - **Edit with previews** — Update cells or delete rows only after reviewing the SQL and its risk level
 - **Browse in read-only mode** (`Ctrl+R`) — Block writes while investigating data
 - **Analyze queries** — View and compare PostgreSQL or MySQL execution plans, or inspect SQLite query plans

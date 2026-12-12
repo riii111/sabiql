@@ -335,9 +335,9 @@ pub(in crate::update) fn route(state: &mut AppState, action: Action, now: Instan
         Action::SqlModalInsertTab => sql_editor::editing::sql_modal_insert_tab(state, now),
         Action::SqlModalSubmit => sql_editor::submit::sql_modal_submit(state, now),
         Action::SqlModalClear => sql_editor::editing::sql_modal_clear(state),
-        Action::SqlModalCancelConfirm => sql_editor::high_risk::sql_modal_cancel_confirm(state),
+        Action::SqlModalCancelConfirm => sql_editor::confirmation::sql_modal_cancel_confirm(state),
         Action::SqlModalConfirmExecute => {
-            sql_editor::high_risk::sql_modal_confirm_execute(state, now)
+            sql_editor::confirmation::sql_modal_confirm_execute(state, now)
         }
         Action::SqlModalNextTab => explain::tabs::sql_modal_next_tab(state),
         Action::SqlModalPrevTab => explain::tabs::sql_modal_prev_tab(state),
@@ -868,13 +868,6 @@ mod tests {
 
             let mut analyze_state = sqlite_state();
             assert_unsupported_action_is_a_noop(&mut analyze_state, Action::ExplainAnalyzeCancel);
-            assert_unsupported_action_is_a_noop(
-                &mut analyze_state,
-                Action::TextInput {
-                    target: InputTarget::SqlModalAnalyzeHighRisk,
-                    ch: 'x',
-                },
-            );
 
             let mut compare_state = sqlite_state();
             assert_unsupported_action_is_a_noop(

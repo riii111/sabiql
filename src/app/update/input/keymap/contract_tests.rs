@@ -10,7 +10,7 @@ use crate::model::sql_editor::modal::ConfirmationNotice;
 use crate::model::sql_editor::completion::{CompletionCandidate, CompletionKind};
 use crate::model::sql_editor::modal::SqlModalTab;
 use crate::ports::inbound::InputEvent;
-use crate::test_support::endpoint;
+use crate::test_support::{begin_sql_confirmation, endpoint};
 use crate::update::action::ModalKind;
 use crate::update::input::handle_event;
 use crate::update::input::keymap::sql_edit_hints;
@@ -326,37 +326,9 @@ fn visible_bindings_match_event_entry_in_representative_states() {
                             true,
                         );
                         check_state(&mut state);
-                        state.sql_modal.begin_confirming_high(
-                            "users".to_string(),
-                            ConfirmationNotice::default(),
-                        );
+                        begin_sql_confirmation(&mut state, ConfirmationNotice::default(), false);
                         check_state(&mut state);
-                        state
-                            .sql_modal
-                            .confirming_high_input_mut()
-                            .unwrap()
-                            .set_content("users".to_string());
-                        check_state(&mut state);
-                        state.sql_modal.begin_confirming_analyze_high(
-                            "EXPLAIN DELETE FROM users".to_string(),
-                            "users".to_string(),
-                            ConfirmationNotice::default(),
-                        );
-                        check_state(&mut state);
-                        state
-                            .sql_modal
-                            .confirming_analyze_high_input_mut()
-                            .unwrap()
-                            .set_content("users".to_string());
-                        check_state(&mut state);
-                        state
-                            .sql_modal
-                            .begin_confirming_risk(ConfirmationNotice::default());
-                        check_state(&mut state);
-                        state.sql_modal.begin_confirming_analyze_risk(
-                            "DO".to_string(),
-                            ConfirmationNotice::default(),
-                        );
+                        begin_sql_confirmation(&mut state, ConfirmationNotice::default(), true);
                         check_state(&mut state);
                     }
                     _ => {}
@@ -483,4 +455,106 @@ fn repeated_operators_and_prefixes_reach_their_state_transitions() {
     );
     press(&mut state, 't');
     assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
+}
+
+#[test]
+fn confirmation_requires_a_fresh_y_press_in_both_presets() {
+    use crate::cmd::effect::Effect;
+    use crate::update::reducer::route;
+    use std::time::Instant;
+
+    fn dispatch(state: &mut AppState, event: InputEvent) -> Vec<Effect> {
+        let action = handle_event(event, state);
+        route(state, action, Instant::now())
+    }
+
+    for preset in [KeymapPreset::Default, KeymapPreset::Ide] {
+        for (engine, analyze) in [
+            (DatabaseType::PostgreSQL, false),
+            (DatabaseType::PostgreSQL, true),
+            (DatabaseType::SQLite, false),
+        ] {
+            let mut state = state(engine, preset, InputMode::SqlModal);
+            state
+                .sql_modal
+                .editor
+                .set_content("DELETE FROM users".into());
+            let request = if analyze {
+                KeyCombo::alt(Key::Char('e'))
+            } else {
+                KeyCombo::plain(Key::F(5))
+            };
+            assert!(dispatch(&mut state, InputEvent::Key(request)).is_empty());
+            for event in [
+                InputEvent::Key(request),
+                InputEvent::KeyRepeat(request),
+                InputEvent::Key(KeyCombo::ctrl(Key::Char('y'))),
+                InputEvent::Key(KeyCombo::alt(Key::Char('y'))),
+                InputEvent::Key(KeyCombo::plain(Key::Enter)),
+                InputEvent::Key(KeyCombo::alt(Key::Enter)),
+                InputEvent::Key(KeyCombo::plain(Key::F(5))),
+                InputEvent::Key(KeyCombo::alt(Key::Char('e'))),
+                InputEvent::KeyRepeat(KeyCombo::plain(Key::Char('y'))),
+                InputEvent::Paste("y".into()),
+            ] {
+                assert!(dispatch(&mut state, event).is_empty());
+            }
+            let effects = dispatch(&mut state, InputEvent::Key(KeyCombo::plain(Key::Char('y'))));
+            if analyze {
+                assert!(matches!(
+                    effects.as_slice(),
+                    [Effect::ExecuteExplain {
+                        is_analyze: true,
+                        ..
+                    }]
+                ));
+            } else {
+                assert!(matches!(effects.as_slice(), [Effect::ExecuteAdhoc { .. }]));
+            }
+            assert!(
+                dispatch(&mut state, InputEvent::Key(KeyCombo::plain(Key::Char('y')))).is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn confirmation_is_invalidated_when_query_or_connection_changes() {
+    use crate::update::reducer::route;
+    use std::time::Instant;
+
+    for analyze in [false, true] {
+        for change_connection in [false, true] {
+            let mut state = state(
+                DatabaseType::PostgreSQL,
+                KeymapPreset::Default,
+                InputMode::SqlModal,
+            );
+            state
+                .sql_modal
+                .editor
+                .set_content("DELETE FROM users".into());
+            let request = if analyze {
+                Action::ExplainAnalyzeRequest
+            } else {
+                Action::SqlModalSubmit
+            };
+            assert!(route(&mut state, request, Instant::now()).is_empty());
+            if change_connection {
+                state.session.activate_connection(
+                    &ConnectionId::new(),
+                    "other",
+                    &endpoint::postgres("postgres://other"),
+                );
+            } else {
+                state
+                    .sql_modal
+                    .editor
+                    .set_content("DELETE FROM orders".into());
+            }
+            let confirm = handle_event(InputEvent::Key(KeyCombo::plain(Key::Char('y'))), &state);
+            assert!(route(&mut state, confirm, Instant::now()).is_empty());
+            assert!(!state.query.is_running());
+        }
+    }
 }

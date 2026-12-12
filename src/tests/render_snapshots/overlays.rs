@@ -1,4 +1,5 @@
 use super::*;
+use crate::tests::harness::begin_sql_confirmation;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Cell;
@@ -145,10 +146,14 @@ fn sql_modal_unknown_risk_acknowledge() {
         .sql_modal
         .editor_mut_for_input()
         .set_content("DO $$ BEGIN DELETE FROM users; END $$".to_string());
-    state.sql_modal.begin_confirming_risk(ConfirmationNotice {
-        reason: ConfirmationReason::UnknownEffect,
-        executes_analyze: false,
-    });
+    begin_sql_confirmation(
+        &mut state,
+        ConfirmationNotice {
+            reason: ConfirmationReason::UnknownEffect,
+            executes_analyze: false,
+        },
+        false,
+    );
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -165,10 +170,14 @@ fn sql_modal_high_risk_without_target_acknowledge() {
         .sql_modal
         .editor_mut_for_input()
         .set_content("DROP TABLE a, b".to_string());
-    state.sql_modal.begin_confirming_risk(ConfirmationNotice {
-        reason: ConfirmationReason::DropTable,
-        executes_analyze: false,
-    });
+    begin_sql_confirmation(
+        &mut state,
+        ConfirmationNotice {
+            reason: ConfirmationReason::DropTable,
+            executes_analyze: false,
+        },
+        false,
+    );
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -185,10 +194,14 @@ fn sql_modal_non_atomic_transaction_acknowledge() {
         .sql_modal
         .editor_mut_for_input()
         .set_content("PRAGMA foreign_keys = OFF; CREATE TABLE users(id INTEGER)".to_string());
-    state.sql_modal.begin_confirming_risk(ConfirmationNotice {
-        reason: ConfirmationReason::NonAtomic,
-        executes_analyze: false,
-    });
+    begin_sql_confirmation(
+        &mut state,
+        ConfirmationNotice {
+            reason: ConfirmationReason::NonAtomic,
+            executes_analyze: false,
+        },
+        false,
+    );
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -201,12 +214,17 @@ fn sql_modal_analyze_unknown_risk_acknowledge() {
     let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
-    state.sql_modal.begin_confirming_analyze_risk(
-        "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE".to_string(),
+    state
+        .sql_modal
+        .editor_mut_for_input()
+        .set_content("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE".to_string());
+    begin_sql_confirmation(
+        &mut state,
         ConfirmationNotice {
             reason: ConfirmationReason::UnknownEffect,
             executes_analyze: false,
         },
+        true,
     );
 
     let output = render_modal_to_string(&mut terminal, &mut state);
@@ -220,12 +238,17 @@ fn sql_modal_analyze_read_only_acknowledge() {
     let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
-    state.sql_modal.begin_confirming_analyze_risk(
-        "SELECT * FROM users".to_string(),
+    state
+        .sql_modal
+        .editor_mut_for_input()
+        .set_content("SELECT * FROM users".to_string());
+    begin_sql_confirmation(
+        &mut state,
         ConfirmationNotice {
             reason: ConfirmationReason::Analyze,
             executes_analyze: false,
         },
+        true,
     );
 
     let output = render_modal_to_string(&mut terminal, &mut state);
@@ -438,58 +461,6 @@ fn sql_modal_error_with_message() {
 }
 
 #[test]
-fn sql_modal_confirming_high_matched() {
-    let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
-
-    state.modal.set_mode(InputMode::SqlModal);
-    state
-        .sql_modal
-        .editor_mut_for_input()
-        .set_content("DROP TABLE users".to_string());
-    let mut input = TextInputState::default();
-    input.set_content("users".to_string());
-    state.sql_modal.begin_confirming_high(
-        "users".to_string(),
-        ConfirmationNotice {
-            reason: ConfirmationReason::DropTable,
-            executes_analyze: false,
-        },
-    );
-    *state.sql_modal.confirming_high_input_mut().unwrap() = input;
-
-    let output = render_modal_to_string(&mut terminal, &mut state);
-
-    insta::assert_snapshot!(output);
-}
-
-#[test]
-fn sql_modal_confirming_high_unmatched() {
-    let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
-
-    state.modal.set_mode(InputMode::SqlModal);
-    state
-        .sql_modal
-        .editor_mut_for_input()
-        .set_content("DROP TABLE users".to_string());
-    let mut input = TextInputState::default();
-    input.set_content("use".to_string());
-    state.sql_modal.begin_confirming_high(
-        "users".to_string(),
-        ConfirmationNotice {
-            reason: ConfirmationReason::DropTable,
-            executes_analyze: false,
-        },
-    );
-    *state.sql_modal.confirming_high_input_mut().unwrap() = input;
-
-    let output = render_modal_to_string(&mut terminal, &mut state);
-
-    insta::assert_snapshot!(output);
-}
-
-#[test]
 fn sql_modal_explain_analyze_shows_execution_and_write_effect() {
     let mut state = create_test_state();
     let mut terminal = create_test_terminal();
@@ -498,12 +469,13 @@ fn sql_modal_explain_analyze_shows_execution_and_write_effect() {
         .sql_modal
         .editor_mut_for_input()
         .set_content("EXPLAIN ANALYZE DELETE FROM users".to_string());
-    state.sql_modal.begin_confirming_high(
-        "users".to_string(),
+    begin_sql_confirmation(
+        &mut state,
         ConfirmationNotice {
             reason: ConfirmationReason::DeleteAllRows,
             executes_analyze: true,
         },
+        false,
     );
 
     let output = render_modal_to_string(&mut terminal, &mut state);
@@ -522,12 +494,13 @@ fn sql_modal_explain_options_describe_possible_execution() {
     let mut state = create_test_state();
     let mut terminal = create_test_terminal();
     state.modal.set_mode(InputMode::SqlModal);
-    state.sql_modal.begin_confirming_high(
-        "users".to_string(),
+    begin_sql_confirmation(
+        &mut state,
         ConfirmationNotice {
             reason: ConfirmationReason::AnalyzeConditional,
             executes_analyze: false,
         },
+        false,
     );
 
     let output = render_modal_to_string(&mut terminal, &mut state);
@@ -1488,11 +1461,7 @@ fn modal_tab_clicks_follow_visible_labels_and_preserve_sql_drafts() {
     click(&mut state, "[Plan]");
     assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
 
-    state.sql_modal.begin_confirming_analyze_high(
-        "SELECT 42".into(),
-        "orders".into(),
-        ConfirmationNotice::default(),
-    );
+    begin_sql_confirmation(&mut state, ConfirmationNotice::default(), true);
     click(&mut state, "[SQL]");
     assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Plan);
 }
@@ -1521,4 +1490,41 @@ fn sql_completion_in_a_short_terminal_leaves_the_tab_strip_visible() {
     let screen = render_to_string(&mut terminal, &mut state);
     assert!(screen.contains("[SQL] [Plan] [Compare]"));
     assert!(screen.contains("test09"));
+}
+
+#[test]
+fn sql_confirmation_scrolls_to_end_of_long_wrapped_query() {
+    use sabiql_app::ports::inbound::{InputEvent, Key, KeyCombo};
+    use sabiql_app::update::input::handle_event;
+    use sabiql_app::update::reducer::reduce;
+
+    for (analyze, sqlite) in [(false, false), (true, false), (false, true)] {
+        let mut state = postgres_connected_state();
+        if sqlite {
+            state.session.activate_connection(
+                &ConnectionId::new(),
+                "sqlite",
+                &endpoint::sqlite("sqlite:///tmp/test.db"),
+            );
+        }
+        let mut terminal = create_test_terminal_sized(64, 20);
+        state.modal.set_mode(InputMode::SqlModal);
+        state.sql_modal.editor_mut_for_input().set_content(format!(
+            "SELECT '{}' AS value\n-- END_MARKER",
+            "x".repeat(2_000)
+        ));
+        begin_sql_confirmation(&mut state, ConfirmationNotice::default(), analyze);
+        let initial = render_modal_to_string(&mut terminal, &mut state);
+        assert!(!initial.contains("END_MARKER"));
+        for _ in 0..300 {
+            let action = handle_event(InputEvent::Key(KeyCombo::plain(Key::Down)), &state);
+            reduce(&mut state, action, test_instant());
+        }
+        let end = render_modal_to_string(&mut terminal, &mut state);
+        assert!(end.contains("END_MARKER"));
+        let old_offset = state.explain.confirm_scroll_offset();
+        let action = handle_event(InputEvent::Key(KeyCombo::plain(Key::Up)), &state);
+        reduce(&mut state, action, test_instant());
+        assert_eq!(state.explain.confirm_scroll_offset(), old_offset - 1);
+    }
 }

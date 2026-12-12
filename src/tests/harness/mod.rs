@@ -15,6 +15,7 @@ use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::connection::setup::ConnectionField;
 use sabiql_app::model::shared::render_output::PaneAreas;
 use sabiql_app::model::shared::text_input::TextInputState;
+use sabiql_app::model::sql_editor::modal::{Confirmation, ConfirmationNotice};
 use sabiql_app::update::action::{Action, ModalKind};
 use sabiql_app::update::reducer::reduce;
 use sabiql_domain::ConnectionId;
@@ -237,4 +238,16 @@ pub fn with_current_result(state: &mut AppState) {
     state
         .query
         .set_current_result(Arc::new(fixtures::sample_query_result()));
+}
+
+pub fn begin_sql_confirmation(state: &mut AppState, notice: ConfirmationNotice, analyze: bool) {
+    let confirmation = Confirmation {
+        notice,
+        query: state.sql_modal.editor().content().trim().to_string(),
+        editor_revision: state.sql_modal.editor().content_revision(),
+        database_generation: state.session.database_generation(),
+        endpoint: state.session.endpoint().cloned(),
+        read_only: state.session.is_read_only(),
+    };
+    state.sql_modal.begin_confirmation(confirmation, analyze);
 }

@@ -40,10 +40,7 @@ impl SqlModal {
         theme: &ThemePalette,
         hits: &mut Vec<(ModalTab, PaneArea)>,
     ) -> Option<ExplainLayout> {
-        let is_confirming = matches!(
-            state.sql_modal.status(),
-            SqlModalStatus::ConfirmingHigh { .. } | SqlModalStatus::ConfirmingRisk { .. }
-        );
+        let is_confirming = matches!(state.sql_modal.status(), SqlModalStatus::Confirming(_));
         let engine_feature_profile = state.session.active_engine_feature_profile();
         let active_tab =
             engine_feature_profile.normalize_sql_modal_tab(state.sql_modal.active_tab());
@@ -51,35 +48,15 @@ impl SqlModal {
             sql_confirmation_hints(HintSurface::Border, &KeyContext::from_state(state));
 
         let (_, inner) = if is_confirming {
-            match state.sql_modal.status() {
-                SqlModalStatus::ConfirmingHigh { .. } => {
-                    let title = " SQL \u{2500}\u{2500} \u{26a0} CONFIRM ";
-                    let footer = FooterHintBar::new(
-                        confirmation_hints
-                            .iter()
-                            .map(|hint| (hint.key.clone(), hint.short)),
-                    );
-                    render_modal_with_border_color(
-                        frame,
-                        Constraint::Percentage(80),
-                        Constraint::Percentage(SQL_MODAL_HEIGHT_PERCENT),
-                        title,
-                        footer,
-                        theme.semantic.status.error,
-                        theme,
-                    )
-                }
-                SqlModalStatus::ConfirmingRisk { .. } => render_modal_with_border_color(
-                    frame,
-                    Constraint::Percentage(80),
-                    Constraint::Percentage(SQL_MODAL_HEIGHT_PERCENT),
-                    " SQL \u{2500}\u{2500} \u{26a0} CONFIRM ",
-                    FooterHintBar::new(confirmation_hints.iter()),
-                    theme.semantic.status.warning,
-                    theme,
-                ),
-                _ => unreachable!(),
-            }
+            render_modal_with_border_color(
+                frame,
+                Constraint::Percentage(80),
+                Constraint::Percentage(SQL_MODAL_HEIGHT_PERCENT),
+                " SQL ── ⚠ CONFIRM ",
+                FooterHintBar::new(confirmation_hints.iter()),
+                theme.semantic.status.warning,
+                theme,
+            )
         } else {
             let hint = match state.sql_modal.status() {
                 SqlModalStatus::Editing => FooterHintBar::new(sql_edit_hints(
@@ -87,8 +64,7 @@ impl SqlModal {
                     &KeyContext::from_state(state),
                 )),
                 SqlModalStatus::Running => FooterHintBar::message("Running\u{2026}"),
-                SqlModalStatus::ConfirmingAnalyzeHigh { .. }
-                | SqlModalStatus::ConfirmingAnalyzeRisk { .. } => {
+                SqlModalStatus::ConfirmingAnalyze(_) => {
                     FooterHintBar::new(confirmation_hints.iter())
                 }
                 _ => FooterHintBar::new(sql_view_hints(
@@ -130,7 +106,7 @@ impl SqlModal {
         );
 
         if is_confirming || active_tab == SqlModalTab::Sql {
-            editor::render_editor(frame, main_area, state, now, theme);
+            let viewport = editor::render_editor(frame, main_area, state, now, theme);
             status::render_status(frame, status_area, state, theme);
 
             if matches!(state.sql_modal.status(), SqlModalStatus::Editing)
@@ -139,10 +115,20 @@ impl SqlModal {
             {
                 completion::render_completion_popup(frame, inner, main_area, state, theme);
             }
+            if is_confirming {
+                return viewport.map(ExplainLayout::Confirmation);
+            }
         } else if active_tab == SqlModalTab::Plan {
             let viewport = explain::render(frame, main_area, state, now, theme);
             status::render_status(frame, status_area, state, theme);
-            return viewport.map(ExplainLayout::Plan);
+            return if matches!(
+                state.sql_modal.status(),
+                SqlModalStatus::ConfirmingAnalyze(_)
+            ) {
+                viewport.map(ExplainLayout::Confirmation)
+            } else {
+                viewport.map(ExplainLayout::Plan)
+            };
         } else {
             let viewport = compare::render(frame, main_area, state, now, theme);
             status::render_status(frame, status_area, state, theme);

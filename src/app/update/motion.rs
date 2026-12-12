@@ -74,7 +74,7 @@ fn scrolled_pane(target: ScrollTarget) -> Option<ScrolledPane> {
         | ScrollTarget::RowDetail
         | ScrollTarget::ConnectionError
         | ScrollTarget::ConfirmDialog
-        | ScrollTarget::ExplainConfirm
+        | ScrollTarget::SqlConfirmation
         | ScrollTarget::Explorer => return None,
     })
 }

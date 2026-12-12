@@ -23,13 +23,6 @@ pub(super) fn text_field_any_modifiers(target: InputTarget) -> Vec<Row> {
     text_field_with(target, KeyModifiers::Any)
 }
 
-pub(super) fn confirmation_text_field(target: InputTarget) -> Vec<Row> {
-    let mut rows = readline_rows(target);
-    rows.extend(deletion_rows(target, KeyModifiers::Shift));
-    rows.extend(cursor_rows(target, KeyModifiers::Any));
-    rows
-}
-
 pub(super) fn consume_readline(target: InputTarget) -> Vec<Row> {
     let mut rows = readline_rows(target);
     for row in &mut rows {

@@ -11,7 +11,6 @@ use crate::update::browse::result::detail_search::{
 use crate::update::browse::result::json::edit_json_text;
 use crate::update::connection::setup::edit_text as edit_connection_setup;
 use crate::update::sql_editor::editing::edit_text as edit_sql_modal;
-use crate::update::sql_editor::high_risk::edit_text as edit_high_risk_confirmation;
 
 #[deny(
     clippy::wildcard_enum_match_arm,
@@ -33,9 +32,7 @@ pub(in crate::update) fn apply_text_edit(
             edit_json_text(state, edit);
             return vec![];
         }
-        InputTarget::SqlModalHighRisk
-        | InputTarget::SqlModalAnalyzeHighRisk
-        | InputTarget::ResultCellEdit
+        InputTarget::ResultCellEdit
         | InputTarget::ConnectionSetup
         | InputTarget::CommandLine
         | InputTarget::Filter
@@ -56,9 +53,6 @@ pub(in crate::update) fn apply_text_edit(
 
     let killed = match target {
         InputTarget::SqlModal | InputTarget::JsonEdit => unreachable!(),
-        InputTarget::SqlModalHighRisk | InputTarget::SqlModalAnalyzeHighRisk => {
-            edit_high_risk_confirmation(state, target, edit, yank_text)
-        }
         InputTarget::ResultCellEdit => state.result_interaction.edit_cell_text(edit, yank_text),
         InputTarget::ConnectionSetup => edit_connection_setup(state, edit, yank_text),
         InputTarget::CommandLine => edit_command_line(state, edit, yank_text),

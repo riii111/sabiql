@@ -309,6 +309,9 @@ impl AppState {
             layout.confirm_preview.scroll,
         );
         match layout.explain_layout {
+            Some(ExplainLayout::Confirmation(viewport)) => {
+                self.explain.set_confirm_viewport(viewport);
+            }
             Some(ExplainLayout::Plan(viewport)) => self.explain.set_plan_viewport(viewport),
             Some(ExplainLayout::Compare(viewport)) => self.explain.set_compare_viewport(viewport),
             None => {}

@@ -49,7 +49,7 @@ pub enum ScrollTarget {
     ConfirmDialog,
     ExplainPlan,
     ExplainCompare,
-    ExplainConfirm,
+    SqlConfirmation,
     Explorer,
     CellDetail,
     SqliteDiagnostics,
@@ -167,8 +167,6 @@ impl CursorPosition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputTarget {
     SqlModal,
-    SqlModalHighRisk,
-    SqlModalAnalyzeHighRisk,
     ResultCellEdit,
     ConnectionSetup,
     CommandLine,
@@ -664,10 +662,6 @@ impl Action {
             Self::ExplainAnalyzeRequest
             | Self::ExplainAnalyzeConfirm
             | Self::ExplainAnalyzeCancel
-            | Self::Scroll {
-                target: ScrollTarget::ExplainConfirm,
-                ..
-            }
             | Self::ExplainCompleted {
                 is_analyze: true, ..
             } => ExplainAnalyze,
@@ -716,9 +710,7 @@ fn text_feature_requirement(target: InputTarget, edit: TextEdit) -> FeatureRequi
             FeatureRequirement::JsonDocumentDetail
         }
         InputTarget::JsonEdit => FeatureRequirement::JsonDocumentEdit,
-        InputTarget::SqlModalAnalyzeHighRisk => FeatureRequirement::ExplainAnalyze,
         InputTarget::SqlModal
-        | InputTarget::SqlModalHighRisk
         | InputTarget::ResultCellEdit
         | InputTarget::ConnectionSetup
         | InputTarget::CommandLine
@@ -850,14 +842,6 @@ mod tests {
             .feature_requirement(),
             FeatureRequirement::PlanComparison
         );
-        assert_eq!(
-            Action::TextInput {
-                target: InputTarget::SqlModalAnalyzeHighRisk,
-                ch: 'x',
-            }
-            .feature_requirement(),
-            FeatureRequirement::ExplainAnalyze
-        );
     }
 
     #[test]
@@ -891,13 +875,8 @@ mod tests {
     mod feature_requirement_by_action_shape {
         use super::*;
 
-        const TEXT_REQUIREMENTS: [(InputTarget, FeatureRequirement); 13] = [
+        const TEXT_REQUIREMENTS: [(InputTarget, FeatureRequirement); 11] = [
             (InputTarget::SqlModal, FeatureRequirement::None),
-            (InputTarget::SqlModalHighRisk, FeatureRequirement::None),
-            (
-                InputTarget::SqlModalAnalyzeHighRisk,
-                FeatureRequirement::ExplainAnalyze,
-            ),
             (InputTarget::ResultCellEdit, FeatureRequirement::None),
             (InputTarget::ConnectionSetup, FeatureRequirement::None),
             (InputTarget::CommandLine, FeatureRequirement::None),

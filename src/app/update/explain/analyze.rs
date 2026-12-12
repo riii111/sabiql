@@ -5,13 +5,14 @@ use crate::cmd::effect::Effect;
 use crate::domain::DatabaseType;
 use crate::domain::connection::ConnectionEndpoint;
 use crate::model::app_state::AppState;
-use crate::model::sql_editor::modal::{ConfirmationNotice, SqlModalStatus};
+use crate::model::sql_editor::modal::{ConfirmationNotice, SqlModalStatus, SqlModalTab};
 use crate::policy::sql::statement_classifier;
 use crate::policy::write::sql_risk::{
     ConfirmationType, evaluate_mysql_explain_analyze_target, evaluate_sql_risk_for_database,
 };
 use crate::ports::outbound::AccessMode;
 use crate::update::helpers::reject_pending_mysql_connection_probe;
+use crate::update::sql_editor::confirmation::{confirmation, is_current};
 
 use super::helpers::{
     begin_explain_running, finish_explain_unsupported_analyze, is_multi_statement,
@@ -22,6 +23,14 @@ pub(in crate::update) fn explain_analyze_request(
     state: &mut AppState,
     now: Instant,
 ) -> Vec<Effect> {
+    if matches!(
+        state.sql_modal.status(),
+        SqlModalStatus::Confirming(_)
+            | SqlModalStatus::ConfirmingAnalyze(_)
+            | SqlModalStatus::Running
+    ) {
+        return vec![];
+    }
     if reject_pending_mysql_connection_probe(state) {
         return vec![];
     }
@@ -65,22 +74,16 @@ pub(in crate::update) fn explain_analyze_request(
         return vec![];
     }
 
-    state.explain.confirm_scroll_offset.set(0);
+    state.explain.reset_confirmation_viewport();
     let notice = ConfirmationNotice {
         reason: risk.confirmation_reason,
         executes_analyze: risk.executes_analyze,
     };
 
     match risk.confirmation {
-        ConfirmationType::TableNameInput { target, .. } => {
-            state
-                .sql_modal
-                .begin_confirming_analyze_high(content, target, notice);
-        }
-        ConfirmationType::Acknowledge { .. } => {
-            state
-                .sql_modal
-                .begin_confirming_analyze_risk(content, notice);
+        ConfirmationType::TableNameInput { .. } | ConfirmationType::Acknowledge { .. } => {
+            let confirmation = confirmation(state, notice);
+            state.sql_modal.begin_confirmation(confirmation, true);
         }
         ConfirmationType::Immediate => {
             let Some(explain_query) = database_type.dialect().explain_analyze_sql(&content) else {
@@ -102,19 +105,15 @@ pub(in crate::update) fn explain_analyze_confirm(
         state.sql_modal.cancel_confirmation();
         return vec![];
     }
-    let query = match state.sql_modal.status() {
-        SqlModalStatus::ConfirmingAnalyzeHigh {
-            query,
-            input,
-            target_name,
-            ..
-        } => (input.content() == target_name.as_str()).then(|| query.clone()),
-        SqlModalStatus::ConfirmingAnalyzeRisk { query, .. } => Some(query.clone()),
-        _ => None,
+    let SqlModalStatus::ConfirmingAnalyze(confirmation) = state.sql_modal.status() else {
+        return vec![];
     };
-    if let Some(query) = query
-        && let Some(endpoint) = state.session.endpoint().cloned()
-    {
+    if !is_current(state, confirmation) {
+        state.sql_modal.cancel_confirmation();
+        return vec![];
+    }
+    let query = confirmation.query.clone();
+    if let Some(endpoint) = state.session.endpoint().cloned() {
         let database_type = state.session.active_database_type_or_default();
         if database_type == DatabaseType::MySQL
             && evaluate_mysql_explain_analyze_target(&query).is_none()
@@ -134,9 +133,10 @@ pub(in crate::update) fn explain_analyze_confirm(
 pub(in crate::update) fn explain_analyze_cancel(state: &mut AppState) -> Vec<Effect> {
     if matches!(
         state.sql_modal.status(),
-        SqlModalStatus::ConfirmingAnalyzeHigh { .. } | SqlModalStatus::ConfirmingAnalyzeRisk { .. }
+        SqlModalStatus::ConfirmingAnalyze(_)
     ) {
         state.sql_modal.cancel_confirmation();
+        state.sql_modal.set_active_tab(SqlModalTab::Sql);
     }
     vec![]
 }

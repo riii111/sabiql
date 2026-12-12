@@ -12,10 +12,12 @@ mod tests {
     use crate::model::app_state::AppState;
     use crate::model::browse::query_execution::PostDeleteRowSelection;
     use crate::model::shared::input_mode::InputMode;
-    use crate::model::sql_editor::modal::{ConfirmationNotice, SqlModalStatus, SqlModalTab};
+    use crate::model::sql_editor::modal::{
+        Confirmation, ConfirmationNotice, SqlModalStatus, SqlModalTab,
+    };
     use crate::policy::write::sql_risk::ConfirmationReason;
     use crate::ports::outbound::AccessMode;
-    use crate::test_support::endpoint;
+    use crate::test_support::{begin_sql_confirmation, endpoint};
     use crate::update::action::{Action, ScrollAmount, ScrollDirection, ScrollTarget};
     use crate::update::reducer::{reduce, route};
     use crate::update::test_fixtures;
@@ -136,8 +138,7 @@ mod tests {
             assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Plan);
             assert!(!matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyzeHigh { .. }
-                    | SqlModalStatus::ConfirmingAnalyzeRisk { .. }
+                SqlModalStatus::ConfirmingAnalyze(_)
             ));
         }
 
@@ -327,8 +328,7 @@ mod tests {
             assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
             assert!(!matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyzeHigh { .. }
-                    | SqlModalStatus::ConfirmingAnalyzeRisk { .. }
+                SqlModalStatus::ConfirmingAnalyze(_)
             ));
         }
 
@@ -472,10 +472,7 @@ mod tests {
             assert!(effects.is_empty());
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyzeRisk {
-                    query,
-                    notice: ConfirmationNotice { reason: ConfirmationReason::Analyze, .. },
-                } if query == "SELECT 1"
+                SqlModalStatus::ConfirmingAnalyze(Confirmation { query, notice: ConfirmationNotice { reason: ConfirmationReason::Analyze, .. }, .. }) if query == "SELECT 1"
             ));
 
             let effects = route(&mut state, Action::ExplainAnalyzeConfirm, Instant::now());
@@ -507,10 +504,7 @@ mod tests {
             assert!(effects.is_empty());
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyzeRisk {
-                    query,
-                    notice: ConfirmationNotice { reason: ConfirmationReason::Analyze, .. },
-                } if query == "TABLE items"
+                SqlModalStatus::ConfirmingAnalyze(Confirmation { query, notice: ConfirmationNotice { reason: ConfirmationReason::Analyze, .. }, .. }) if query == "TABLE items"
             ));
         }
 
@@ -534,8 +528,7 @@ mod tests {
             );
             assert!(!matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyzeHigh { .. }
-                    | SqlModalStatus::ConfirmingAnalyzeRisk { .. }
+                SqlModalStatus::ConfirmingAnalyze(_)
             ));
         }
 
@@ -598,7 +591,7 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyzeHigh { .. }
+                SqlModalStatus::ConfirmingAnalyze(_)
             ));
         }
 
@@ -614,13 +607,13 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyzeRisk {
+                SqlModalStatus::ConfirmingAnalyze(Confirmation {
                     notice: ConfirmationNotice {
                         reason: ConfirmationReason::UnknownEffect,
                         ..
                     },
                     ..
-                }
+                })
             ));
         }
 
@@ -660,7 +653,7 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyzeHigh { .. }
+                SqlModalStatus::ConfirmingAnalyze(_)
             ));
         }
 
@@ -677,7 +670,7 @@ mod tests {
 
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyzeHigh { .. }
+                SqlModalStatus::ConfirmingAnalyze(_)
             ));
         }
     }
@@ -739,13 +732,13 @@ mod tests {
             assert!(effects.is_empty());
             assert!(matches!(
                 state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyzeRisk {
+                SqlModalStatus::ConfirmingAnalyze(Confirmation {
                     notice: ConfirmationNotice {
                         reason: ConfirmationReason::Analyze,
                         ..
                     },
                     ..
-                }
+                })
             ));
 
             let effects = route(&mut state, Action::ExplainAnalyzeConfirm, Instant::now());
@@ -779,96 +772,62 @@ mod tests {
 
     mod analyze_confirm_cancel {
         use super::*;
-        #[test]
-        fn confirm_from_high_with_matching_table_emits_effect() {
-            let mut state = sql_modal_state();
-            activate_postgres_connection(&mut state);
-            state.sql_modal.begin_confirming_analyze_high(
-                "DELETE FROM users".to_string(),
-                "users".to_string(),
-                ConfirmationNotice::default(),
-            );
-            for c in "users".chars() {
-                state
-                    .sql_modal
-                    .confirming_analyze_high_input_mut()
-                    .expect("analyze confirmation should have input")
-                    .insert_char(c);
-            }
-
-            let effects =
-                reduce_explain(&mut state, &Action::ExplainAnalyzeConfirm, Instant::now());
-
-            assert_eq!(effects.len(), 1);
-            assert_eq!(*state.sql_modal.status(), SqlModalStatus::Running);
-        }
 
         #[test]
-        fn confirm_from_high_with_mismatch_is_noop() {
+        fn confirm_executes_once_and_cancel_preserves_the_query() {
             let mut state = sql_modal_state();
             activate_postgres_connection(&mut state);
-            state.sql_modal.begin_confirming_analyze_high(
-                "DELETE FROM users".to_string(),
-                "users".to_string(),
-                ConfirmationNotice::default(),
-            );
             state
                 .sql_modal
-                .confirming_analyze_high_input_mut()
-                .expect("analyze confirmation should have input")
-                .insert_char('x');
-
-            let effects =
-                reduce_explain(&mut state, &Action::ExplainAnalyzeConfirm, Instant::now());
-
-            assert!(effects.is_empty());
+                .editor
+                .set_content("DELETE FROM users".into());
+            route(&mut state, Action::ExplainAnalyzeRequest, Instant::now());
+            let effects = route(&mut state, Action::ExplainAnalyzeConfirm, Instant::now());
             assert!(matches!(
-                state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyzeHigh { .. }
+                effects.as_slice(),
+                [Effect::ExecuteExplain {
+                    is_analyze: true,
+                    ..
+                }]
             ));
-        }
+            assert!(route(&mut state, Action::ExplainAnalyzeConfirm, Instant::now()).is_empty());
 
-        #[test]
-        fn cancel_from_high_resets_to_normal() {
-            let mut state = sql_modal_state();
-            state.sql_modal.begin_confirming_analyze_high(
-                "DROP TABLE users".to_string(),
-                "users".to_string(),
-                ConfirmationNotice::default(),
-            );
-
-            reduce_explain(&mut state, &Action::ExplainAnalyzeCancel, Instant::now());
-
-            assert_eq!(*state.sql_modal.status(), SqlModalStatus::Normal);
-        }
-
-        #[test]
-        fn confirm_from_risk_acknowledge_emits_effect() {
             let mut state = sql_modal_state();
             activate_postgres_connection(&mut state);
-            state.sql_modal.begin_confirming_analyze_risk(
-                "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE".to_string(),
-                ConfirmationNotice::default(),
-            );
-
-            let effects =
-                reduce_explain(&mut state, &Action::ExplainAnalyzeConfirm, Instant::now());
-
-            assert_eq!(effects.len(), 1);
-            assert_eq!(*state.sql_modal.status(), SqlModalStatus::Running);
+            state
+                .sql_modal
+                .editor
+                .set_content("DELETE FROM users".into());
+            route(&mut state, Action::ExplainAnalyzeRequest, Instant::now());
+            route(&mut state, Action::ExplainAnalyzeCancel, Instant::now());
+            assert_eq!(state.sql_modal.editor.content(), "DELETE FROM users");
+            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
+            assert_eq!(*state.sql_modal.status(), SqlModalStatus::Normal);
         }
 
         #[test]
-        fn cancel_from_risk_acknowledge_resets_to_normal() {
-            let mut state = sql_modal_state();
-            state.sql_modal.begin_confirming_analyze_risk(
-                "GRANT SELECT ON users TO role1".to_string(),
-                ConfirmationNotice::default(),
-            );
-
-            reduce_explain(&mut state, &Action::ExplainAnalyzeCancel, Instant::now());
-
-            assert_eq!(*state.sql_modal.status(), SqlModalStatus::Normal);
+        fn changed_query_or_connection_invalidates_confirmation() {
+            for change_connection in [false, true] {
+                let mut state = sql_modal_state();
+                activate_postgres_connection(&mut state);
+                state
+                    .sql_modal
+                    .editor
+                    .set_content("DELETE FROM users".into());
+                route(&mut state, Action::ExplainAnalyzeRequest, Instant::now());
+                if change_connection {
+                    activate_postgres_connection(&mut state);
+                } else {
+                    state
+                        .sql_modal
+                        .editor
+                        .set_content("DELETE FROM orders".into());
+                }
+                assert!(
+                    route(&mut state, Action::ExplainAnalyzeConfirm, Instant::now()).is_empty()
+                );
+                assert_eq!(*state.sql_modal.status(), SqlModalStatus::Normal);
+            }
         }
     }
 
@@ -1249,12 +1208,8 @@ mod tests {
                 "{}UPDATE users SET active = false",
                 "-- comment\n".repeat(30)
             );
-            state.sql_modal.editor.set_content(query.clone());
-            state.sql_modal.begin_confirming_analyze_high(
-                query,
-                "users".to_string(),
-                ConfirmationNotice::default(),
-            );
+            state.sql_modal.editor.set_content(query);
+            begin_sql_confirmation(&mut state, ConfirmationNotice::default(), true);
 
             for (direction, expected_offset) in
                 [(ScrollDirection::Down, 1), (ScrollDirection::Up, 0)]
@@ -1262,7 +1217,7 @@ mod tests {
                 let effects = reduce_at_boundary(
                     &mut state,
                     Action::Scroll {
-                        target: ScrollTarget::ExplainConfirm,
+                        target: ScrollTarget::SqlConfirmation,
                         direction,
                         amount: ScrollAmount::Line,
                     },

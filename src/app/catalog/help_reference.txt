@@ -11,7 +11,7 @@ f | Exit Focus mode
 Ctrl+R | Disable Read-Only mode
 :quit | Quit application
 :help | Show help
-# None Default 1, None Ide 1, Some(SQLite) Default 1, Some(SQLite) Ide 1
+# None Default 1, None Ide 1, Some(PostgreSQL) Default 1, Some(PostgreSQL) Ide 1, Some(MySQL) Default 1, Some(MySQL) Ide 1, Some(SQLite) Default 1, Some(SQLite) Ide 1
 [Navigation]
 j / k / ↓ / ↑ | Move down/up
 h / l / ← / → | Move left/right
@@ -25,6 +25,7 @@ Esc | Cancel
 Enter | Enter cell selection at the current viewport anchor
 ] / [ | Next/Previous page
 ↓ / ↑ / Ctrl+N / Ctrl+P | Navigate
+↓ / ↑ | Scroll confirmation
 # None Default 2
 [Open / Switch]
 Ctrl+P | Open Table Picker
@@ -90,9 +91,8 @@ Tab | Insert tab
 ↑ / Ctrl+P / ↓ / Ctrl+N | Select completion
 Tab / Enter | Accept completion
 Esc | Dismiss completion
-Enter | Execute the confirmed statement
+y | Execute the confirmed statement
 Esc | Cancel and return to editor
-type | Type confirmation name
 # None Default 5, None Ide 5, Some(PostgreSQL) Default 5, Some(PostgreSQL) Ide 5, Some(MySQL) Default 5, Some(MySQL) Ide 5, Some(SQLite) Default 5, Some(SQLite) Ide 5
 [Search / Filter]
 type | Type to filter
@@ -249,9 +249,8 @@ Tab | Insert tab
 ↑ / Ctrl+P / ↓ / Ctrl+N | Select completion
 Tab / Enter | Accept completion
 Esc | Dismiss completion
-Enter | Execute the confirmed statement
+y | Execute the confirmed statement
 Esc | Cancel and return to editor
-type | Type confirmation name
 # None Ide 6, Some(PostgreSQL) Ide 6, Some(MySQL) Ide 6, Some(SQLite) Ide 6
 [Connections]
 Enter | Open connection error details
@@ -277,21 +276,6 @@ Enter | Confirm dropdown selection
 Esc | Cancel dropdown
 Enter / Ctrl+S | Save and connect
 type | Edit connection setting
-# Some(PostgreSQL) Default 1, Some(PostgreSQL) Ide 1, Some(MySQL) Default 1, Some(MySQL) Ide 1
-[Navigation]
-j / k / ↓ / ↑ | Move down/up
-h / l / ← / → | Move left/right
-g / G / Home / End | First/last item
-H / M / L | First/middle/last visible item
-Ctrl+D / Ctrl+U | Scroll half page down/up
-Ctrl+F / Ctrl+B / PageDown / PageUp | Scroll full page down/up
-zz / zt / zb | Scroll cursor to center/top/bottom
-Enter | Select table
-Esc | Cancel
-Enter | Enter cell selection at the current viewport anchor
-] / [ | Next/Previous page
-↓ / ↑ / Ctrl+N / Ctrl+P | Navigate
-↓ / ↑ | Scroll confirmation
 # Some(PostgreSQL) Default 2, Some(MySQL) Default 2
 [Open / Switch]
 Ctrl+P | Open Table Picker
@@ -361,9 +345,8 @@ Tab | Insert tab
 ↑ / Ctrl+P / ↓ / Ctrl+N | Select completion
 Tab / Enter | Accept completion
 Esc | Dismiss completion
-Enter | Execute the confirmed statement
+y | Execute the confirmed statement
 Esc | Cancel and return to editor
-type | Type confirmation name
 # Some(PostgreSQL) Default 8, Some(MySQL) Default 8
 [Advanced]
 y | Copy full cell text
@@ -471,9 +454,8 @@ Tab | Insert tab
 ↑ / Ctrl+P / ↓ / Ctrl+N | Select completion
 Tab / Enter | Accept completion
 Esc | Dismiss completion
-Enter | Execute the confirmed statement
+y | Execute the confirmed statement
 Esc | Cancel and return to editor
-type | Type confirmation name
 # Some(PostgreSQL) Ide 8, Some(MySQL) Ide 8
 [Advanced]
 y | Copy full cell text

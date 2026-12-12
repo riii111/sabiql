@@ -1,3 +1,4 @@
+use crate::tests::harness::begin_sql_confirmation;
 use sabiql_app::model::sql_editor::modal::ConfirmationNotice;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -276,33 +277,13 @@ fn capture_matrix(engine: DatabaseType, preset: KeymapPreset) -> Vec<String> {
         sql.sql_modal.set_active_tab(tab);
         record(&format!("SqlModal {tab:?}"), sql);
     }
-    let mut confirm_high = state(engine, preset, InputMode::SqlModal);
-    confirm_high
-        .sql_modal
-        .begin_confirming_high("users".to_string(), ConfirmationNotice::default());
-    record("SqlModal confirm high", confirm_high);
+    let mut confirm = state(engine, preset, InputMode::SqlModal);
+    begin_sql_confirmation(&mut confirm, ConfirmationNotice::default(), false);
+    record("SqlModal confirm", confirm);
 
-    let mut confirm_analyze_high = state(engine, preset, InputMode::SqlModal);
-    confirm_analyze_high
-        .sql_modal
-        .begin_confirming_analyze_high(
-            "EXPLAIN DELETE FROM users".to_string(),
-            "users".to_string(),
-            ConfirmationNotice::default(),
-        );
-    record("SqlModal confirm analyze high", confirm_analyze_high);
-
-    let mut confirm_risk = state(engine, preset, InputMode::SqlModal);
-    confirm_risk
-        .sql_modal
-        .begin_confirming_risk(ConfirmationNotice::default());
-    record("SqlModal confirm risk", confirm_risk);
-
-    let mut confirm_analyze_risk = state(engine, preset, InputMode::SqlModal);
-    confirm_analyze_risk
-        .sql_modal
-        .begin_confirming_analyze_risk("DO".to_string(), ConfirmationNotice::default());
-    record("SqlModal confirm analyze risk", confirm_analyze_risk);
+    let mut confirm_analyze = state(engine, preset, InputMode::SqlModal);
+    begin_sql_confirmation(&mut confirm_analyze, ConfirmationNotice::default(), true);
+    record("SqlModal confirm analyze", confirm_analyze);
     let mut json_search = state(engine, preset, InputMode::JsonDetail);
     json_search.json_detail.enter_search();
     record("JsonDetail search", json_search);

@@ -32,4 +32,4 @@ expression: output
 │ ⚠ The effects are unknown; review the SQL before executing.                                                                      │
 │                                                                                                                                  │
 │                                                                                                                                  │
-╰ Enter: Execute │ Esc: Back ──────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╰ y: Execute │ Esc: Back │ ↓/↑: Scroll ────────────────────────────────────────────────────────────────────────────────────────────╯

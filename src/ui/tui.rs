@@ -9,7 +9,7 @@ use color_eyre::eyre::{Result, eyre};
 use crossterm::cursor::SetCursorStyle;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event as CrosstermEvent, EventStream, KeyEventKind,
+    Event as CrosstermEvent, EventStream, KeyEvent, KeyEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -146,11 +146,10 @@ impl TuiRunner {
                     }
                 };
                 let event = match crossterm_event {
-                    CrosstermEvent::Key(key)
-                        if key.kind == KeyEventKind::Press || key.kind == KeyEventKind::Repeat =>
-                    {
-                        InputEvent::Key(super::event::key_translator::translate(key))
-                    }
+                    CrosstermEvent::Key(key) => match translate_key_event(key) {
+                        Some(event) => event,
+                        None => continue,
+                    },
                     CrosstermEvent::Mouse(mouse) => {
                         match super::event::mouse_translator::translate(mouse) {
                             Some(input) => InputEvent::Mouse(input),
@@ -286,6 +285,15 @@ fn receive_event(event: Option<TerminalEvent>) -> Result<InputEvent> {
     }
 }
 
+fn translate_key_event(key: KeyEvent) -> Option<InputEvent> {
+    let combo = super::event::key_translator::translate(key);
+    match key.kind {
+        KeyEventKind::Press => Some(InputEvent::Key(combo)),
+        KeyEventKind::Repeat => Some(InputEvent::KeyRepeat(combo)),
+        KeyEventKind::Release => None,
+    }
+}
+
 fn event_stream_ended() -> io::Error {
     io::Error::new(io::ErrorKind::UnexpectedEof, "terminal event stream ended")
 }
@@ -295,6 +303,24 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
+
+    #[test]
+    fn key_event_kind_is_preserved_for_confirmation() {
+        use crate::app::ports::inbound::{Key, KeyCombo};
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        let event = |kind| KeyEvent::new_with_kind(KeyCode::Char('y'), KeyModifiers::NONE, kind);
+        let combo = KeyCombo::plain(Key::Char('y'));
+        assert_eq!(
+            translate_key_event(event(KeyEventKind::Press)),
+            Some(InputEvent::Key(combo))
+        );
+        assert_eq!(
+            translate_key_event(event(KeyEventKind::Repeat)),
+            Some(InputEvent::KeyRepeat(combo))
+        );
+        assert_eq!(translate_key_event(event(KeyEventKind::Release)), None);
+    }
 
     #[test]
     fn restores_enabled_modes_in_reverse_order() {

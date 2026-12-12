@@ -135,12 +135,10 @@ pub(crate) fn reference_hints(surface: HintSurface, context: &KeyContext) -> Vec
         &connection_setup::CONNECT,
         &sql_view::SQL,
         &sql_edit::ROWS,
-        &sql_confirmation::HIGH,
-        &sql_confirmation::RISK,
+        &sql_confirmation::EXECUTE,
     ];
     let feature_groups: &[(Feature, &[model::Row])] = &[
-        (Feature::ExplainAnalyze, &sql_confirmation::ANALYZE_HIGH),
-        (Feature::ExplainAnalyze, &sql_confirmation::ANALYZE_RISK),
+        (Feature::ExplainAnalyze, &sql_confirmation::ANALYZE),
         (Feature::Explain, &sql_view::PLAN),
         (Feature::PlanComparison, &sql_view::COMPARE),
         (Feature::ErDiagram, &pickers::ER_ROWS),

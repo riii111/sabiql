@@ -2,6 +2,7 @@
 pub enum InputEvent {
     Init,
     Key(KeyCombo),
+    KeyRepeat(KeyCombo),
     Mouse(MouseInput),
     Paste(String),
     Resize(u16, u16),

@@ -147,6 +147,7 @@ pub struct ExplainViewport {
 }
 
 pub enum ExplainLayout {
+    Confirmation(ExplainViewport),
     Plan(ExplainViewport),
     Compare(ExplainViewport),
 }
