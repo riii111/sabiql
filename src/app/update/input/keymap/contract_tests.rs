@@ -10,7 +10,7 @@ use crate::model::sql_editor::modal::ConfirmationNotice;
 use crate::model::sql_editor::completion::{CompletionCandidate, CompletionKind};
 use crate::model::sql_editor::modal::SqlModalTab;
 use crate::ports::inbound::InputEvent;
-use crate::test_support::endpoint;
+use crate::test_support::{begin_sql_confirmation, endpoint};
 use crate::update::action::ModalKind;
 use crate::update::input::handle_event;
 use crate::update::input::keymap::sql_edit_hints;
@@ -326,17 +326,9 @@ fn visible_bindings_match_event_entry_in_representative_states() {
                             true,
                         );
                         check_state(&mut state);
-                        crate::test_support::begin_sql_confirmation(
-                            &mut state,
-                            ConfirmationNotice::default(),
-                            false,
-                        );
+                        begin_sql_confirmation(&mut state, ConfirmationNotice::default(), false);
                         check_state(&mut state);
-                        crate::test_support::begin_sql_confirmation(
-                            &mut state,
-                            ConfirmationNotice::default(),
-                            true,
-                        );
+                        begin_sql_confirmation(&mut state, ConfirmationNotice::default(), true);
                         check_state(&mut state);
                     }
                     _ => {}

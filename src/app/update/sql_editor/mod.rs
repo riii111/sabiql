@@ -18,7 +18,7 @@ mod tests {
     };
     use crate::policy::write::sql_risk::ConfirmationReason;
     use crate::ports::inbound::InputEvent;
-    use crate::test_support::endpoint;
+    use crate::test_support::{begin_sql_confirmation, endpoint};
     use crate::update::action::{Action, CursorMove, InputTarget, ModalKind};
     use crate::update::input::handle_event;
     use crate::update::reducer::route;
@@ -127,11 +127,7 @@ mod tests {
                 .sql_modal
                 .editor
                 .set_content("DROP TABLE users".to_string());
-            crate::test_support::begin_sql_confirmation(
-                &mut state,
-                ConfirmationNotice::default(),
-                false,
-            );
+            begin_sql_confirmation(&mut state, ConfirmationNotice::default(), false);
 
             paste_event(&mut state, "injected");
 
@@ -203,11 +199,7 @@ mod tests {
         fn confirming_state(content: &str) -> AppState {
             let mut state = sql_modal_state();
             state.sql_modal.editor.set_content(content.to_string());
-            crate::test_support::begin_sql_confirmation(
-                &mut state,
-                ConfirmationNotice::default(),
-                false,
-            );
+            begin_sql_confirmation(&mut state, ConfirmationNotice::default(), false);
             state
         }
 
@@ -573,11 +565,7 @@ mod tests {
             let mut state = sql_modal_state();
             state.sql_modal.editor.set_content(content.to_string());
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
-            crate::test_support::begin_sql_confirmation(
-                &mut state,
-                ConfirmationNotice::default(),
-                false,
-            );
+            begin_sql_confirmation(&mut state, ConfirmationNotice::default(), false);
             state
         }
 

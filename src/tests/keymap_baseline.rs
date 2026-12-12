@@ -1,3 +1,4 @@
+use crate::tests::harness::begin_sql_confirmation;
 use sabiql_app::model::sql_editor::modal::ConfirmationNotice;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -277,19 +278,11 @@ fn capture_matrix(engine: DatabaseType, preset: KeymapPreset) -> Vec<String> {
         record(&format!("SqlModal {tab:?}"), sql);
     }
     let mut confirm = state(engine, preset, InputMode::SqlModal);
-    crate::tests::harness::begin_sql_confirmation(
-        &mut confirm,
-        ConfirmationNotice::default(),
-        false,
-    );
+    begin_sql_confirmation(&mut confirm, ConfirmationNotice::default(), false);
     record("SqlModal confirm", confirm);
 
     let mut confirm_analyze = state(engine, preset, InputMode::SqlModal);
-    crate::tests::harness::begin_sql_confirmation(
-        &mut confirm_analyze,
-        ConfirmationNotice::default(),
-        true,
-    );
+    begin_sql_confirmation(&mut confirm_analyze, ConfirmationNotice::default(), true);
     record("SqlModal confirm analyze", confirm_analyze);
     let mut json_search = state(engine, preset, InputMode::JsonDetail);
     json_search.json_detail.enter_search();

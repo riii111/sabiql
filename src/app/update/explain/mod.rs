@@ -17,7 +17,7 @@ mod tests {
     };
     use crate::policy::write::sql_risk::ConfirmationReason;
     use crate::ports::outbound::AccessMode;
-    use crate::test_support::endpoint;
+    use crate::test_support::{begin_sql_confirmation, endpoint};
     use crate::update::action::{Action, ScrollAmount, ScrollDirection, ScrollTarget};
     use crate::update::reducer::{reduce, route};
     use crate::update::test_fixtures;
@@ -1208,12 +1208,8 @@ mod tests {
                 "{}UPDATE users SET active = false",
                 "-- comment\n".repeat(30)
             );
-            state.sql_modal.editor.set_content(query.clone());
-            crate::test_support::begin_sql_confirmation(
-                &mut state,
-                ConfirmationNotice::default(),
-                true,
-            );
+            state.sql_modal.editor.set_content(query);
+            begin_sql_confirmation(&mut state, ConfirmationNotice::default(), true);
 
             for (direction, expected_offset) in
                 [(ScrollDirection::Down, 1), (ScrollDirection::Up, 0)]

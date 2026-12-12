@@ -1,4 +1,5 @@
 use super::*;
+use crate::tests::harness::begin_sql_confirmation;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Cell;
@@ -145,7 +146,7 @@ fn sql_modal_unknown_risk_acknowledge() {
         .sql_modal
         .editor_mut_for_input()
         .set_content("DO $$ BEGIN DELETE FROM users; END $$".to_string());
-    crate::tests::harness::begin_sql_confirmation(
+    begin_sql_confirmation(
         &mut state,
         ConfirmationNotice {
             reason: ConfirmationReason::UnknownEffect,
@@ -169,7 +170,7 @@ fn sql_modal_high_risk_without_target_acknowledge() {
         .sql_modal
         .editor_mut_for_input()
         .set_content("DROP TABLE a, b".to_string());
-    crate::tests::harness::begin_sql_confirmation(
+    begin_sql_confirmation(
         &mut state,
         ConfirmationNotice {
             reason: ConfirmationReason::DropTable,
@@ -193,7 +194,7 @@ fn sql_modal_non_atomic_transaction_acknowledge() {
         .sql_modal
         .editor_mut_for_input()
         .set_content("PRAGMA foreign_keys = OFF; CREATE TABLE users(id INTEGER)".to_string());
-    crate::tests::harness::begin_sql_confirmation(
+    begin_sql_confirmation(
         &mut state,
         ConfirmationNotice {
             reason: ConfirmationReason::NonAtomic,
@@ -217,7 +218,7 @@ fn sql_modal_analyze_unknown_risk_acknowledge() {
         .sql_modal
         .editor_mut_for_input()
         .set_content("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE".to_string());
-    crate::tests::harness::begin_sql_confirmation(
+    begin_sql_confirmation(
         &mut state,
         ConfirmationNotice {
             reason: ConfirmationReason::UnknownEffect,
@@ -241,7 +242,7 @@ fn sql_modal_analyze_read_only_acknowledge() {
         .sql_modal
         .editor_mut_for_input()
         .set_content("SELECT * FROM users".to_string());
-    crate::tests::harness::begin_sql_confirmation(
+    begin_sql_confirmation(
         &mut state,
         ConfirmationNotice {
             reason: ConfirmationReason::Analyze,
@@ -468,7 +469,7 @@ fn sql_modal_explain_analyze_shows_execution_and_write_effect() {
         .sql_modal
         .editor_mut_for_input()
         .set_content("EXPLAIN ANALYZE DELETE FROM users".to_string());
-    crate::tests::harness::begin_sql_confirmation(
+    begin_sql_confirmation(
         &mut state,
         ConfirmationNotice {
             reason: ConfirmationReason::DeleteAllRows,
@@ -493,7 +494,7 @@ fn sql_modal_explain_options_describe_possible_execution() {
     let mut state = create_test_state();
     let mut terminal = create_test_terminal();
     state.modal.set_mode(InputMode::SqlModal);
-    crate::tests::harness::begin_sql_confirmation(
+    begin_sql_confirmation(
         &mut state,
         ConfirmationNotice {
             reason: ConfirmationReason::AnalyzeConditional,
@@ -1460,7 +1461,7 @@ fn modal_tab_clicks_follow_visible_labels_and_preserve_sql_drafts() {
     click(&mut state, "[Plan]");
     assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
 
-    crate::tests::harness::begin_sql_confirmation(&mut state, ConfirmationNotice::default(), true);
+    begin_sql_confirmation(&mut state, ConfirmationNotice::default(), true);
     click(&mut state, "[SQL]");
     assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Plan);
 }
@@ -1512,11 +1513,7 @@ fn sql_confirmation_scrolls_to_end_of_long_wrapped_query() {
             "SELECT '{}' AS value\n-- END_MARKER",
             "x".repeat(2_000)
         ));
-        crate::tests::harness::begin_sql_confirmation(
-            &mut state,
-            ConfirmationNotice::default(),
-            analyze,
-        );
+        begin_sql_confirmation(&mut state, ConfirmationNotice::default(), analyze);
         let initial = render_modal_to_string(&mut terminal, &mut state);
         assert!(!initial.contains("END_MARKER"));
         for _ in 0..300 {

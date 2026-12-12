@@ -2,12 +2,11 @@ pub mod column;
 pub mod connection;
 pub use crate::domain::test_support::{endpoint, table};
 
-pub fn begin_sql_confirmation(
-    state: &mut crate::model::app_state::AppState,
-    notice: crate::model::sql_editor::modal::ConfirmationNotice,
-    analyze: bool,
-) {
-    let confirmation = crate::model::sql_editor::modal::Confirmation {
+use crate::model::app_state::AppState;
+use crate::model::sql_editor::modal::{Confirmation, ConfirmationNotice};
+
+pub fn begin_sql_confirmation(state: &mut AppState, notice: ConfirmationNotice, analyze: bool) {
+    let confirmation = Confirmation {
         notice,
         query: state.sql_modal.editor().content().trim().to_string(),
         editor_revision: state.sql_modal.editor().content_revision(),
