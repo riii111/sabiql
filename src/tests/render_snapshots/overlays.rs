@@ -179,7 +179,7 @@ fn sql_modal_unknown_effect_acknowledge() {
 }
 
 #[test]
-fn sql_modal_unknown_effect_confirmation() {
+fn sql_modal_drop_table_confirmation() {
     let mut state = postgres_connected_state();
     let mut terminal = create_test_terminal();
 

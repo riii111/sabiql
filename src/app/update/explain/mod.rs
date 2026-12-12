@@ -579,7 +579,7 @@ mod tests {
         }
 
         #[test]
-        fn delete_without_where_shows_high_confirm() {
+        fn delete_without_where_requires_confirmation() {
             let mut state = sql_modal_state();
             state
                 .sql_modal
@@ -641,7 +641,7 @@ mod tests {
         }
 
         #[test]
-        fn drop_shows_high_confirm() {
+        fn drop_requires_confirmation() {
             let mut state = sql_modal_state();
             state
                 .sql_modal
@@ -658,7 +658,7 @@ mod tests {
         }
 
         #[test]
-        fn truncate_shows_high_confirm() {
+        fn truncate_requires_confirmation() {
             let mut state = sql_modal_state();
             state
                 .sql_modal

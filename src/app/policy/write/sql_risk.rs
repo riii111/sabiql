@@ -1043,7 +1043,7 @@ mod tests {
             }
 
             #[test]
-            fn drop_table_with_leading_comment_returns_high() {
+            fn drop_table_with_leading_comment_requires_confirmation() {
                 let result =
                     evaluate_sql_risk(&StatementKind::Drop, "-- cleanup\nDROP TABLE production");
 
@@ -1155,7 +1155,7 @@ mod tests {
             }
 
             #[test]
-            fn sqlite_non_dangerous_pragma_assignment_is_medium_write() {
+            fn sqlite_pragma_assignment_executes_immediately() {
                 let sql = "PRAGMA user_version = 3";
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
@@ -1169,7 +1169,7 @@ mod tests {
             #[case::yes("YES")]
             #[case::true_value("TRUE")]
             #[case::one("1")]
-            fn sqlite_foreign_keys_enable_values_are_medium_writes(#[case] value: &str) {
+            fn sqlite_foreign_keys_enable_values_execute_immediately(#[case] value: &str) {
                 let sql = format!("PRAGMA foreign_keys = {value}");
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(&sql), &sql);
@@ -1179,7 +1179,7 @@ mod tests {
             }
 
             #[test]
-            fn sqlite_non_allowlisted_parameterized_pragma_is_medium_write() {
+            fn sqlite_parameterized_pragma_executes_immediately() {
                 let sql = "PRAGMA user_version(3)";
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
@@ -1702,7 +1702,7 @@ mod tests {
                 use super::*;
 
                 #[test]
-                fn sqlite_multiple_high_drops_are_blocked() {
+                fn sqlite_multiple_drops_are_blocked() {
                     let result = evaluate_multi_statement_for_database(
                         DatabaseType::SQLite,
                         "DROP INDEX my_index; DROP VIEW my_view",
