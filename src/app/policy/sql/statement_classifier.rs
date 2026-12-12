@@ -39,6 +39,17 @@ pub fn classify(sql: &str) -> StatementKind {
 }
 
 pub(crate) fn executed_data_modifying_cte_kind(sql: &str) -> Option<StatementKind> {
+    executed_data_modifying_cte_kind_matching(sql, false)
+}
+
+pub(crate) fn executed_cte_statement_has_delete(sql: &str) -> bool {
+    executed_data_modifying_cte_kind_matching(sql, true).is_some()
+}
+
+fn executed_data_modifying_cte_kind_matching(
+    sql: &str,
+    delete_only: bool,
+) -> Option<StatementKind> {
     let trimmed = sql.trim();
     let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
     let tokens = collect_top_level_tokens(trimmed, &chars);
@@ -63,7 +74,18 @@ pub(crate) fn executed_data_modifying_cte_kind(sql: &str) -> Option<StatementKin
         _ => return None,
     };
 
-    leading_cte_write_kind(&trimmed[tokens[with_index].0..])
+    let with_statement = &trimmed[tokens[with_index].0..];
+    let kind = leading_cte_write_kind(with_statement, delete_only);
+    if delete_only
+        && kind.is_none()
+        && matches!(
+            classify(statement_after_leading_ctes(with_statement)),
+            StatementKind::Delete { .. }
+        )
+    {
+        return Some(StatementKind::Delete { has_where: false });
+    }
+    kind
 }
 
 fn explain_executes_inner_statement(lower: &str, chars: &[(usize, char)]) -> Option<bool> {
@@ -172,7 +194,7 @@ pub(crate) fn statement_after_leading_ctes(sql: &str) -> &str {
     }
 }
 
-fn leading_cte_write_kind(sql: &str) -> Option<StatementKind> {
+fn leading_cte_write_kind(sql: &str, delete_only: bool) -> Option<StatementKind> {
     let trimmed = sql.trim();
     let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
     let tokens = collect_top_level_tokens(trimmed, &chars);
@@ -210,10 +232,18 @@ fn leading_cte_write_kind(sql: &str) -> Option<StatementKind> {
         }
 
         let body_end = tokens.get(cursor).map_or(trimmed.len(), |(pos, _)| *pos);
-        if let Some(body) = cte_body_sql(trimmed, &chars, body_search_start, body_end)
-            && let Some(kind) = cte_body_write_kind(body)
-        {
-            return Some(kind);
+        if let Some(body) = cte_body_sql(trimmed, &chars, body_search_start, body_end) {
+            if delete_only {
+                if matches!(
+                    classify(statement_after_leading_ctes(body)),
+                    StatementKind::Delete { .. }
+                ) || executed_cte_statement_has_delete(body)
+                {
+                    return Some(StatementKind::Delete { has_where: false });
+                }
+            } else if let Some(kind) = cte_body_write_kind(body) {
+                return Some(kind);
+            }
         }
 
         match lowers.get(cursor).map(String::as_str) {

@@ -23,6 +23,24 @@ const POSTGRES_INDEX_SCAN_PLAN: &str = "Index Scan using idx_users_id on users  
 const POSTGRES_PLAN_QUERY: &str = "SELECT * FROM users WHERE id > 10";
 
 #[test]
+fn sql_batch_confirmation_shows_numbered_reason_and_one_copy_of_the_query() {
+    use sabiql_app::update::action::Action;
+    use sabiql_app::update::reducer::reduce;
+
+    let mut state = postgres_connected_state();
+    state.modal.set_mode(InputMode::SqlModal);
+    state
+        .sql_modal
+        .editor_mut_for_input()
+        .set_content("SELECT 1; DELETE FROM users".to_string());
+    reduce(&mut state, Action::SqlModalSubmit, test_instant());
+    let mut terminal = create_test_terminal();
+    let output = render_modal_to_string(&mut terminal, &mut state);
+    assert!(output.contains("Statement 2: No WHERE clause: all rows will be deleted."));
+    assert_eq!(output.matches("SELECT 1; DELETE FROM users").count(), 1);
+}
+
+#[test]
 fn empty_sql_editor_does_not_advertise_insert_during_key_sequence() {
     use sabiql_app::ports::inbound::{InputEvent, Key, KeyCombo};
     use sabiql_app::update::action::Action;

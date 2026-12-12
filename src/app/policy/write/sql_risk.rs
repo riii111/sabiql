@@ -18,8 +18,8 @@ use crate::domain::{
 };
 use crate::policy::sql::statement_classifier::{
     StatementKind, classify, collect_top_level_tokens, drop_subtype,
-    executed_data_modifying_cte_kind, extract_target_name, first_keyword,
-    skip_dollar_quoted_string, statement_after_leading_ctes, unquote_simple,
+    executed_cte_statement_has_delete, executed_data_modifying_cte_kind, extract_target_name,
+    first_keyword, skip_dollar_quoted_string, statement_after_leading_ctes, unquote_simple,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -38,6 +38,7 @@ pub enum ConfirmationReason {
     CteUpdate,
     CteDelete,
     CteWrite,
+    CteWriteAndDelete,
     UnknownEffect,
     #[default]
     Review,
@@ -47,6 +48,9 @@ fn confirmation_reason(sql: &str, kind: &StatementKind) -> ConfirmationReason {
     if first_keyword(sql).as_deref() == Some("WITH")
         && let Some(kind) = executed_data_modifying_cte_kind(sql)
     {
+        if !matches!(kind, StatementKind::Delete { .. }) && has_cte_or_outer_delete(sql) {
+            return ConfirmationReason::CteWriteAndDelete;
+        }
         return match kind {
             StatementKind::Update { .. } => ConfirmationReason::CteUpdate,
             StatementKind::Delete { .. } => ConfirmationReason::CteDelete,
@@ -92,6 +96,10 @@ fn confirmation_reason(sql: &str, kind: &StatementKind) -> ConfirmationReason {
         }
         _ => ConfirmationReason::UnknownEffect,
     }
+}
+
+fn has_cte_or_outer_delete(sql: &str) -> bool {
+    executed_cte_statement_has_delete(sql)
 }
 
 fn explain_analyze_target(sql: &str) -> Option<&str> {
@@ -168,10 +176,108 @@ pub enum MultiStatementDecision<Statement = String> {
     Allow {
         statements: Vec<Statement>,
         risk: SqlRiskDecision,
+        notices: Vec<StatementNotice>,
     },
     Block {
         reason: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementNotice {
+    pub statement: usize,
+    pub reason: ConfirmationReason,
+    pub executes_analyze: bool,
+}
+
+fn statement_notices(decisions: &[SqlRiskDecision]) -> Vec<StatementNotice> {
+    if decisions.len() < 2 {
+        return Vec::new();
+    }
+    decisions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, decision)| {
+            (!matches!(decision.confirmation, ConfirmationType::Immediate)).then_some(
+                StatementNotice {
+                    statement: index + 1,
+                    reason: decision.confirmation_reason,
+                    executes_analyze: decision.executes_analyze,
+                },
+            )
+        })
+        .collect()
+}
+
+fn aggregate_statements<Statement>(
+    database_type: DatabaseType,
+    statements: Vec<Statement>,
+    decisions: &[SqlRiskDecision],
+    destructive_count: usize,
+    non_atomic: bool,
+) -> MultiStatementDecision<Statement> {
+    let needs_confirmation = non_atomic
+        || decisions
+            .iter()
+            .any(|decision| !matches!(decision.confirmation, ConfirmationType::Immediate));
+    let unknown_effect = decisions.iter().any(|decision| {
+        matches!(
+            decision.confirmation,
+            ConfirmationType::Acknowledge {
+                reason: AcknowledgeReason::UnknownRisk,
+                ..
+            }
+        )
+    });
+    if (destructive_count > 1 && needs_confirmation) || (destructive_count > 0 && unknown_effect) {
+        let reason = if database_type == DatabaseType::MySQL {
+            "MySQL statements require separate destructive confirmations"
+        } else {
+            "Statements require different confirmations; run them separately"
+        };
+        return MultiStatementDecision::Block {
+            reason: reason.to_string(),
+        };
+    }
+    let confirmation = decisions
+        .iter()
+        .find(|decision| !matches!(decision.confirmation, ConfirmationType::Immediate))
+        .map_or_else(
+            || {
+                if non_atomic {
+                    ConfirmationType::Acknowledge {
+                        reason: AcknowledgeReason::NonAtomicTransaction,
+                        label: "SQLite transaction".to_string(),
+                    }
+                } else {
+                    ConfirmationType::Immediate
+                }
+            },
+            |decision| decision.confirmation.clone(),
+        );
+    let notices = statement_notices(decisions);
+    let risk = SqlRiskDecision {
+        risk_level: decisions
+            .iter()
+            .map(|decision| decision.risk_level)
+            .max()
+            .unwrap_or(RiskLevel::Low),
+        confirmation_reason: if non_atomic {
+            ConfirmationReason::NonAtomic
+        } else if decisions.len() == 1 {
+            decisions[0].confirmation_reason
+        } else {
+            ConfirmationReason::Review
+        },
+        executes_analyze: decisions.iter().any(|decision| decision.executes_analyze),
+        confirmation,
+        read_only_allowed: decisions.iter().all(|decision| decision.read_only_allowed),
+    };
+    MultiStatementDecision::Allow {
+        statements,
+        risk,
+        notices,
+    }
 }
 
 fn mysql_table_name_input(statement: &MySqlStatement) -> SqlRiskDecision {
@@ -314,43 +420,26 @@ pub fn evaluate_mysql_multi_statement_with_lower_case_table_names(
         .map(mysql_statement_risk)
         .collect::<Vec<_>>();
 
-    let max_risk = decisions
+    let destructive_count = statements
         .iter()
-        .map(|decision| decision.risk_level)
-        .max()
-        .unwrap_or(RiskLevel::Low);
-    let table_confirmations: Vec<ConfirmationType> = decisions
-        .iter()
-        .filter_map(|decision| match &decision.confirmation {
-            ConfirmationType::TableNameInput { .. } => Some(decision.confirmation.clone()),
-            _ => None,
+        .filter(|statement| {
+            matches!(
+                statement.kind(),
+                MySqlStatementKind::Delete { .. }
+                    | MySqlStatementKind::DropTable { .. }
+                    | MySqlStatementKind::DropView
+                    | MySqlStatementKind::DropIndex
+                    | MySqlStatementKind::TruncateTable
+            )
         })
-        .collect();
-    if table_confirmations.len() > 1 {
-        return MultiStatementDecision::Block {
-            reason: "MySQL statements require separate destructive confirmations".to_string(),
-        };
-    }
-    let confirmation = if let Some(confirmation) = table_confirmations.into_iter().next() {
-        confirmation
-    } else {
-        ConfirmationType::Immediate
-    };
-    let read_only_allowed = decisions.iter().all(|decision| decision.read_only_allowed);
-    MultiStatementDecision::Allow {
+        .count();
+    aggregate_statements(
+        DatabaseType::MySQL,
         statements,
-        risk: SqlRiskDecision {
-            executes_analyze: false,
-            confirmation_reason: if decisions.len() == 1 {
-                decisions[0].confirmation_reason
-            } else {
-                ConfirmationReason::Review
-            },
-            risk_level: max_risk,
-            confirmation,
-            read_only_allowed,
-        },
-    }
+        &decisions,
+        destructive_count,
+        false,
+    )
 }
 
 fn contains_cli_meta_command(database_type: DatabaseType, sql: &str) -> bool {
@@ -606,12 +695,17 @@ pub fn evaluate_multi_statement_for_database_with_context(
             selected_database,
             0,
         ) {
-            MultiStatementDecision::Allow { statements, risk } => MultiStatementDecision::Allow {
+            MultiStatementDecision::Allow {
+                statements,
+                risk,
+                notices,
+            } => MultiStatementDecision::Allow {
                 statements: statements
                     .into_iter()
                     .map(|statement| statement.sql().to_string())
                     .collect(),
                 risk,
+                notices,
             },
             MultiStatementDecision::Block { reason } => MultiStatementDecision::Block { reason },
         };
@@ -638,32 +732,25 @@ pub fn evaluate_multi_statement_for_database_with_context(
     }
 
     let mut decisions: Vec<SqlRiskDecision> = Vec::new();
+    let mut destructive_count = 0;
 
     for stmt in &statements {
         let kind = classify(stmt);
         let decision = evaluate_sql_risk_for_database(database_type, &kind, stmt);
+        if matches!(
+            kind,
+            StatementKind::Delete { .. } | StatementKind::Drop | StatementKind::Truncate
+        ) || (database_type == DatabaseType::PostgreSQL && has_cte_or_outer_delete(stmt))
+        {
+            destructive_count += 1;
+        }
         decisions.push(decision);
     }
-
-    let table_name_input_count = decisions
-        .iter()
-        .filter(|d| matches!(d.confirmation, ConfirmationType::TableNameInput { .. }))
-        .count();
-    let has_table_name_input = table_name_input_count > 0;
-    let ack_reasons: Vec<&AcknowledgeReason> = decisions
-        .iter()
-        .filter_map(|d| match &d.confirmation {
-            ConfirmationType::Acknowledge { reason, .. } => Some(reason),
-            _ => None,
-        })
-        .collect();
-    let has_acknowledge = !ack_reasons.is_empty();
-    let mixed_ack_reasons = ack_reasons.windows(2).any(|w| w[0] != w[1]);
-    let sqlite_classifications: Vec<_> = statements
-        .iter()
-        .map(|statement| sqlite_statement_classification(statement))
-        .collect();
     let transaction_policy = if database_type == DatabaseType::SQLite {
+        let sqlite_classifications: Vec<_> = statements
+            .iter()
+            .map(|statement| sqlite_statement_classification(statement))
+            .collect();
         sqlite_transaction_policy_for_classifications(statements.len(), &sqlite_classifications)
     } else {
         SqliteTransactionPolicy::NotNeeded
@@ -675,69 +762,13 @@ pub fn evaluate_multi_statement_for_database_with_context(
         };
     }
 
-    // One dialog can only carry one consent: a typed-name confirmation must not
-    // silently approve statements that need their own acknowledgment, and one
-    // acknowledgment must not cover statements flagged for a different reason
-    // (the dialog would hide the other reason from the user).
-    let has_non_transaction_acknowledge = transaction_policy.requires_acknowledgement()
-        && decisions.iter().enumerate().any(|(index, decision)| {
-            matches!(decision.confirmation, ConfirmationType::Acknowledge { .. })
-                && !matches!(
-                    sqlite_classifications[index],
-                    SqliteStatementClassification::SessionSideEffect
-                        | SqliteStatementClassification::TransactionIncompatible
-                )
-        });
-    if (has_table_name_input && has_acknowledge)
-        || mixed_ack_reasons
-        || has_non_transaction_acknowledge
-        || table_name_input_count > 1
-        || (transaction_policy.requires_acknowledgement() && has_table_name_input)
-    {
-        return MultiStatementDecision::Block {
-            reason: "Statements require different confirmations; run them separately".to_string(),
-        };
-    }
-
-    let max_risk = decisions.iter().map(|d| d.risk_level).max().unwrap();
-    let confirmation = if transaction_policy.requires_acknowledgement() && !has_acknowledge {
-        ConfirmationType::Acknowledge {
-            reason: AcknowledgeReason::NonAtomicTransaction,
-            label: "SQLite transaction".to_string(),
-        }
-    } else if has_table_name_input {
-        decisions
-            .iter()
-            .find(|d| matches!(d.confirmation, ConfirmationType::TableNameInput { .. }))
-            .map(|d| d.confirmation.clone())
-            .unwrap()
-    } else if has_acknowledge {
-        // Mixed reasons are blocked above; the first Acknowledge represents all.
-        decisions
-            .iter()
-            .find(|d| matches!(d.confirmation, ConfirmationType::Acknowledge { .. }))
-            .map(|d| d.confirmation.clone())
-            .unwrap()
-    } else {
-        ConfirmationType::Immediate
-    };
-
-    MultiStatementDecision::Allow {
+    aggregate_statements(
+        database_type,
         statements,
-        risk: SqlRiskDecision {
-            executes_analyze: decisions.iter().any(|decision| decision.executes_analyze),
-            confirmation_reason: if transaction_policy.requires_acknowledgement() {
-                ConfirmationReason::NonAtomic
-            } else if decisions.len() == 1 {
-                decisions[0].confirmation_reason
-            } else {
-                ConfirmationReason::Review
-            },
-            risk_level: max_risk,
-            confirmation,
-            read_only_allowed: decisions.iter().all(|d| d.read_only_allowed),
-        },
-    }
+        &decisions,
+        destructive_count,
+        transaction_policy.requires_acknowledgement(),
+    )
 }
 
 fn high_acknowledge_label(label: &str) -> SqlRiskDecision {
@@ -975,6 +1006,94 @@ mod tests {
     use rstest::rstest;
 
     #[rstest]
+    #[case(DatabaseType::PostgreSQL)]
+    #[case(DatabaseType::MySQL)]
+    #[case(DatabaseType::SQLite)]
+    fn batch_notices_identify_the_actual_statement(#[case] database: DatabaseType) {
+        let sql = "SELECT ';'; DELETE FROM users";
+        let MultiStatementDecision::Allow {
+            statements,
+            notices,
+            ..
+        } = evaluate_multi_statement_for_database_with_context(database, Some("app"), sql)
+        else {
+            panic!("expected confirmation")
+        };
+        assert_eq!(statements.len(), 2);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].statement, 2);
+        assert_eq!(notices[0].reason, ConfirmationReason::DeleteAllRows);
+    }
+
+    #[rstest]
+    #[case(DatabaseType::PostgreSQL, "DROP TABLE a; DROP TABLE b")]
+    #[case(DatabaseType::PostgreSQL, "DROP TABLE a, b; DROP TABLE c")]
+    #[case(DatabaseType::SQLite, "DROP TABLE a; DROP TABLE b")]
+    #[case(
+        DatabaseType::SQLite,
+        "PRAGMA foreign_keys = ON; DELETE FROM a WHERE id = 1; DELETE FROM b WHERE id = 1"
+    )]
+    #[case(DatabaseType::MySQL, "DROP TABLE a; DROP TABLE b")]
+    #[case(DatabaseType::MySQL, "DROP TABLE a, b; DROP TABLE c")]
+    fn independent_deletions_require_separate_submissions(
+        #[case] database: DatabaseType,
+        #[case] sql: &str,
+    ) {
+        let result = evaluate_multi_statement_for_database_with_context(database, Some("app"), sql);
+        assert!(
+            matches!(&result, MultiStatementDecision::Block { reason } if reason.contains("separate") || reason.contains("ambiguous")),
+            "{result:?}"
+        );
+    }
+
+    #[rstest]
+    #[case(
+        "WITH changed AS (UPDATE source_rows SET active = false RETURNING id) DELETE FROM old_rows; DELETE FROM log_rows"
+    )]
+    #[case(
+        "WITH changed AS (UPDATE source_rows SET active = false RETURNING id), removed AS (DELETE FROM old_rows RETURNING id) SELECT * FROM changed; DELETE FROM log_rows"
+    )]
+    fn postgres_deletion_hidden_behind_another_cte_write_requires_separate_submission(
+        #[case] sql: &str,
+    ) {
+        assert!(matches!(
+            evaluate_multi_statement_for_database(DatabaseType::PostgreSQL, sql),
+            MultiStatementDecision::Block { .. }
+        ));
+    }
+
+    #[test]
+    fn postgres_single_deleting_cte_still_requires_confirmation() {
+        let sql = "WITH changed AS (UPDATE source_rows SET active = false RETURNING id), removed AS (DELETE FROM old_rows RETURNING id) SELECT * FROM changed";
+        let MultiStatementDecision::Allow { risk, .. } =
+            evaluate_multi_statement_for_database(DatabaseType::PostgreSQL, sql)
+        else {
+            panic!("expected confirmation")
+        };
+        assert!(!matches!(risk.confirmation, ConfirmationType::Immediate));
+        assert_eq!(
+            risk.confirmation_reason,
+            ConfirmationReason::CteWriteAndDelete
+        );
+    }
+
+    #[test]
+    fn sqlite_setting_and_non_atomic_warning_are_both_preserved() {
+        let MultiStatementDecision::Allow { risk, notices, .. } =
+            evaluate_multi_statement_for_database(
+                DatabaseType::SQLite,
+                "PRAGMA foreign_keys = OFF; CREATE TABLE users(id INTEGER)",
+            )
+        else {
+            panic!("expected confirmation")
+        };
+        assert_eq!(risk.confirmation_reason, ConfirmationReason::NonAtomic);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].statement, 1);
+        assert_eq!(notices[0].reason, ConfirmationReason::UnknownEffect);
+    }
+
+    #[rstest]
     #[case("DELETE FROM users -- WHERE id = 1", ConfirmationReason::DeleteAllRows)]
     #[case(
         "UPDATE users SET name = 'WHERE id = 1'",
@@ -1024,18 +1143,6 @@ mod tests {
             ConfirmationType::TableNameInput { .. }
         ));
         assert_eq!(risk.confirmation_reason, ConfirmationReason::MissingWhere);
-    }
-
-    #[test]
-    fn non_atomic_script_reports_partial_changes() {
-        let result = evaluate_multi_statement_for_database(
-            DatabaseType::SQLite,
-            "PRAGMA foreign_keys = OFF; CREATE TABLE users(id INTEGER)",
-        );
-        let MultiStatementDecision::Allow { risk, .. } = result else {
-            panic!("script should be accepted for confirmation");
-        };
-        assert_eq!(risk.confirmation_reason, ConfirmationReason::NonAtomic);
     }
 
     #[rstest]
@@ -1653,7 +1760,9 @@ mod tests {
             fn single_select_passthrough() {
                 let result = evaluate_multi_statement("SELECT 1");
                 match result {
-                    MultiStatementDecision::Allow { statements, risk } => {
+                    MultiStatementDecision::Allow {
+                        statements, risk, ..
+                    } => {
                         assert_eq!(statements, vec!["SELECT 1"]);
                         assert_eq!(risk.confirmation, ConfirmationType::Immediate);
                     }
@@ -1697,16 +1806,6 @@ mod tests {
                     }
                     _ => panic!("expected Allow"),
                 }
-            }
-
-            #[test]
-            fn multiple_high_targets_are_blocked() {
-                let result = evaluate_multi_statement("DROP TABLE a; DROP TABLE b");
-                assert!(matches!(
-                    result,
-                    MultiStatementDecision::Block { reason }
-                        if reason == "Statements require different confirmations; run them separately"
-                ));
             }
 
             #[rstest]
@@ -1910,27 +2009,6 @@ mod tests {
                     );
                 }
             }
-
-            #[test]
-            fn sqlite_incompatible_transaction_and_typed_drop_are_blocked_together() {
-                let result = evaluate_multi_statement_for_database(
-                    DatabaseType::SQLite,
-                    "PRAGMA foreign_keys = OFF; DROP TABLE users",
-                );
-
-                assert!(matches!(result, MultiStatementDecision::Block { .. }));
-            }
-
-            #[test]
-            fn sqlite_incompatible_transaction_and_typed_drop_with_non_dangerous_pragma_are_blocked()
-             {
-                let result = evaluate_multi_statement_for_database(
-                    DatabaseType::SQLite,
-                    "PRAGMA foreign_keys = ON; DROP TABLE users",
-                );
-
-                assert!(matches!(result, MultiStatementDecision::Block { .. }));
-            }
         }
 
         mod input_validation {
@@ -1997,7 +2075,9 @@ mod tests {
                 let result = evaluate_multi_statement(sql);
 
                 match result {
-                    MultiStatementDecision::Allow { statements, risk } => {
+                    MultiStatementDecision::Allow {
+                        statements, risk, ..
+                    } => {
                         assert_eq!(statements.len(), 2);
                         assert_eq!(risk.risk_level, RiskLevel::High);
                         assert!(matches!(
@@ -2114,12 +2194,6 @@ mod tests {
                     RiskLevel::Low,
                     AcknowledgeReason::UnknownRisk,
                     "COPY"
-                )]
-                #[case::target_name_unavailable(
-                    "DROP TABLE a, b; TRUNCATE c, d",
-                    RiskLevel::High,
-                    AcknowledgeReason::TargetNameUnavailable,
-                    "DROP"
                 )]
                 fn same_reason_acknowledgments_aggregate_with_first_label(
                     #[case] sql: &str,
@@ -2292,7 +2366,9 @@ mod mysql_tests {
                 UPDATE items SET value = 1"#,
         );
         match decision {
-            MultiStatementDecision::Allow { risk, statements } => {
+            MultiStatementDecision::Allow {
+                risk, statements, ..
+            } => {
                 assert_eq!(statements.len(), 2);
                 assert_eq!(risk.risk_level, RiskLevel::High);
                 assert_eq!(
@@ -2306,15 +2382,6 @@ mod mysql_tests {
             }
             MultiStatementDecision::Block { reason } => panic!("unexpected block: {reason}"),
         }
-    }
-
-    #[test]
-    fn multiple_destructive_targets_are_blocked() {
-        assert!(matches!(
-            mysql("DROP TABLE a; DROP TABLE b"),
-            MultiStatementDecision::Block { reason }
-                if reason == "MySQL statements require separate destructive confirmations"
-        ));
     }
 
     #[test]

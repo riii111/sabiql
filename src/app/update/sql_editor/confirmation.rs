@@ -15,6 +15,7 @@ pub(in crate::update) fn confirmation(
 ) -> Confirmation {
     Confirmation {
         notice,
+        statement_notices: Vec::new(),
         query: state.sql_modal.editor.content().trim().to_string(),
         editor_revision: state.sql_modal.editor.content_revision(),
         database_generation: state.session.database_generation(),

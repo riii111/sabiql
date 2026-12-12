@@ -5,7 +5,7 @@ use crate::domain::DatabaseType;
 use crate::model::app_state::AppState;
 use crate::model::sql_editor::modal::{ConfirmationNotice, SqlModalStatus};
 use crate::policy::write::sql_risk::{
-    ConfirmationType, MultiStatementDecision, SqlRiskDecision,
+    ConfirmationType, MultiStatementDecision, SqlRiskDecision, StatementNotice,
     evaluate_multi_statement_for_database_with_context,
     evaluate_mysql_multi_statement_with_lower_case_table_names,
 };
@@ -16,10 +16,10 @@ use super::helpers::start_adhoc_if_connected;
 
 fn into_submit_result<Statement>(
     decision: MultiStatementDecision<Statement>,
-) -> Result<SqlRiskDecision, String> {
+) -> Result<(SqlRiskDecision, Vec<StatementNotice>), String> {
     match decision {
         MultiStatementDecision::Block { reason } => Err(reason),
-        MultiStatementDecision::Allow { risk, .. } => Ok(risk),
+        MultiStatementDecision::Allow { risk, notices, .. } => Ok((risk, notices)),
     }
 }
 
@@ -62,7 +62,7 @@ pub(in crate::update) fn sql_modal_submit(state: &mut AppState, now: Instant) ->
             state.sql_modal.finish_adhoc_error(reason);
             vec![]
         }
-        Ok(risk) => handle_allowed_query(state, query, now, risk),
+        Ok((risk, notices)) => handle_allowed_query(state, query, now, risk, notices),
     }
 }
 
@@ -71,6 +71,7 @@ fn handle_allowed_query(
     query: String,
     now: Instant,
     risk: SqlRiskDecision,
+    notices: Vec<StatementNotice>,
 ) -> Vec<Effect> {
     if state.session.is_read_only() && !risk.read_only_allowed {
         state
@@ -86,7 +87,8 @@ fn handle_allowed_query(
     match risk.confirmation {
         ConfirmationType::Immediate => start_adhoc_if_connected(state, query, now),
         ConfirmationType::Acknowledge { .. } | ConfirmationType::TableNameInput { .. } => {
-            let confirmation = confirmation(state, notice);
+            let mut confirmation = confirmation(state, notice);
+            confirmation.statement_notices = notices;
             state.explain.reset_confirmation_viewport();
             state.sql_modal.begin_confirmation(confirmation, false);
             vec![]
