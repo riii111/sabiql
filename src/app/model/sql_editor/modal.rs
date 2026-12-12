@@ -6,7 +6,7 @@ use crate::domain::connection::ConnectionEndpoint;
 use crate::domain::{CommandTag, DatabaseDiagnostic, DatabaseType};
 use crate::model::shared::multi_line_input::MultiLineInputState;
 use crate::policy::sql::lexer::{SqlLexer, SqlSyntaxToken};
-use crate::policy::write::sql_risk::ConfirmationReason;
+use crate::policy::write::sql_risk::{ConfirmationReason, StatementNotice};
 
 use super::completion::{CompletionCandidate, CompletionState};
 
@@ -60,6 +60,7 @@ pub struct ConfirmationNotice {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Confirmation {
     pub notice: ConfirmationNotice,
+    pub statement_notices: Vec<StatementNotice>,
     pub query: String,
     pub editor_revision: u64,
     pub database_generation: u64,
@@ -386,6 +387,7 @@ mod tests {
 
         fn confirmation() -> Confirmation {
             Confirmation {
+                statement_notices: Vec::new(),
                 notice: ConfirmationNotice::default(),
                 query: "DELETE FROM users".into(),
                 editor_revision: 0,

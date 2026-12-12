@@ -7,6 +7,7 @@ use crate::model::sql_editor::modal::{Confirmation, ConfirmationNotice};
 
 pub fn begin_sql_confirmation(state: &mut AppState, notice: ConfirmationNotice, analyze: bool) {
     let confirmation = Confirmation {
+        statement_notices: Vec::new(),
         notice,
         query: state.sql_modal.editor().content().trim().to_string(),
         editor_revision: state.sql_modal.editor().content_revision(),

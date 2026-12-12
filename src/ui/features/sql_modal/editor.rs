@@ -26,16 +26,35 @@ pub(super) fn render_editor(
     let content = state.sql_modal.editor().content();
 
     // Cursor and highlight are omitted to reinforce that the SQL is not editable here.
-    if matches!(state.sql_modal.status(), SqlModalStatus::Confirming(_)) {
-        let lines: Vec<Line> = content
-            .lines()
-            .map(|line| {
-                Line::from(Span::styled(
+    if let SqlModalStatus::Confirming(confirmation) = state.sql_modal.status() {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for notice in &confirmation.statement_notices {
+            lines.extend(confirmation.query[start..notice.start].lines().map(|line| {
+                Line::styled(
                     line.to_string(),
                     Style::default().fg(theme.semantic.text.muted),
-                ))
-            })
-            .collect();
+                )
+            }));
+            for message in super::confirmation::messages(notice.reason, notice.executes_analyze) {
+                lines.push(Line::styled(
+                    format!("⚠ Statement {}: {message}", notice.statement),
+                    Style::default().fg(theme.semantic.status.warning),
+                ));
+            }
+            start = notice.start;
+        }
+        let remaining = if confirmation.statement_notices.is_empty() {
+            content
+        } else {
+            &confirmation.query[start..]
+        };
+        lines.extend(remaining.lines().map(|line| {
+            Line::from(Span::styled(
+                line.to_string(),
+                Style::default().fg(theme.semantic.text.muted),
+            ))
+        }));
         return Some(super::scroll::render_confirmation(
             frame,
             area,

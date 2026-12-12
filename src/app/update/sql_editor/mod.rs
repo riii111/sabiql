@@ -196,6 +196,79 @@ mod tests {
     mod confirmation {
         use super::*;
 
+        #[test]
+        fn batch_preflight_preserves_the_submitted_sql_and_rejects_later_forbidden_input() {
+            for database in [
+                DatabaseType::PostgreSQL,
+                DatabaseType::MySQL,
+                DatabaseType::SQLite,
+            ] {
+                let mut state = sql_modal_state();
+                match database {
+                    DatabaseType::PostgreSQL => {
+                        test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
+                    }
+                    DatabaseType::SQLite => test_fixtures::activate_sqlite_connection(
+                        &mut state,
+                        "sqlite:///tmp/test.db",
+                    ),
+                    DatabaseType::MySQL => state.session.activate_connection(
+                        &ConnectionId::new(),
+                        "mysql",
+                        &endpoint::mysql("mysql://test", Some("app")),
+                    ),
+                }
+                let query = "SELECT ';'; DELETE FROM users";
+                state.sql_modal.editor.set_content(query.to_string());
+                assert!(
+                    reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now())
+                        .is_empty()
+                );
+                assert!(
+                    matches!(state.sql_modal.status(), SqlModalStatus::Confirming(confirmation)
+                    if confirmation.statement_notices.len() == 1 && confirmation.statement_notices[0].statement == 2)
+                );
+                let effects =
+                    reduce_sql_modal(&mut state, &Action::SqlModalConfirmExecute, Instant::now());
+                assert!(
+                    matches!(effects.as_slice(), [Effect::ExecuteAdhoc { query: sent, .. }] if sent == query)
+                );
+
+                let mut blocked = sql_modal_state();
+                match database {
+                    DatabaseType::PostgreSQL => {
+                        test_fixtures::activate_postgres_connection(
+                            &mut blocked,
+                            "postgres://test",
+                        );
+                    }
+                    DatabaseType::SQLite => test_fixtures::activate_sqlite_connection(
+                        &mut blocked,
+                        "sqlite:///tmp/test.db",
+                    ),
+                    DatabaseType::MySQL => blocked.session.activate_connection(
+                        &ConnectionId::new(),
+                        "mysql",
+                        &endpoint::mysql("mysql://test", Some("app")),
+                    ),
+                }
+                let forbidden = match database {
+                    DatabaseType::PostgreSQL => "SELECT 1;\n\\! echo test",
+                    DatabaseType::SQLite => "SELECT 1;\n.open other.db",
+                    DatabaseType::MySQL => "SELECT 1; USE other",
+                };
+                blocked.sql_modal.editor.set_content(forbidden.to_string());
+                assert!(
+                    reduce_sql_modal(&mut blocked, &Action::SqlModalSubmit, Instant::now())
+                        .is_empty()
+                );
+                assert!(matches!(
+                    blocked.sql_modal.status(),
+                    SqlModalStatus::Error(_)
+                ));
+            }
+        }
+
         fn confirming_state(content: &str) -> AppState {
             let mut state = sql_modal_state();
             state.sql_modal.editor.set_content(content.to_string());
