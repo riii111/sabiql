@@ -47,6 +47,7 @@ pub(super) fn render(
         query,
         input,
         target_name,
+        ..
     } = state.sql_modal.status()
     {
         let lines = build_analyze_confirm_lines(

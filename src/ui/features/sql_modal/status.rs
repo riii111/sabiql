@@ -55,9 +55,7 @@ pub(super) fn status_height(state: &AppState, width: u16) -> u16 {
 
 pub(super) fn render_status(frame: &mut Frame, area: Rect, state: &AppState, theme: &ThemePalette) {
     if let SqlModalStatus::ConfirmingHigh {
-        decision: _,
-        input,
-        target_name,
+        input, target_name, ..
     } = state.sql_modal.status()
     {
         render_confirming_high_status(

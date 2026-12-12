@@ -5,11 +5,10 @@ use crate::model::connection::error::test_support;
 use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::input_mode::InputMode;
 use crate::model::shared::key_sequence::KeySequenceState;
+use crate::model::sql_editor::modal::ConfirmationNotice;
 
 use crate::model::sql_editor::completion::{CompletionCandidate, CompletionKind};
 use crate::model::sql_editor::modal::SqlModalTab;
-use crate::policy::write::sql_risk::AcknowledgeReason;
-use crate::policy::write::write_guardrails::{AdhocRiskDecision, RiskLevel};
 use crate::ports::inbound::InputEvent;
 use crate::test_support::endpoint;
 use crate::update::action::ModalKind;
@@ -328,11 +327,8 @@ fn visible_bindings_match_event_entry_in_representative_states() {
                         );
                         check_state(&mut state);
                         state.sql_modal.begin_confirming_high(
-                            AdhocRiskDecision {
-                                risk_level: RiskLevel::High,
-                                label: "DROP",
-                            },
                             "users".to_string(),
+                            ConfirmationNotice::default(),
                         );
                         check_state(&mut state);
                         state
@@ -344,6 +340,7 @@ fn visible_bindings_match_event_entry_in_representative_states() {
                         state.sql_modal.begin_confirming_analyze_high(
                             "EXPLAIN DELETE FROM users".to_string(),
                             "users".to_string(),
+                            ConfirmationNotice::default(),
                         );
                         check_state(&mut state);
                         state
@@ -352,14 +349,13 @@ fn visible_bindings_match_event_entry_in_representative_states() {
                             .unwrap()
                             .set_content("users".to_string());
                         check_state(&mut state);
-                        state.sql_modal.begin_confirming_risk(
-                            AcknowledgeReason::UnknownRisk,
-                            "DO".to_string(),
-                        );
+                        state
+                            .sql_modal
+                            .begin_confirming_risk(ConfirmationNotice::default());
                         check_state(&mut state);
                         state.sql_modal.begin_confirming_analyze_risk(
                             "DO".to_string(),
-                            AcknowledgeReason::UnknownRisk,
+                            ConfirmationNotice::default(),
                         );
                         check_state(&mut state);
                     }

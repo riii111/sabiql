@@ -1,3 +1,4 @@
+use sabiql_app::model::sql_editor::modal::ConfirmationNotice;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -15,8 +16,6 @@ use sabiql_app::model::shared::text_input::TextEdit;
 
 use sabiql_app::model::sql_editor::completion::{CompletionCandidate, CompletionKind};
 use sabiql_app::model::sql_editor::modal::SqlModalTab;
-use sabiql_app::policy::write::sql_risk::AcknowledgeReason;
-use sabiql_app::policy::write::write_guardrails::{AdhocRiskDecision, RiskLevel};
 use sabiql_app::ports::inbound::{InputEvent, Key, KeyCombo, Modifiers};
 use sabiql_app::ports::outbound::DbOperationError;
 use sabiql_app::update::action::Action;
@@ -278,13 +277,9 @@ fn capture_matrix(engine: DatabaseType, preset: KeymapPreset) -> Vec<String> {
         record(&format!("SqlModal {tab:?}"), sql);
     }
     let mut confirm_high = state(engine, preset, InputMode::SqlModal);
-    confirm_high.sql_modal.begin_confirming_high(
-        AdhocRiskDecision {
-            risk_level: RiskLevel::High,
-            label: "DROP",
-        },
-        "users".to_string(),
-    );
+    confirm_high
+        .sql_modal
+        .begin_confirming_high("users".to_string(), ConfirmationNotice::default());
     record("SqlModal confirm high", confirm_high);
 
     let mut confirm_analyze_high = state(engine, preset, InputMode::SqlModal);
@@ -293,19 +288,20 @@ fn capture_matrix(engine: DatabaseType, preset: KeymapPreset) -> Vec<String> {
         .begin_confirming_analyze_high(
             "EXPLAIN DELETE FROM users".to_string(),
             "users".to_string(),
+            ConfirmationNotice::default(),
         );
     record("SqlModal confirm analyze high", confirm_analyze_high);
 
     let mut confirm_risk = state(engine, preset, InputMode::SqlModal);
     confirm_risk
         .sql_modal
-        .begin_confirming_risk(AcknowledgeReason::UnknownRisk, "DO".to_string());
+        .begin_confirming_risk(ConfirmationNotice::default());
     record("SqlModal confirm risk", confirm_risk);
 
     let mut confirm_analyze_risk = state(engine, preset, InputMode::SqlModal);
     confirm_analyze_risk
         .sql_modal
-        .begin_confirming_analyze_risk("DO".to_string(), AcknowledgeReason::UnknownRisk);
+        .begin_confirming_analyze_risk("DO".to_string(), ConfirmationNotice::default());
     record("SqlModal confirm analyze risk", confirm_analyze_risk);
     let mut json_search = state(engine, preset, InputMode::JsonDetail);
     json_search.json_detail.enter_search();

@@ -24,7 +24,7 @@ fn handle_key_event(combo: KeyCombo, state: &AppState) -> Action {
 mod tests {
     use super::*;
     use crate::model::shared::input_mode::InputMode;
-    use crate::policy::write::write_guardrails::{AdhocRiskDecision, RiskLevel};
+    use crate::model::sql_editor::modal::ConfirmationNotice;
     use crate::ports::inbound::Key;
     use crate::test_support::endpoint;
     use crate::update::action::DetailTarget;
@@ -194,13 +194,9 @@ mod tests {
             }
             FormSurface::SqlModalHighRisk => {
                 state.modal.set_mode(InputMode::SqlModal);
-                state.sql_modal.begin_confirming_high(
-                    AdhocRiskDecision {
-                        risk_level: RiskLevel::High,
-                        label: "DROP",
-                    },
-                    "users".to_string(),
-                );
+                state
+                    .sql_modal
+                    .begin_confirming_high("users".to_string(), ConfirmationNotice::default());
                 InputTarget::SqlModalHighRisk
             }
             FormSurface::SqlModalAnalyzeHighRisk => {
@@ -213,6 +209,7 @@ mod tests {
                 state.sql_modal.begin_confirming_analyze_high(
                     "EXPLAIN DELETE FROM users".to_string(),
                     "users".to_string(),
+                    ConfirmationNotice::default(),
                 );
                 InputTarget::SqlModalAnalyzeHighRisk
             }

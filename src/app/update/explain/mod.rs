@@ -12,8 +12,8 @@ mod tests {
     use crate::model::app_state::AppState;
     use crate::model::browse::query_execution::PostDeleteRowSelection;
     use crate::model::shared::input_mode::InputMode;
-    use crate::model::sql_editor::modal::{SqlModalStatus, SqlModalTab};
-    use crate::policy::write::sql_risk::AcknowledgeReason;
+    use crate::model::sql_editor::modal::{ConfirmationNotice, SqlModalStatus, SqlModalTab};
+    use crate::policy::write::sql_risk::ConfirmationReason;
     use crate::ports::outbound::AccessMode;
     use crate::test_support::endpoint;
     use crate::update::action::{Action, ScrollAmount, ScrollDirection, ScrollTarget};
@@ -474,7 +474,7 @@ mod tests {
                 state.sql_modal.status(),
                 SqlModalStatus::ConfirmingAnalyzeRisk {
                     query,
-                    reason: AcknowledgeReason::AnalyzeExecution,
+                    notice: ConfirmationNotice { reason: ConfirmationReason::Analyze, .. },
                 } if query == "SELECT 1"
             ));
 
@@ -509,7 +509,7 @@ mod tests {
                 state.sql_modal.status(),
                 SqlModalStatus::ConfirmingAnalyzeRisk {
                     query,
-                    reason: AcknowledgeReason::AnalyzeExecution,
+                    notice: ConfirmationNotice { reason: ConfirmationReason::Analyze, .. },
                 } if query == "TABLE items"
             ));
         }
@@ -604,7 +604,6 @@ mod tests {
 
         #[test]
         fn unsupported_statement_shows_risk_acknowledge() {
-            use crate::policy::write::sql_risk::AcknowledgeReason;
             let mut state = sql_modal_state();
             state.sql_modal.editor.set_content(
                 "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE".to_string(),
@@ -616,7 +615,10 @@ mod tests {
             assert!(matches!(
                 state.sql_modal.status(),
                 SqlModalStatus::ConfirmingAnalyzeRisk {
-                    reason: AcknowledgeReason::UnknownRisk,
+                    notice: ConfirmationNotice {
+                        reason: ConfirmationReason::UnknownEffect,
+                        ..
+                    },
                     ..
                 }
             ));
@@ -738,7 +740,10 @@ mod tests {
             assert!(matches!(
                 state.sql_modal.status(),
                 SqlModalStatus::ConfirmingAnalyzeRisk {
-                    reason: AcknowledgeReason::AnalyzeExecution,
+                    notice: ConfirmationNotice {
+                        reason: ConfirmationReason::Analyze,
+                        ..
+                    },
                     ..
                 }
             ));
@@ -781,6 +786,7 @@ mod tests {
             state.sql_modal.begin_confirming_analyze_high(
                 "DELETE FROM users".to_string(),
                 "users".to_string(),
+                ConfirmationNotice::default(),
             );
             for c in "users".chars() {
                 state
@@ -804,6 +810,7 @@ mod tests {
             state.sql_modal.begin_confirming_analyze_high(
                 "DELETE FROM users".to_string(),
                 "users".to_string(),
+                ConfirmationNotice::default(),
             );
             state
                 .sql_modal
@@ -824,9 +831,11 @@ mod tests {
         #[test]
         fn cancel_from_high_resets_to_normal() {
             let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .begin_confirming_analyze_high("DROP TABLE users".to_string(), "users".to_string());
+            state.sql_modal.begin_confirming_analyze_high(
+                "DROP TABLE users".to_string(),
+                "users".to_string(),
+                ConfirmationNotice::default(),
+            );
 
             reduce_explain(&mut state, &Action::ExplainAnalyzeCancel, Instant::now());
 
@@ -835,12 +844,11 @@ mod tests {
 
         #[test]
         fn confirm_from_risk_acknowledge_emits_effect() {
-            use crate::policy::write::sql_risk::AcknowledgeReason;
             let mut state = sql_modal_state();
             activate_postgres_connection(&mut state);
             state.sql_modal.begin_confirming_analyze_risk(
                 "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE".to_string(),
-                AcknowledgeReason::UnknownRisk,
+                ConfirmationNotice::default(),
             );
 
             let effects =
@@ -852,11 +860,10 @@ mod tests {
 
         #[test]
         fn cancel_from_risk_acknowledge_resets_to_normal() {
-            use crate::policy::write::sql_risk::AcknowledgeReason;
             let mut state = sql_modal_state();
             state.sql_modal.begin_confirming_analyze_risk(
                 "GRANT SELECT ON users TO role1".to_string(),
-                AcknowledgeReason::UnknownRisk,
+                ConfirmationNotice::default(),
             );
 
             reduce_explain(&mut state, &Action::ExplainAnalyzeCancel, Instant::now());
@@ -1243,9 +1250,11 @@ mod tests {
                 "-- comment\n".repeat(30)
             );
             state.sql_modal.editor.set_content(query.clone());
-            state
-                .sql_modal
-                .begin_confirming_analyze_high(query, "users".to_string());
+            state.sql_modal.begin_confirming_analyze_high(
+                query,
+                "users".to_string(),
+                ConfirmationNotice::default(),
+            );
 
             for (direction, expected_offset) in
                 [(ScrollDirection::Down, 1), (ScrollDirection::Up, 0)]

@@ -93,9 +93,6 @@ fn confirmation_reason(sql: &str, kind: &StatementKind) -> ConfirmationReason {
         {
             ConfirmationReason::Replace
         }
-        (Some("alter"), _) if tokens.get(1).is_some_and(|t| t == "table") => {
-            ConfirmationReason::AlterTable
-        }
         _ => ConfirmationReason::UnknownEffect,
     }
 }
@@ -346,7 +343,7 @@ pub fn evaluate_mysql_multi_statement_with_lower_case_table_names(
     MultiStatementDecision::Allow {
         statements,
         risk: SqlRiskDecision {
-            executes_analyze: decisions.iter().any(|decision| decision.executes_analyze),
+            executes_analyze: false,
             confirmation_reason: if decisions.len() == 1 {
                 decisions[0].confirmation_reason
             } else {
