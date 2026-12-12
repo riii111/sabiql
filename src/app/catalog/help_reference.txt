@@ -11,7 +11,7 @@ f | Exit Focus mode
 Ctrl+R | Disable Read-Only mode
 :quit | Quit application
 :help | Show help
-# None Default 1, None Ide 1, Some(SQLite) Default 1, Some(SQLite) Ide 1
+# None Default 1, None Ide 1, Some(PostgreSQL) Default 1, Some(PostgreSQL) Ide 1, Some(MySQL) Default 1, Some(MySQL) Ide 1, Some(SQLite) Default 1, Some(SQLite) Ide 1
 [Navigation]
 j / k / ↓ / ↑ | Move down/up
 h / l / ← / → | Move left/right
@@ -25,6 +25,7 @@ Esc | Cancel
 Enter | Enter cell selection at the current viewport anchor
 ] / [ | Next/Previous page
 ↓ / ↑ / Ctrl+N / Ctrl+P | Navigate
+↓ / ↑ | Scroll confirmation
 # None Default 2
 [Open / Switch]
 Ctrl+P | Open Table Picker
@@ -275,21 +276,6 @@ Enter | Confirm dropdown selection
 Esc | Cancel dropdown
 Enter / Ctrl+S | Save and connect
 type | Edit connection setting
-# Some(PostgreSQL) Default 1, Some(PostgreSQL) Ide 1, Some(MySQL) Default 1, Some(MySQL) Ide 1
-[Navigation]
-j / k / ↓ / ↑ | Move down/up
-h / l / ← / → | Move left/right
-g / G / Home / End | First/last item
-H / M / L | First/middle/last visible item
-Ctrl+D / Ctrl+U | Scroll half page down/up
-Ctrl+F / Ctrl+B / PageDown / PageUp | Scroll full page down/up
-zz / zt / zb | Scroll cursor to center/top/bottom
-Enter | Select table
-Esc | Cancel
-Enter | Enter cell selection at the current viewport anchor
-] / [ | Next/Previous page
-↓ / ↑ / Ctrl+N / Ctrl+P | Navigate
-↓ / ↑ | Scroll confirmation
 # Some(PostgreSQL) Default 2, Some(MySQL) Default 2
 [Open / Switch]
 Ctrl+P | Open Table Picker

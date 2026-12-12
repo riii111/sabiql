@@ -121,7 +121,7 @@ mod tests {
         }
 
         #[test]
-        fn confirming_high_leaves_editor_unchanged() {
+        fn confirmation_paste_leaves_editor_unchanged() {
             let mut state = editing_state();
             state
                 .sql_modal
@@ -197,10 +197,10 @@ mod tests {
         }
     }
 
-    mod confirming_high {
+    mod confirmation {
         use super::*;
 
-        fn confirming_high_state(content: &str, _target: &str) -> AppState {
+        fn confirming_state(content: &str) -> AppState {
             let mut state = sql_modal_state();
             state.sql_modal.editor.set_content(content.to_string());
             crate::test_support::begin_sql_confirmation(
@@ -212,7 +212,7 @@ mod tests {
         }
 
         #[test]
-        fn submit_high_risk_drop_enters_confirming_high() {
+        fn submit_drop_enters_confirmation() {
             let mut state = sql_modal_state();
             state
                 .sql_modal
@@ -403,8 +403,8 @@ mod tests {
         }
 
         #[test]
-        fn high_risk_confirm_without_dsn_sets_error() {
-            let mut state = confirming_high_state("DROP TABLE users", "users");
+        fn confirm_without_dsn_sets_error() {
+            let mut state = confirming_state("DROP TABLE users");
 
             let effects =
                 reduce_sql_modal(&mut state, &Action::SqlModalConfirmExecute, Instant::now());
@@ -417,8 +417,8 @@ mod tests {
         }
 
         #[test]
-        fn cancel_from_confirming_high_returns_to_normal() {
-            let mut state = confirming_high_state("DROP TABLE users", "users");
+        fn cancel_confirmation_returns_to_normal() {
+            let mut state = confirming_state("DROP TABLE users");
 
             reduce_sql_modal(&mut state, &Action::SqlModalCancelConfirm, Instant::now());
 
@@ -426,23 +426,7 @@ mod tests {
         }
 
         #[test]
-        fn submit_delete_no_where_enters_confirming_high() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("DELETE FROM users".to_string());
-
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
-
-            assert!(matches!(
-                state.sql_modal.status(),
-                SqlModalStatus::Confirming(_)
-            ));
-        }
-
-        #[test]
-        fn submit_update_no_where_enters_confirming_high() {
+        fn submit_update_no_where_enters_confirmation() {
             let mut state = sql_modal_state();
             state
                 .sql_modal
@@ -458,7 +442,7 @@ mod tests {
         }
 
         #[test]
-        fn submit_truncate_enters_confirming_high() {
+        fn submit_truncate_enters_confirmation() {
             let mut state = sql_modal_state();
             state
                 .sql_modal
@@ -682,7 +666,7 @@ mod tests {
         }
 
         #[test]
-        fn submit_delete_without_where_enters_confirming_high() {
+        fn submit_delete_without_where_enters_confirmation() {
             let mut state = modal_state_with_query("DELETE FROM users");
 
             reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());

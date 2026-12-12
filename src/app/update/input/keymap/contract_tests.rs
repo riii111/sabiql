@@ -495,7 +495,13 @@ fn confirmation_requires_a_fresh_y_press_in_both_presets() {
             assert!(dispatch(&mut state, InputEvent::Key(request)).is_empty());
             for event in [
                 InputEvent::Key(request),
+                InputEvent::KeyRepeat(request),
+                InputEvent::Key(KeyCombo::ctrl(Key::Char('y'))),
+                InputEvent::Key(KeyCombo::alt(Key::Char('y'))),
                 InputEvent::Key(KeyCombo::plain(Key::Enter)),
+                InputEvent::Key(KeyCombo::alt(Key::Enter)),
+                InputEvent::Key(KeyCombo::plain(Key::F(5))),
+                InputEvent::Key(KeyCombo::alt(Key::Char('e'))),
                 InputEvent::KeyRepeat(KeyCombo::plain(Key::Char('y'))),
                 InputEvent::Paste("y".into()),
             ] {
