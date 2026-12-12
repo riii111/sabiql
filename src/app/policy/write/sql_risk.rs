@@ -1794,7 +1794,7 @@ mod mysql_tests {
     }
 
     #[test]
-    fn mysql_mixed_case_target_requires_confirmation() {
+    fn mixed_case_target_requires_confirmation() {
         let MultiStatementDecision::Allow { risk, .. } =
             mysql("UPDATE CustomerOrders SET value = 1")
         else {
@@ -1804,7 +1804,7 @@ mod mysql_tests {
     }
 
     #[test]
-    fn mysql_unicode_target_requires_confirmation() {
+    fn unicode_target_requires_confirmation() {
         let MultiStatementDecision::Allow { risk, .. } = mysql("UPDATE café SET value = 1") else {
             panic!("expected Allow");
         };
@@ -1813,7 +1813,7 @@ mod mysql_tests {
     }
 
     #[test]
-    fn qualified_mysql_unicode_target_requires_confirmation() {
+    fn qualified_unicode_target_requires_confirmation() {
         let MultiStatementDecision::Allow { risk, .. } =
             evaluate_multi_statement_for_database_with_context(
                 DatabaseType::MySQL,
