@@ -157,93 +157,56 @@ pub(crate) fn reference_hints(surface: HintSurface, context: &KeyContext) -> Vec
             .filter_map(|(feature, rows)| context.policy().is_enabled(*feature).then_some(*rows)),
     ) {
         let mut deferred = Vec::new();
-        for row in rows {
-            if !row.surfaces.contains(&surface) {
-                continue;
-            }
-            let Some(mut hint) = model::reference_hint(row, context.preset(), context.policy())
-            else {
+        let mut ide_save = None;
+        for row in rows.iter().filter(|row| row.surfaces.contains(&surface)) {
+            let Some(hint) = model::reference_hint(row, context.preset(), context.policy()) else {
                 continue;
             };
-            if surface == HintSurface::Common && row.dynamic_label.is_some() {
-                result.push(hint.clone());
-                if hint.description == "Enable Read-Only mode" {
-                    if let Some(mut focus) = result
-                        .iter()
-                        .find(|h: &&Hint| h.description == "Toggle Focus mode")
-                        .cloned()
-                    {
-                        focus.description = "Exit Focus mode";
-                        result.push(focus);
-                    }
-                    hint.description = "Disable Read-Only mode";
-                    result.push(hint);
-                }
-                continue;
+            if let Some(label) = row.dynamic_label {
+                deferred.push(Hint {
+                    key: hint.key.clone(),
+                    short: label.short,
+                    description: label.description,
+                });
             }
-            if surface == HintSurface::DataActions
-                && hint.description == "Cancel"
-                && row.dynamic_label.is_some()
-            {
-                result.push(hint.clone());
-                hint.description = "Clear all staged row deletions";
-                deferred.push(hint);
-                continue;
-            }
-            if surface == HintSurface::DataActions
-                && hint.description == "Unstage the last staged row deletion"
-            {
-                result.append(&mut deferred);
-            }
-            if surface == HintSurface::Editing
-                && hint.description == "Exit cell selection or discard draft"
-            {
-                hint.description = "Exit cell selection";
-                result.push(hint.clone());
-                hint.description = "Discard pending draft";
-                deferred.push(hint);
-                continue;
-            }
-            if std::ptr::eq(rows, &raw const sql_edit::ROWS[..])
-                && matches!(
-                    hint.description,
-                    "Select completion" | "Accept completion" | "Dismiss completion"
+            match (surface, model::row_action(row)) {
+                (HintSurface::DataActions, Some(Action::UnstageLastStagedRow))
+                | (
+                    HintSurface::Editing,
+                    Some(
+                        Action::CompletionPrev
+                        | Action::CompletionNext
+                        | Action::CompletionAccept
+                        | Action::CompletionDismiss,
+                    ),
                 )
-            {
-                deferred.push(hint);
-                continue;
-            }
-            if std::ptr::eq(rows, &raw const connection_setup::CONNECT[..]) {
-                match hint.description {
-                    "Confirm dropdown selection"
-                    | "Dropdown navigation"
-                    | "Cancel dropdown"
-                    | "Edit connection setting" => {
-                        deferred.push(hint);
-                        continue;
-                    }
-                    "Save and connect" if context.preset() == KeymapPreset::Ide => {
-                        let mut closed = hint;
-                        closed.key = "Ctrl+S".to_string();
-                        result.push(closed);
-                        continue;
-                    }
-                    _ => {}
+                | (
+                    HintSurface::Connections,
+                    Some(
+                        Action::ConnectionSetupDropdownConfirm
+                        | Action::ConnectionSetupDropdownNext
+                        | Action::ConnectionSetupDropdownPrev
+                        | Action::ConnectionSetupDropdownCancel,
+                    ),
+                ) => {
+                    deferred.push(hint);
                 }
-            }
-            result.push(hint);
-        }
-        if surface == HintSurface::Connections
-            && std::ptr::eq(rows, &raw const connection_setup::CONNECT[..])
-            && context.preset() == KeymapPreset::Ide
-        {
-            let insert_at = deferred.len().saturating_sub(1);
-            if let Some(row) = rows
-                .iter()
-                .find(|row| row.description == "Save and connect")
-                && let Some(hint) = model::reference_hint(row, context.preset(), context.policy())
-            {
-                deferred.insert(insert_at, hint);
+                (HintSurface::Connections, Some(Action::ConnectionSetupSave))
+                    if context.preset() == KeymapPreset::Ide =>
+                {
+                    result.extend(model::reference_hint(
+                        row,
+                        KeymapPreset::Default,
+                        context.policy(),
+                    ));
+                    ide_save = Some(hint);
+                }
+                (HintSurface::Connections, Some(Action::ConnectionSetupCancel)) => {
+                    result.push(hint);
+                    result.append(&mut deferred);
+                    result.extend(ide_save.take());
+                }
+                _ => result.push(hint),
             }
         }
         result.extend(deferred);

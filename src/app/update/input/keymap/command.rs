@@ -100,8 +100,8 @@ fn command_row(
             visible: if command == LineCommand::Write {
                 Some(|context, surface| {
                     surface != HintSurface::FooterAction
-                        || context.browse_draft
-                        || context.browse_staged_delete
+                        || context.browse.draft
+                        || context.browse.staged_delete
                 })
             } else {
                 None
