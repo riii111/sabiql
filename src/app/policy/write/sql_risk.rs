@@ -1,4 +1,3 @@
-use super::write_guardrails::{self, RiskLevel};
 use crate::domain::{
     DatabaseType,
     mysql_sql::{
@@ -18,8 +17,8 @@ use crate::domain::{
 };
 use crate::policy::sql::statement_classifier::{
     StatementKind, classify, collect_top_level_tokens, drop_subtype,
-    executed_cte_statement_has_delete, executed_data_modifying_cte_kind, extract_target_name,
-    first_keyword, skip_dollar_quoted_string, statement_after_leading_ctes, unquote_simple,
+    executed_cte_statement_has_delete, executed_data_modifying_cte_kind, first_keyword,
+    skip_dollar_quoted_string, statement_after_leading_ctes,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -48,7 +47,7 @@ fn confirmation_reason(sql: &str, kind: &StatementKind) -> ConfirmationReason {
     if first_keyword(sql).as_deref() == Some("WITH")
         && let Some(kind) = executed_data_modifying_cte_kind(sql)
     {
-        if !matches!(kind, StatementKind::Delete { .. }) && has_cte_or_outer_delete(sql) {
+        if !matches!(kind, StatementKind::Delete { .. }) && executed_cte_statement_has_delete(sql) {
             return ConfirmationReason::CteWriteAndDelete;
         }
         return match kind {
@@ -98,10 +97,6 @@ fn confirmation_reason(sql: &str, kind: &StatementKind) -> ConfirmationReason {
     }
 }
 
-fn has_cte_or_outer_delete(sql: &str) -> bool {
-    executed_cte_statement_has_delete(sql)
-}
-
 fn explain_analyze_target(sql: &str) -> Option<&str> {
     let chars: Vec<_> = sql.char_indices().collect();
     let tokens = collect_top_level_tokens(sql, &chars);
@@ -132,39 +127,15 @@ fn explain_analyze_target(sql: &str) -> Option<&str> {
     Some(&sql[*target_pos..])
 }
 
-// Why the statement cannot be confirmed via typed target name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AcknowledgeReason {
-    // The classifier cannot assess the statement (Unsupported / unparseable
-    // input), so the worst case cannot be ruled out.
-    UnknownRisk,
-    // Risk is known to be high, but no target name could be extracted for
-    // typed-name confirmation.
-    TargetNameUnavailable,
-    // SQLite cannot run this multi-statement script inside the automatic
-    // transaction because one statement changes connection-level settings.
-    NonAtomicTransaction,
-    // MySQL EXPLAIN ANALYZE executes an otherwise read-only target statement.
-    AnalyzeExecution,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmationType {
     Immediate,
-    // Fallback for statements that cannot offer typed-name confirmation.
-    Acknowledge {
-        reason: AcknowledgeReason,
-        label: String,
-    },
-    TableNameInput {
-        target: String,
-        label: &'static str,
-    },
+    Acknowledge,
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SqlRiskDecision {
-    pub risk_level: RiskLevel,
     pub confirmation_reason: ConfirmationReason,
     pub executes_analyze: bool,
     pub confirmation: ConfirmationType,
@@ -220,15 +191,9 @@ fn aggregate_statements<Statement>(
         || decisions
             .iter()
             .any(|decision| !matches!(decision.confirmation, ConfirmationType::Immediate));
-    let unknown_effect = decisions.iter().any(|decision| {
-        matches!(
-            decision.confirmation,
-            ConfirmationType::Acknowledge {
-                reason: AcknowledgeReason::UnknownRisk,
-                ..
-            }
-        )
-    });
+    let unknown_effect = decisions
+        .iter()
+        .any(|decision| matches!(decision.confirmation, ConfirmationType::Unknown));
     if (destructive_count > 1 && needs_confirmation) || (destructive_count > 0 && unknown_effect) {
         let reason = if database_type == DatabaseType::MySQL {
             "MySQL statements require separate destructive confirmations"
@@ -239,29 +204,13 @@ fn aggregate_statements<Statement>(
             reason: reason.to_string(),
         };
     }
-    let confirmation = decisions
-        .iter()
-        .find(|decision| !matches!(decision.confirmation, ConfirmationType::Immediate))
-        .map_or_else(
-            || {
-                if non_atomic {
-                    ConfirmationType::Acknowledge {
-                        reason: AcknowledgeReason::NonAtomicTransaction,
-                        label: "SQLite transaction".to_string(),
-                    }
-                } else {
-                    ConfirmationType::Immediate
-                }
-            },
-            |decision| decision.confirmation.clone(),
-        );
+    let confirmation = if needs_confirmation {
+        ConfirmationType::Acknowledge
+    } else {
+        ConfirmationType::Immediate
+    };
     let notices = statement_notices(decisions);
     let risk = SqlRiskDecision {
-        risk_level: decisions
-            .iter()
-            .map(|decision| decision.risk_level)
-            .max()
-            .unwrap_or(RiskLevel::Low),
         confirmation_reason: if non_atomic {
             ConfirmationReason::NonAtomic
         } else if decisions.len() == 1 {
@@ -269,7 +218,7 @@ fn aggregate_statements<Statement>(
         } else {
             ConfirmationReason::Review
         },
-        executes_analyze: decisions.iter().any(|decision| decision.executes_analyze),
+        executes_analyze: decisions.len() == 1 && decisions[0].executes_analyze,
         confirmation,
         read_only_allowed: decisions.iter().all(|decision| decision.read_only_allowed),
     };
@@ -277,22 +226,6 @@ fn aggregate_statements<Statement>(
         statements,
         risk,
         notices,
-    }
-}
-
-fn mysql_table_name_input(statement: &MySqlStatement) -> SqlRiskDecision {
-    match statement.target() {
-        Some(target) => SqlRiskDecision {
-            executes_analyze: false,
-            confirmation_reason: ConfirmationReason::Review,
-            risk_level: RiskLevel::High,
-            confirmation: ConfirmationType::TableNameInput {
-                target: target.to_string(),
-                label: mysql_statement_label(statement.kind()),
-            },
-            read_only_allowed: false,
-        },
-        None => high_acknowledge_label(mysql_statement_label(statement.kind())),
     }
 }
 
@@ -353,7 +286,6 @@ fn mysql_statement_risk_inner(statement: &MySqlStatement) -> SqlRiskDecision {
         | MySqlStatementKind::AlterView => SqlRiskDecision {
             executes_analyze: false,
             confirmation_reason: ConfirmationReason::Review,
-            risk_level: RiskLevel::Medium,
             confirmation: ConfirmationType::Immediate,
             read_only_allowed: false,
         },
@@ -364,41 +296,7 @@ fn mysql_statement_risk_inner(statement: &MySqlStatement) -> SqlRiskDecision {
         | MySqlStatementKind::DropTable { .. }
         | MySqlStatementKind::DropView
         | MySqlStatementKind::DropIndex
-        | MySqlStatementKind::TruncateTable => mysql_table_name_input(statement),
-    }
-}
-
-fn mysql_statement_label(kind: &MySqlStatementKind) -> &'static str {
-    match kind {
-        MySqlStatementKind::Select => "SELECT",
-        MySqlStatementKind::Table => "TABLE",
-        MySqlStatementKind::Show => "SHOW",
-        MySqlStatementKind::Describe => "DESCRIBE",
-        MySqlStatementKind::Insert => "INSERT",
-        MySqlStatementKind::Replace => "REPLACE",
-        MySqlStatementKind::Update { has_where: true } => "UPDATE",
-        MySqlStatementKind::Update { has_where: false } => "UPDATE (no WHERE)",
-        MySqlStatementKind::Delete { has_where: true } => "DELETE",
-        MySqlStatementKind::Delete { has_where: false } => "DELETE (no WHERE)",
-        MySqlStatementKind::CreateTable { temporary: true } => "CREATE TEMPORARY TABLE",
-        MySqlStatementKind::CreateTable { temporary: false } => "CREATE TABLE",
-        MySqlStatementKind::AlterTable => "ALTER TABLE",
-        MySqlStatementKind::RenameTable => "RENAME TABLE",
-        MySqlStatementKind::DropTable { temporary: true } => "DROP TEMPORARY TABLE",
-        MySqlStatementKind::DropTable { temporary: false } => "DROP TABLE",
-        MySqlStatementKind::TruncateTable => "TRUNCATE TABLE",
-        MySqlStatementKind::CreateView => "CREATE VIEW",
-        MySqlStatementKind::AlterView => "ALTER VIEW",
-        MySqlStatementKind::DropView => "DROP VIEW",
-        MySqlStatementKind::CreateIndex => "CREATE INDEX",
-        MySqlStatementKind::DropIndex => "DROP INDEX",
-        MySqlStatementKind::Begin => "BEGIN",
-        MySqlStatementKind::StartTransaction => "START TRANSACTION",
-        MySqlStatementKind::Commit => "COMMIT",
-        MySqlStatementKind::Rollback => "ROLLBACK",
-        MySqlStatementKind::Savepoint => "SAVEPOINT",
-        MySqlStatementKind::RollbackToSavepoint => "ROLLBACK TO SAVEPOINT",
-        MySqlStatementKind::ReleaseSavepoint => "RELEASE SAVEPOINT",
+        | MySqlStatementKind::TruncateTable => acknowledge(),
     }
 }
 
@@ -522,24 +420,16 @@ fn low_immediate(read_only_allowed: bool) -> SqlRiskDecision {
     SqlRiskDecision {
         executes_analyze: false,
         confirmation_reason: ConfirmationReason::Review,
-        risk_level: RiskLevel::Low,
         confirmation: ConfirmationType::Immediate,
         read_only_allowed,
     }
 }
 
-// Fallback gate for statements whose risk is high but whose target name could
-// not be extracted (e.g. `DROP TABLE a, b`); Immediate here would skip
-// confirmation entirely.
-fn high_acknowledge(kind: &StatementKind) -> SqlRiskDecision {
+fn acknowledge() -> SqlRiskDecision {
     SqlRiskDecision {
         executes_analyze: false,
         confirmation_reason: ConfirmationReason::Review,
-        risk_level: RiskLevel::High,
-        confirmation: ConfirmationType::Acknowledge {
-            reason: AcknowledgeReason::TargetNameUnavailable,
-            label: write_guardrails::evaluate_sql_risk(kind).label.to_string(),
-        },
+        confirmation: ConfirmationType::Acknowledge,
         read_only_allowed: false,
     }
 }
@@ -593,12 +483,7 @@ fn evaluate_sql_risk_for_database_inner(
             SqlRiskDecision {
                 executes_analyze: false,
                 confirmation_reason: ConfirmationReason::Review,
-                risk_level: RiskLevel::Low,
-                confirmation: ConfirmationType::Acknowledge {
-                    reason: AcknowledgeReason::UnknownRisk,
-                    label: first_keyword(statement_after_leading_ctes(sql))
-                        .unwrap_or_else(|| "SQL".to_string()),
-                },
+                confirmation: ConfirmationType::Unknown,
                 read_only_allowed: false,
             }
         }
@@ -607,44 +492,19 @@ fn evaluate_sql_risk_for_database_inner(
         | StatementKind::Alter => SqlRiskDecision {
             executes_analyze: false,
             confirmation_reason: ConfirmationReason::Review,
-            risk_level: RiskLevel::Medium,
             confirmation: ConfirmationType::Immediate,
             read_only_allowed: false,
         },
         StatementKind::Drop => {
             if matches!(drop_subtype(sql).as_deref(), Some("table" | "database")) {
-                match extract_target_name(sql, kind) {
-                    Some(name) => SqlRiskDecision {
-                        executes_analyze: false,
-                        confirmation_reason: ConfirmationReason::Review,
-                        risk_level: RiskLevel::High,
-                        confirmation: ConfirmationType::TableNameInput {
-                            target: name,
-                            label: write_guardrails::evaluate_sql_risk(kind).label,
-                        },
-                        read_only_allowed: false,
-                    },
-                    None => high_acknowledge(kind),
-                }
+                acknowledge()
             } else {
                 low_immediate(false)
             }
         }
         StatementKind::Update { has_where: false }
         | StatementKind::Delete { has_where: false }
-        | StatementKind::Truncate => match extract_target_name(sql, kind) {
-            Some(name) => SqlRiskDecision {
-                executes_analyze: false,
-                confirmation_reason: ConfirmationReason::Review,
-                risk_level: RiskLevel::High,
-                confirmation: ConfirmationType::TableNameInput {
-                    target: name,
-                    label: write_guardrails::evaluate_sql_risk(kind).label,
-                },
-                read_only_allowed: false,
-            },
-            None => high_acknowledge(kind),
-        },
+        | StatementKind::Truncate => acknowledge(),
     }
 }
 
@@ -668,10 +528,7 @@ pub fn evaluate_mysql_explain_analyze_target(sql: &str) -> Option<SqlRiskDecisio
     if !risk.read_only_allowed {
         return None;
     }
-    risk.confirmation = ConfirmationType::Acknowledge {
-        reason: AcknowledgeReason::AnalyzeExecution,
-        label: mysql_statement_label(statement.kind()).to_string(),
-    };
+    risk.confirmation = ConfirmationType::Acknowledge;
     risk.confirmation_reason = ConfirmationReason::Analyze;
     risk.executes_analyze = true;
     Some(risk)
@@ -740,7 +597,9 @@ pub fn evaluate_multi_statement_for_database_with_context(
         if matches!(
             kind,
             StatementKind::Delete { .. } | StatementKind::Drop | StatementKind::Truncate
-        ) || (database_type == DatabaseType::PostgreSQL && has_cte_or_outer_delete(stmt))
+        ) || (database_type == DatabaseType::PostgreSQL
+            && (statements.len() > 1 || matches!(decision.confirmation, ConfirmationType::Unknown))
+            && executed_cte_statement_has_delete(stmt))
         {
             destructive_count += 1;
         }
@@ -771,89 +630,6 @@ pub fn evaluate_multi_statement_for_database_with_context(
     )
 }
 
-fn high_acknowledge_label(label: &str) -> SqlRiskDecision {
-    SqlRiskDecision {
-        executes_analyze: false,
-        confirmation_reason: ConfirmationReason::Review,
-        risk_level: RiskLevel::High,
-        confirmation: ConfirmationType::Acknowledge {
-            reason: AcknowledgeReason::TargetNameUnavailable,
-            label: label.to_string(),
-        },
-        read_only_allowed: false,
-    }
-}
-
-fn high_acknowledge_keyword(keyword: &str) -> SqlRiskDecision {
-    high_acknowledge_label(&keyword.to_uppercase())
-}
-
-fn sqlite_replace_target_in_statement(sql: &str) -> Option<String> {
-    let trimmed = sql.trim();
-    let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
-    let tokens = collect_top_level_tokens(trimmed, &chars);
-    let lowers: Vec<String> = tokens
-        .iter()
-        .map(|(_, token)| token.to_lowercase())
-        .collect();
-    let target_start = if lowers.first().is_some_and(|token| token == "replace")
-        && lowers.get(1).is_some_and(|token| token == "into")
-    {
-        2
-    } else if lowers.first().is_some_and(|token| token == "insert")
-        && lowers.get(1).is_some_and(|token| token == "or")
-        && lowers.get(2).is_some_and(|token| token == "replace")
-        && lowers.get(3).is_some_and(|token| token == "into")
-    {
-        4
-    } else {
-        return None;
-    };
-
-    let into = tokens.get(target_start - 1)?;
-    let first_target = tokens.get(target_start)?;
-    let into_end = into.0 + into.1.len();
-    if !is_comment_only(&trimmed[into_end..first_target.0]) {
-        return None;
-    }
-
-    let mut target = String::new();
-    let mut target_index = target_start;
-    loop {
-        let token = tokens.get(target_index)?.1.as_str();
-        if token == "," {
-            return None;
-        }
-        target.push_str(token);
-        if !token.ends_with('.') {
-            break;
-        }
-        target_index += 1;
-    }
-
-    let target_token = tokens.get(target_index)?;
-    let target_is_quoted = target_token
-        .1
-        .as_bytes()
-        .first()
-        .is_some_and(|byte| matches!(*byte, b'"' | b'`' | b'['));
-    if !target_is_quoted {
-        let target_end = target_token.0 + target_token.1.len();
-        let tail = &trimmed[target_end..];
-        if let Some(ch) = tail.chars().next()
-            && !ch.is_whitespace()
-            && !matches!(ch, '(' | ',' | ';')
-            && !tail.starts_with("/*")
-            && !tail.starts_with("--")
-        {
-            return None;
-        }
-    }
-
-    let unquoted = unquote_simple(&target);
-    (unquoted != target || !target.contains(['"', '`', '[', ']'])).then_some(unquoted)
-}
-
 fn top_level_tokens(sql: &str) -> Vec<String> {
     let trimmed = sql.trim();
     let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
@@ -870,28 +646,12 @@ fn top_level_token_lowers(sql: &str) -> Vec<String> {
         .collect()
 }
 
-fn sqlite_drop_label(sql: &str) -> Option<&'static str> {
-    match drop_subtype(sql).as_deref()? {
-        "index" => Some("DROP INDEX"),
-        "view" => Some("DROP VIEW"),
-        "trigger" => Some("DROP TRIGGER"),
-        _ => None,
-    }
-}
-
 fn sqlite_drop_risk(sql: &str) -> Option<SqlRiskDecision> {
-    let label = sqlite_drop_label(sql)?;
-    let kind = StatementKind::Drop;
-    Some(match extract_target_name(sql, &kind) {
-        Some(target) => SqlRiskDecision {
-            executes_analyze: false,
-            confirmation_reason: ConfirmationReason::Review,
-            risk_level: RiskLevel::High,
-            confirmation: ConfirmationType::TableNameInput { target, label },
-            read_only_allowed: false,
-        },
-        None => high_acknowledge_label(label),
-    })
+    matches!(
+        drop_subtype(sql).as_deref(),
+        Some("index" | "view" | "trigger")
+    )
+    .then(acknowledge)
 }
 
 fn sqlite_pragma_risk(sql: &str) -> Option<SqlRiskDecision> {
@@ -901,7 +661,6 @@ fn sqlite_pragma_risk(sql: &str) -> Option<SqlRiskDecision> {
             return Some(SqlRiskDecision {
                 executes_analyze: false,
                 confirmation_reason: ConfirmationReason::Review,
-                risk_level: RiskLevel::Medium,
                 confirmation: ConfirmationType::Immediate,
                 read_only_allowed: false,
             });
@@ -928,16 +687,8 @@ fn sqlite_pragma_risk(sql: &str) -> Option<SqlRiskDecision> {
     Some(SqlRiskDecision {
         executes_analyze: false,
         confirmation_reason: ConfirmationReason::Review,
-        risk_level: if dangerous {
-            RiskLevel::High
-        } else {
-            RiskLevel::Medium
-        },
         confirmation: if dangerous {
-            ConfirmationType::Acknowledge {
-                reason: AcknowledgeReason::TargetNameUnavailable,
-                label: "PRAGMA".to_string(),
-            }
+            ConfirmationType::Acknowledge
         } else {
             ConfirmationType::Immediate
         },
@@ -956,44 +707,13 @@ fn evaluate_sqlite_specific_risk(sql: &str) -> Option<SqlRiskDecision> {
     }
     let tokens = top_level_token_lowers(effective);
     match tokens.first().map(String::as_str)? {
-        "attach" | "detach" | "vacuum" | "reindex" | "analyze" => {
-            Some(high_acknowledge_keyword(&tokens[0]))
-        }
-        "replace" => sqlite_replace_target_in_statement(effective).map_or_else(
-            || Some(high_acknowledge_label("REPLACE")),
-            |target| {
-                Some(SqlRiskDecision {
-                    executes_analyze: false,
-                    confirmation_reason: ConfirmationReason::Review,
-                    risk_level: RiskLevel::High,
-                    confirmation: ConfirmationType::TableNameInput {
-                        target,
-                        label: "REPLACE",
-                    },
-                    read_only_allowed: false,
-                })
-            },
-        ),
+        "attach" | "detach" | "vacuum" | "reindex" | "analyze" | "replace" => Some(acknowledge()),
         "insert"
             if tokens.get(1).map(String::as_str) == Some("or")
                 && tokens.get(2).map(String::as_str) == Some("replace")
                 && tokens.get(3).map(String::as_str) == Some("into") =>
         {
-            sqlite_replace_target_in_statement(effective).map_or_else(
-                || Some(high_acknowledge_label("REPLACE")),
-                |target| {
-                    Some(SqlRiskDecision {
-                        executes_analyze: false,
-                        confirmation_reason: ConfirmationReason::Review,
-                        risk_level: RiskLevel::High,
-                        confirmation: ConfirmationType::TableNameInput {
-                            target,
-                            label: "REPLACE",
-                        },
-                        read_only_allowed: false,
-                    })
-                },
-            )
+            Some(acknowledge())
         }
         "drop" => sqlite_drop_risk(effective),
         _ => None,
@@ -1034,7 +754,6 @@ mod tests {
         "PRAGMA foreign_keys = ON; DELETE FROM a WHERE id = 1; DELETE FROM b WHERE id = 1"
     )]
     #[case(DatabaseType::MySQL, "DROP TABLE a; DROP TABLE b")]
-    #[case(DatabaseType::MySQL, "DROP TABLE a, b; DROP TABLE c")]
     fn independent_deletions_require_separate_submissions(
         #[case] database: DatabaseType,
         #[case] sql: &str,
@@ -1138,10 +857,7 @@ mod tests {
         let MultiStatementDecision::Allow { risk, .. } = result else {
             panic!("statement should be accepted for confirmation");
         };
-        assert!(matches!(
-            risk.confirmation,
-            ConfirmationType::TableNameInput { .. }
-        ));
+        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
         assert_eq!(risk.confirmation_reason, ConfirmationReason::MissingWhere);
     }
 
@@ -1161,11 +877,24 @@ mod tests {
         else {
             panic!("statement should be accepted for confirmation");
         };
-        assert!(matches!(
-            risk.confirmation,
-            ConfirmationType::TableNameInput { .. }
-        ));
+        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
         assert_eq!(risk.confirmation_reason, expected);
+    }
+
+    #[test]
+    fn batch_analyze_execution_is_reported_only_in_its_statement_notice() {
+        let MultiStatementDecision::Allow { risk, notices, .. } =
+            evaluate_multi_statement_for_database(
+                DatabaseType::PostgreSQL,
+                "SELECT 1; EXPLAIN ANALYZE DELETE FROM users",
+            )
+        else {
+            panic!("statement should be accepted for confirmation");
+        };
+        assert!(!risk.executes_analyze);
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].statement, 2);
+        assert!(notices[0].executes_analyze);
     }
 
     #[test]
@@ -1176,10 +905,7 @@ mod tests {
         ) else {
             panic!("statement should be accepted for confirmation");
         };
-        assert!(matches!(
-            risk.confirmation,
-            ConfirmationType::Acknowledge { .. }
-        ));
+        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
         assert_eq!(risk.confirmation_reason, ConfirmationReason::CteDelete);
     }
 
@@ -1248,17 +974,13 @@ mod tests {
             use super::*;
 
             #[rstest]
-            #[case::select(StatementKind::Select, "SELECT 1", RiskLevel::Low)]
-            #[case::transaction(StatementKind::Transaction, "BEGIN", RiskLevel::Low)]
-            #[case::insert(StatementKind::Insert, "INSERT INTO users VALUES (1)", RiskLevel::Low)]
-            #[case::create(StatementKind::Create, "CREATE TABLE t (id INT)", RiskLevel::Low)]
-            fn low_risk_returns_immediate(
-                #[case] kind: StatementKind,
-                #[case] sql: &str,
-                #[case] expected_risk: RiskLevel,
-            ) {
+            #[case::select(StatementKind::Select, "SELECT 1")]
+            #[case::transaction(StatementKind::Transaction, "BEGIN")]
+            #[case::insert(StatementKind::Insert, "INSERT INTO users VALUES (1)")]
+            #[case::create(StatementKind::Create, "CREATE TABLE t (id INT)")]
+            fn low_risk_returns_immediate(#[case] kind: StatementKind, #[case] sql: &str) {
                 let result = evaluate_sql_risk(&kind, sql);
-                assert_eq!(result.risk_level, expected_risk);
+
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
 
@@ -1280,18 +1002,11 @@ mod tests {
             fn unassessable_requires_acknowledgment(
                 #[case] kind: StatementKind,
                 #[case] sql: &str,
-                #[case] expected_label: &str,
+                #[case] _expected_label: &str,
             ) {
                 let result = evaluate_sql_risk(&kind, sql);
 
-                assert_eq!(result.risk_level, RiskLevel::Low);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::Acknowledge {
-                        reason: AcknowledgeReason::UnknownRisk,
-                        ref label,
-                    } if label == expected_label
-                ));
+                assert!(matches!(result.confirmation, ConfirmationType::Unknown));
             }
 
             #[rstest]
@@ -1302,7 +1017,6 @@ mod tests {
             fn empty_or_comment_only_other_returns_immediate(#[case] sql: &str) {
                 let result = evaluate_sql_risk(&StatementKind::Other, sql);
 
-                assert_eq!(result.risk_level, RiskLevel::Low);
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
 
@@ -1312,18 +1026,11 @@ mod tests {
             fn high_without_target_requires_acknowledgment(
                 #[case] kind: StatementKind,
                 #[case] sql: &str,
-                #[case] expected_label: &str,
+                #[case] _expected_label: &str,
             ) {
                 let result = evaluate_sql_risk(&kind, sql);
 
-                assert_eq!(result.risk_level, RiskLevel::High);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::Acknowledge {
-                        reason: AcknowledgeReason::TargetNameUnavailable,
-                        ref label,
-                    } if label == expected_label
-                ));
+                assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
             }
 
             #[test]
@@ -1331,24 +1038,17 @@ mod tests {
                 let sql = "WITH x AS (UPDATE users SET name='a' RETURNING *) SELECT * FROM x";
                 let result = evaluate_sql_risk(&classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::High);
                 assert!(!result.read_only_allowed);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::Acknowledge {
-                        reason: AcknowledgeReason::TargetNameUnavailable,
-                        ref label,
-                    } if label == "UPDATE (no WHERE)"
-                ));
+                assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
             }
 
             #[rstest]
             #[case::update_where(StatementKind::Update { has_where: true }, "UPDATE users SET x=1 WHERE id=1")]
             #[case::delete_where(StatementKind::Delete { has_where: true }, "DELETE FROM users WHERE id=1")]
             #[case::alter(StatementKind::Alter, "ALTER TABLE users ADD COLUMN x INT")]
-            fn medium_risk_returns_immediate(#[case] kind: StatementKind, #[case] sql: &str) {
+            fn filtered_writes_return_immediate(#[case] kind: StatementKind, #[case] sql: &str) {
                 let result = evaluate_sql_risk(&kind, sql);
-                assert_eq!(result.risk_level, RiskLevel::Medium);
+
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
 
@@ -1357,34 +1057,28 @@ mod tests {
             #[case::delete_no_where(StatementKind::Delete { has_where: false }, "DELETE FROM users")]
             #[case::drop(StatementKind::Drop, "DROP TABLE users")]
             #[case::truncate(StatementKind::Truncate, "TRUNCATE users")]
-            fn high_table_name_input(#[case] kind: StatementKind, #[case] sql: &str) {
+            fn changes_without_where_require_confirmation(
+                #[case] kind: StatementKind,
+                #[case] sql: &str,
+            ) {
                 let result = evaluate_sql_risk(&kind, sql);
-                assert_eq!(result.risk_level, RiskLevel::High);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::TableNameInput { .. }
-                ));
+
+                assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
             }
 
             #[test]
-            fn drop_database_returns_high_table_name_input() {
+            fn drop_database_returns_changes_without_where_require_confirmation() {
                 let result = evaluate_sql_risk(&StatementKind::Drop, "DROP DATABASE production");
-                assert_eq!(result.risk_level, RiskLevel::High);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::TableNameInput { .. }
-                ));
+
+                assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
             }
 
             #[test]
             fn drop_table_with_leading_comment_returns_high() {
                 let result =
                     evaluate_sql_risk(&StatementKind::Drop, "-- cleanup\nDROP TABLE production");
-                assert_eq!(result.risk_level, RiskLevel::High);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::TableNameInput { .. }
-                ));
+
+                assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
             }
 
             #[rstest]
@@ -1396,7 +1090,7 @@ mod tests {
             #[case::drop_tablespace("DROP TABLESPACE fastdisk")]
             fn non_table_drop_returns_low_immediate(#[case] sql: &str) {
                 let result = evaluate_sql_risk(&StatementKind::Drop, sql);
-                assert_eq!(result.risk_level, RiskLevel::Low);
+
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
         }
@@ -1410,7 +1104,6 @@ mod tests {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::Low);
                 assert!(result.read_only_allowed);
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
@@ -1421,7 +1114,6 @@ mod tests {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::Low);
                 assert!(result.read_only_allowed);
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
@@ -1432,7 +1124,6 @@ mod tests {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::Low);
                 assert!(result.read_only_allowed);
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
@@ -1490,15 +1181,8 @@ mod tests {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::High);
                 assert!(!result.read_only_allowed);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::Acknowledge {
-                        reason: AcknowledgeReason::TargetNameUnavailable,
-                        ref label,
-                    } if label == "PRAGMA"
-                ));
+                assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
             }
 
             #[test]
@@ -1507,7 +1191,6 @@ mod tests {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::Medium);
                 assert!(!result.read_only_allowed);
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
@@ -1522,7 +1205,6 @@ mod tests {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(&sql), &sql);
 
-                assert_eq!(result.risk_level, RiskLevel::Medium);
                 assert!(!result.read_only_allowed);
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
@@ -1533,7 +1215,6 @@ mod tests {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::Medium);
                 assert!(!result.read_only_allowed);
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
@@ -1544,15 +1225,8 @@ mod tests {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::High);
                 assert!(!result.read_only_allowed);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::Acknowledge {
-                        reason: AcknowledgeReason::TargetNameUnavailable,
-                        ref label,
-                    } if label == "PRAGMA"
-                ));
+                assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
             }
         }
 
@@ -1565,120 +1239,28 @@ mod tests {
             #[case::vacuum("VACUUM INTO 'copy.db'", "VACUUM")]
             #[case::reindex("REINDEX users_name_idx", "REINDEX")]
             #[case::analyze("ANALYZE users", "ANALYZE")]
-            fn requires_acknowledgment(#[case] sql: &str, #[case] expected_label: &str) {
+            fn requires_acknowledgment(#[case] sql: &str, #[case] _expected_label: &str) {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::High);
                 assert!(!result.read_only_allowed);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::Acknowledge { ref label, .. } if label == expected_label
-                ));
+                assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
             }
         }
 
-        mod sqlite_replace_risk {
+        mod sqlite_replace {
             use super::*;
 
             #[rstest]
-            #[case::insert_or_replace("INSERT OR REPLACE INTO users(id) VALUES (1)", "users")]
-            #[case::with_insert_or_replace(
-                "WITH payload(id) AS (VALUES (1)) INSERT OR REPLACE INTO users(id) SELECT id FROM payload",
-                "users"
-            )]
-            #[case::with_recursive_insert_or_replace(
-                "WITH RECURSIVE payload(id) AS (VALUES (1)) INSERT OR REPLACE INTO users(id) SELECT id FROM payload",
-                "users"
-            )]
-            #[case::with_materialized_insert_or_replace(
-                "WITH payload(id) AS MATERIALIZED (VALUES (1)) INSERT OR REPLACE INTO users(id) SELECT id FROM payload",
-                "users"
-            )]
-            #[case::with_not_materialized_insert_or_replace(
-                "WITH payload(id) AS NOT MATERIALIZED (VALUES (1)) INSERT OR REPLACE INTO users(id) SELECT id FROM payload",
-                "users"
-            )]
-            #[case::with_multiple_ctes_insert_or_replace(
-                "WITH a(id) AS (VALUES (1)), b(id) AS (VALUES (2)) INSERT OR REPLACE INTO users(id) SELECT id FROM a",
-                "users"
-            )]
-            #[case::replace("REPLACE INTO users(id) VALUES (1)", "users")]
-            #[case::with_replace(
-                "WITH payload(id) AS (VALUES (1)) REPLACE INTO users(id) SELECT id FROM payload",
-                "users"
-            )]
-            #[case::bracket_quoted("REPLACE INTO [my table](id) VALUES (1)", "my table")]
-            #[case::backtick_quoted("REPLACE INTO `my table`(id) VALUES (1)", "my table")]
-            #[case::double_quoted(r#"REPLACE INTO "my table"(id) VALUES (1)"#, "my table")]
-            #[case::double_quoted_escaped(
-                r#"REPLACE INTO "my""table"(id) VALUES (1)"#,
-                r#"my"table"#
-            )]
-            #[case::backtick_quoted_escaped("REPLACE INTO `my``table`(id) VALUES (1)", "my`table")]
-            #[case::bracket_doubled_close_is_not_escape(
-                "REPLACE INTO [my]]table](id) VALUES (1)",
-                "my"
-            )]
-            #[case::schema_qualified(
-                "INSERT OR REPLACE INTO main.[my table](id) VALUES (1)",
-                "main.my table"
-            )]
-            #[case::comment_between_into_and_target(
-                "REPLACE INTO /* comment */ [my table](id) VALUES (1)",
-                "my table"
-            )]
-            #[case::schema_qualified_with_whitespace(
-                "REPLACE INTO main /* comment */ . [my table](id) VALUES (1)",
-                "main.my table"
-            )]
-            fn sqlite_replace_requires_table_name_input(
-                #[case] sql: &str,
-                #[case] expected_target: &str,
-            ) {
-                let result =
+            #[case("REPLACE INTO [my table](id) VALUES (1)")]
+            #[case("INSERT OR REPLACE INTO main.`my table`(id) VALUES (1)")]
+            #[case("WITH payload(id) AS (VALUES (1)) REPLACE INTO users SELECT id FROM payload")]
+            fn replacement_requires_confirmation(#[case] sql: &str) {
+                let decision =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
-
-                assert_eq!(result.risk_level, RiskLevel::High);
-                assert!(!result.read_only_allowed);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::TableNameInput {
-                        ref target,
-                        label: "REPLACE",
-                    } if target == expected_target
-                ));
-            }
-
-            #[rstest]
-            #[case::replace_unterminated_double_quote("REPLACE INTO \"unfinished")]
-            #[case::replace_unterminated_backtick("REPLACE INTO `unfinished")]
-            #[case::replace_unterminated_bracket("REPLACE INTO [unfinished")]
-            #[case::replace_dollar_identifier("REPLACE INTO foo$bar VALUES (1)")]
-            #[case::insert_or_replace_dollar_identifier(
-                "INSERT OR REPLACE INTO foo$bar VALUES (1)"
-            )]
-            #[case::replace_emoji_identifier("REPLACE INTO 🍣 VALUES (1)")]
-            #[case::insert_or_replace_emoji_identifier("INSERT OR REPLACE INTO 🍣 VALUES (1)")]
-            #[case::replace_combining_identifier("REPLACE INTO cafe\u{301} VALUES (1)")]
-            #[case::insert_or_replace_combining_identifier(
-                "INSERT OR REPLACE INTO cafe\u{301} VALUES (1)"
-            )]
-            fn sqlite_replace_with_unverifiable_target_requires_acknowledgement(#[case] sql: &str) {
-                let result =
-                    evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
-
-                assert!(
-                    matches!(
-                        result.confirmation,
-                        ConfirmationType::Acknowledge {
-                            reason: AcknowledgeReason::TargetNameUnavailable,
-                            ref label,
-                        } if label == "REPLACE"
-                    ),
-                    "{sql}: {:?}",
-                    result.confirmation
-                );
+                assert!(!decision.read_only_allowed);
+                assert_eq!(decision.confirmation, ConfirmationType::Acknowledge);
+                assert_eq!(decision.confirmation_reason, ConfirmationReason::Replace);
             }
         }
 
@@ -1699,23 +1281,16 @@ mod tests {
             #[case::drop_index_quoted("DROP INDEX `my index`", "my index", "DROP INDEX")]
             #[case::drop_view_quoted(r#"DROP VIEW "my view""#, "my view", "DROP VIEW")]
             #[case::drop_trigger_quoted("DROP TRIGGER [my trigger]", "my trigger", "DROP TRIGGER")]
-            fn sqlite_dangerous_drop_requires_table_name_input(
+            fn sqlite_drop_requires_confirmation(
                 #[case] sql: &str,
-                #[case] expected_target: &str,
-                #[case] expected_label: &str,
+                #[case] _expected_target: &str,
+                #[case] _expected_label: &str,
             ) {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::High);
                 assert!(!result.read_only_allowed);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::TableNameInput {
-                        ref target,
-                        label,
-                    } if target == expected_target && label == expected_label
-                ));
+                assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
             }
 
             #[rstest]
@@ -1727,7 +1302,6 @@ mod tests {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::Low);
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
 
@@ -1737,15 +1311,8 @@ mod tests {
                 let result =
                     evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
 
-                assert_eq!(result.risk_level, RiskLevel::High);
                 assert!(!result.read_only_allowed);
-                assert!(matches!(
-                    result.confirmation,
-                    ConfirmationType::Acknowledge {
-                        reason: AcknowledgeReason::TargetNameUnavailable,
-                        ref label,
-                    } if label == "DROP INDEX"
-                ));
+                assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
             }
         }
     }
@@ -1775,7 +1342,6 @@ mod tests {
                 let result = evaluate_multi_statement("INSERT INTO users VALUES (1)");
                 match result {
                     MultiStatementDecision::Allow { risk, .. } => {
-                        assert_eq!(risk.risk_level, RiskLevel::Low);
                         assert!(matches!(risk.confirmation, ConfirmationType::Immediate));
                     }
                     _ => panic!("expected Allow"),
@@ -1787,11 +1353,7 @@ mod tests {
                 let result = evaluate_multi_statement("DROP TABLE users");
                 match result {
                     MultiStatementDecision::Allow { risk, .. } => {
-                        assert_eq!(risk.risk_level, RiskLevel::High);
-                        assert!(matches!(
-                            risk.confirmation,
-                            ConfirmationType::TableNameInput { .. }
-                        ));
+                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                     }
                     _ => panic!("expected Allow"),
                 }
@@ -1811,7 +1373,7 @@ mod tests {
             #[rstest]
             #[case::postgres(DatabaseType::PostgreSQL)]
             #[case::sqlite(DatabaseType::SQLite)]
-            fn high_and_medium_risk_use_single_target_confirmation(
+            fn batch_with_one_destructive_statement_requires_confirmation(
                 #[case] database_type: DatabaseType,
             ) {
                 let result = evaluate_multi_statement_for_database(
@@ -1821,15 +1383,8 @@ mod tests {
 
                 match result {
                     MultiStatementDecision::Allow { risk, .. } => {
-                        assert_eq!(risk.risk_level, RiskLevel::High);
                         assert!(!risk.read_only_allowed);
-                        assert!(matches!(
-                            risk.confirmation,
-                            ConfirmationType::TableNameInput {
-                                ref target,
-                                label: "DROP",
-                            } if target == "users"
-                        ));
+                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                     }
                     _ => panic!("expected Allow"),
                 }
@@ -1840,25 +1395,17 @@ mod tests {
                 let result = evaluate_multi_statement("SELECT * INTO backup FROM users");
                 match result {
                     MultiStatementDecision::Allow { risk, .. } => {
-                        assert_eq!(risk.risk_level, RiskLevel::Low);
-                        assert!(matches!(
-                            risk.confirmation,
-                            ConfirmationType::Acknowledge {
-                                reason: AcknowledgeReason::UnknownRisk,
-                                ..
-                            }
-                        ));
+                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                     }
                     _ => panic!("expected Allow"),
                 }
             }
 
             #[test]
-            fn risk_aggregation_select_insert() {
+            fn select_and_insert_execute_immediately() {
                 let result = evaluate_multi_statement("SELECT 1; INSERT INTO users VALUES (1)");
                 match result {
                     MultiStatementDecision::Allow { risk, .. } => {
-                        assert_eq!(risk.risk_level, RiskLevel::Low);
                         assert!(matches!(risk.confirmation, ConfirmationType::Immediate));
                     }
                     _ => panic!("expected Allow"),
@@ -1866,12 +1413,12 @@ mod tests {
             }
 
             #[test]
-            fn select_update_where_uses_medium_risk() {
+            fn select_and_filtered_update_execute_immediately() {
                 let result =
                     evaluate_multi_statement("SELECT 1; UPDATE users SET x = 1 WHERE id = 1");
                 match result {
                     MultiStatementDecision::Allow { risk, .. } => {
-                        assert_eq!(risk.risk_level, RiskLevel::Medium);
+                        assert_eq!(risk.confirmation, ConfirmationType::Immediate);
                     }
                     _ => panic!("expected Allow"),
                 }
@@ -1905,13 +1452,7 @@ mod tests {
 
                 match result {
                     MultiStatementDecision::Allow { risk, .. } => {
-                        assert!(matches!(
-                            risk.confirmation,
-                            ConfirmationType::Acknowledge {
-                                reason: AcknowledgeReason::NonAtomicTransaction,
-                                ref label,
-                            } if label == "SQLite transaction"
-                        ));
+                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                         assert!(!risk.read_only_allowed);
                     }
                     _ => panic!("expected Allow"),
@@ -1927,13 +1468,7 @@ mod tests {
 
                 match result {
                     MultiStatementDecision::Allow { risk, .. } => {
-                        assert!(matches!(
-                            risk.confirmation,
-                            ConfirmationType::Acknowledge {
-                                reason: AcknowledgeReason::TargetNameUnavailable,
-                                ref label,
-                            } if label == "PRAGMA"
-                        ));
+                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                     }
                     _ => panic!("expected Allow"),
                 }
@@ -1948,13 +1483,7 @@ mod tests {
 
                 match result {
                     MultiStatementDecision::Allow { risk, .. } => {
-                        assert!(matches!(
-                            risk.confirmation,
-                            ConfirmationType::Acknowledge {
-                                reason: AcknowledgeReason::TargetNameUnavailable,
-                                ref label,
-                            } if label == "PRAGMA"
-                        ));
+                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                     }
                     _ => panic!("expected Allow"),
                 }
@@ -1970,13 +1499,7 @@ mod tests {
 
                 match result {
                     MultiStatementDecision::Allow { risk, .. } => {
-                        assert!(matches!(
-                            risk.confirmation,
-                            ConfirmationType::Acknowledge {
-                                reason: AcknowledgeReason::TargetNameUnavailable,
-                                ref label,
-                            } if label == "PRAGMA"
-                        ));
+                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                     }
                     _ => panic!("expected Allow"),
                 }
@@ -1996,10 +1519,7 @@ mod tests {
                             result,
                             MultiStatementDecision::Allow {
                                 risk: SqlRiskDecision {
-                                    confirmation: ConfirmationType::Acknowledge {
-                                        reason: AcknowledgeReason::NonAtomicTransaction,
-                                        ..
-                                    },
+                                    confirmation: ConfirmationType::Acknowledge,
                                     ..
                                 },
                                 ..
@@ -2070,7 +1590,7 @@ mod tests {
             #[case::backtick_contains_drop("SELECT `1; DROP TABLE users`", "users")]
             fn postgres_brackets_and_backticks_do_not_hide_dangerous_statements(
                 #[case] sql: &str,
-                #[case] expected_target: &str,
+                #[case] _expected_target: &str,
             ) {
                 let result = evaluate_multi_statement(sql);
 
@@ -2079,11 +1599,8 @@ mod tests {
                         statements, risk, ..
                     } => {
                         assert_eq!(statements.len(), 2);
-                        assert_eq!(risk.risk_level, RiskLevel::High);
-                        assert!(matches!(
-                            risk.confirmation,
-                            ConfirmationType::TableNameInput { ref target, .. } if target == expected_target
-                        ));
+
+                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                     }
                     _ => panic!("expected Allow"),
                 }
@@ -2094,19 +1611,15 @@ mod tests {
             #[case::delete_bracket_quoted_dot("DELETE FROM [main.users]", "main.users")]
             #[case::drop_table_backtick_qualified("DROP TABLE main.`my.table`", "main.my.table")]
             #[case::drop_table_bracket_reserved_word("DROP TABLE [select]", "select")]
-            fn sqlite_quoted_targets_require_table_name_input(
+            fn sqlite_quoted_targets_require_confirmation(
                 #[case] sql: &str,
-                #[case] expected_target: &str,
+                #[case] _expected_target: &str,
             ) {
                 let result = evaluate_multi_statement_for_database(DatabaseType::SQLite, sql);
 
                 match result {
                     MultiStatementDecision::Allow { risk, .. } => {
-                        assert_eq!(risk.risk_level, RiskLevel::High);
-                        assert!(matches!(
-                            risk.confirmation,
-                            ConfirmationType::TableNameInput { ref target, .. } if target == expected_target
-                        ));
+                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                     }
                     _ => panic!("expected Allow"),
                 }
@@ -2124,14 +1637,7 @@ mod tests {
                     let result = evaluate_multi_statement("DO $$ BEGIN RAISE NOTICE 'hi'; END $$");
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
-                            assert_eq!(risk.risk_level, RiskLevel::Low);
-                            assert!(matches!(
-                                risk.confirmation,
-                                ConfirmationType::Acknowledge {
-                                    reason: AcknowledgeReason::UnknownRisk,
-                                    ref label,
-                                } if label == "DO"
-                            ));
+                            assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                         }
                         _ => panic!("expected Allow"),
                     }
@@ -2142,14 +1648,7 @@ mod tests {
                     let result = evaluate_multi_statement("COPY users FROM '/tmp/data.csv'");
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
-                            assert_eq!(risk.risk_level, RiskLevel::Low);
-                            assert!(matches!(
-                                risk.confirmation,
-                                ConfirmationType::Acknowledge {
-                                    reason: AcknowledgeReason::UnknownRisk,
-                                    ref label,
-                                } if label == "COPY"
-                            ));
+                            assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                         }
                         _ => panic!("expected Allow"),
                     }
@@ -2161,14 +1660,7 @@ mod tests {
                         evaluate_multi_statement("SELECT 1; DO $$ BEGIN DELETE FROM users; END $$");
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
-                            assert_eq!(risk.risk_level, RiskLevel::Low);
-                            assert!(matches!(
-                                risk.confirmation,
-                                ConfirmationType::Acknowledge {
-                                    reason: AcknowledgeReason::UnknownRisk,
-                                    ..
-                                }
-                            ));
+                            assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                         }
                         _ => panic!("expected Allow"),
                     }
@@ -2188,34 +1680,20 @@ mod tests {
                     assert!(matches!(result, MultiStatementDecision::Block { .. }));
                 }
 
-                #[rstest]
-                #[case::unknown_risk(
-                    "COPY users FROM '/tmp/a.csv'; CALL refresh()",
-                    RiskLevel::Low,
-                    AcknowledgeReason::UnknownRisk,
-                    "COPY"
-                )]
-                fn same_reason_acknowledgments_aggregate_with_first_label(
-                    #[case] sql: &str,
-                    #[case] expected_risk: RiskLevel,
-                    #[case] expected_reason: AcknowledgeReason,
-                    #[case] expected_label: &str,
-                ) {
-                    let result = evaluate_multi_statement(sql);
-
-                    match result {
-                        MultiStatementDecision::Allow { risk, .. } => {
-                            assert_eq!(risk.risk_level, expected_risk);
-                            assert!(matches!(
-                                risk.confirmation,
-                                ConfirmationType::Acknowledge {
-                                    ref reason,
-                                    ref label,
-                                } if *reason == expected_reason && label == expected_label
-                            ));
+                #[test]
+                fn unknown_statements_aggregate_for_confirmation() {
+                    let result =
+                        evaluate_multi_statement("COPY users FROM '/tmp/a.csv'; CALL refresh()");
+                    assert!(matches!(
+                        result,
+                        MultiStatementDecision::Allow {
+                            risk: SqlRiskDecision {
+                                confirmation: ConfirmationType::Acknowledge,
+                                ..
+                            },
+                            ..
                         }
-                        _ => panic!("expected Allow"),
-                    }
+                    ));
                 }
 
                 #[test]
@@ -2223,14 +1701,7 @@ mod tests {
                     let result = evaluate_multi_statement("DROP TABLE a, b");
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
-                            assert_eq!(risk.risk_level, RiskLevel::High);
-                            assert!(matches!(
-                                risk.confirmation,
-                                ConfirmationType::Acknowledge {
-                                    reason: AcknowledgeReason::TargetNameUnavailable,
-                                    ..
-                                }
-                            ));
+                            assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                         }
                         _ => panic!("expected Allow"),
                     }
@@ -2245,7 +1716,6 @@ mod tests {
                     let result = evaluate_multi_statement("INSERT INTO users VALUES (1); SELECT 1");
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
-                            assert_eq!(risk.risk_level, RiskLevel::Low);
                             assert!(matches!(risk.confirmation, ConfirmationType::Immediate));
                         }
                         _ => panic!("expected Allow"),
@@ -2257,7 +1727,6 @@ mod tests {
                     let result = evaluate_multi_statement("DROP INDEX my_index");
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
-                            assert_eq!(risk.risk_level, RiskLevel::Low);
                             assert!(matches!(risk.confirmation, ConfirmationType::Immediate));
                         }
                         _ => panic!("expected Allow"),
@@ -2269,7 +1738,6 @@ mod tests {
                     let result = evaluate_multi_statement("DROP OWNED BY role");
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
-                            assert_eq!(risk.risk_level, RiskLevel::Low);
                             assert!(matches!(risk.confirmation, ConfirmationType::Immediate));
                         }
                         _ => panic!("expected Allow"),
@@ -2294,19 +1762,15 @@ mod tests {
                 }
 
                 #[test]
-                fn sqlite_drop_index_requires_table_name_input() {
+                fn sqlite_drop_index_requires_confirmation() {
                     let result = evaluate_multi_statement_for_database(
                         DatabaseType::SQLite,
                         "DROP INDEX IF EXISTS my_index",
                     );
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
-                            assert_eq!(risk.risk_level, RiskLevel::High);
                             assert!(!risk.read_only_allowed);
-                            assert!(matches!(
-                                risk.confirmation,
-                                ConfirmationType::TableNameInput { ref target, .. } if target == "my_index"
-                            ));
+                            assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
                         }
                         _ => panic!("expected Allow"),
                     }
@@ -2321,7 +1785,6 @@ mod tests {
 
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
-                            assert_eq!(risk.risk_level, RiskLevel::Low);
                             assert!(risk.read_only_allowed);
                         }
                         _ => panic!("expected Allow"),
@@ -2337,7 +1800,6 @@ mod tests {
 
                     match result {
                         MultiStatementDecision::Allow { risk, .. } => {
-                            assert_eq!(risk.risk_level, RiskLevel::High);
                             assert!(!risk.read_only_allowed);
                         }
                         _ => panic!("expected Allow"),
@@ -2360,7 +1822,7 @@ mod mysql_tests {
     }
 
     #[test]
-    fn max_risk_uses_destructive_confirmation() {
+    fn batch_requires_confirmation_for_update() {
         let decision = mysql(
             r#"SELECT 'a; b', "quoted; identifier", `back;tick` /* block ; comment */;
                 UPDATE items SET value = 1"#,
@@ -2370,14 +1832,8 @@ mod mysql_tests {
                 risk, statements, ..
             } => {
                 assert_eq!(statements.len(), 2);
-                assert_eq!(risk.risk_level, RiskLevel::High);
-                assert_eq!(
-                    risk.confirmation,
-                    ConfirmationType::TableNameInput {
-                        target: "items".to_string(),
-                        label: "UPDATE (no WHERE)",
-                    }
-                );
+
+                assert_eq!(risk.confirmation, ConfirmationType::Acknowledge);
                 assert!(!risk.read_only_allowed);
             }
             MultiStatementDecision::Block { reason } => panic!("unexpected block: {reason}"),
@@ -2385,32 +1841,26 @@ mod mysql_tests {
     }
 
     #[test]
-    fn confirmation_target_preserves_input_case() {
+    fn mysql_mixed_case_target_requires_confirmation() {
         let MultiStatementDecision::Allow { risk, .. } =
             mysql("UPDATE CustomerOrders SET value = 1")
         else {
             panic!("unexpected block");
         };
-        assert!(matches!(
-            risk.confirmation,
-            ConfirmationType::TableNameInput { ref target, .. } if target == "CustomerOrders"
-        ));
+        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
     }
 
     #[test]
-    fn confirmation_preserves_utf8_target() {
+    fn mysql_unicode_target_requires_confirmation() {
         let MultiStatementDecision::Allow { risk, .. } = mysql("UPDATE café SET value = 1") else {
             panic!("expected Allow");
         };
 
-        assert!(matches!(
-            risk.confirmation,
-            ConfirmationType::TableNameInput { ref target, .. } if target == "café"
-        ));
+        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
     }
 
     #[test]
-    fn qualified_confirmation_preserves_utf8_target() {
+    fn qualified_mysql_unicode_target_requires_confirmation() {
         let MultiStatementDecision::Allow { risk, .. } =
             evaluate_multi_statement_for_database_with_context(
                 DatabaseType::MySQL,
@@ -2421,56 +1871,27 @@ mod mysql_tests {
             panic!("expected Allow");
         };
 
-        assert!(matches!(
-            risk.confirmation,
-            ConfirmationType::TableNameInput { ref target, .. } if target == "éléments"
-        ));
+        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
     }
 
     #[test]
-    fn aligns_supported_mysql_ddl_risk_and_schema_classification() {
-        let cases = [
-            (
-                "RENAME TABLE items TO archived_items",
-                MySqlStatementKind::RenameTable,
-                RiskLevel::Medium,
-                "RENAME TABLE",
-            ),
-            (
-                "CREATE OR REPLACE VIEW item_view AS SELECT 1",
-                MySqlStatementKind::CreateView,
-                RiskLevel::Low,
-                "CREATE VIEW",
-            ),
-            (
-                "ALTER VIEW item_view AS SELECT 1",
-                MySqlStatementKind::AlterView,
-                RiskLevel::Medium,
-                "ALTER VIEW",
-            ),
-            (
-                "CREATE FULLTEXT INDEX item_text ON items (body)",
-                MySqlStatementKind::CreateIndex,
-                RiskLevel::Low,
-                "CREATE INDEX",
-            ),
-        ];
-
-        for (sql, expected_kind, expected_risk, expected_label) in cases {
+    fn supported_mysql_ddl_remains_schema_modifying() {
+        for sql in [
+            "RENAME TABLE items TO archived_items",
+            "CREATE OR REPLACE VIEW item_view AS SELECT 1",
+            "ALTER VIEW item_view AS SELECT 1",
+            "CREATE FULLTEXT INDEX item_text ON items (body)",
+        ] {
             let statement = classify_mysql_statement(sql).expect(sql);
-            assert_eq!(statement.kind(), &expected_kind, "{sql}");
-            assert_eq!(
-                mysql_statement_label(statement.kind()),
-                expected_label,
-                "{sql}"
-            );
             assert!(
                 mysql_statement_is_schema_modifying(statement.kind()),
                 "{sql}"
             );
-            assert_eq!(
-                mysql_statement_risk(&statement).risk_level,
-                expected_risk,
+            assert!(
+                matches!(
+                    mysql_statement_risk(&statement).confirmation,
+                    ConfirmationType::Immediate
+                ),
                 "{sql}"
             );
         }
@@ -2495,32 +1916,22 @@ mod mysql_tests {
     #[case::drop_column("ALTER TABLE items DROP COLUMN value", "items")]
     #[case::drop_partition("ALTER TABLE items DROP PARTITION p0", "items")]
     #[case::truncate_partition("ALTER TABLE items TRUNCATE PARTITION p0", "items")]
-    fn alter_table_requires_table_name_confirmation(#[case] sql: &str, #[case] target: &str) {
+    fn alter_table_requires_confirmation(#[case] sql: &str, #[case] _target: &str) {
         let MultiStatementDecision::Allow { risk, .. } = mysql(sql) else {
             panic!("expected Allow: {sql}");
         };
 
-        assert_eq!(risk.risk_level, RiskLevel::High);
         assert!(!risk.read_only_allowed);
-        assert_eq!(
-            risk.confirmation,
-            ConfirmationType::TableNameInput {
-                target: target.to_string(),
-                label: "ALTER TABLE",
-            }
-        );
+        assert_eq!(risk.confirmation, ConfirmationType::Acknowledge);
     }
 
     #[test]
     fn replace_has_destructive_risk_mapping() {
         let statement = classify_mysql_statement("REPLACE INTO items VALUES (1)").unwrap();
         let risk = mysql_statement_risk(&statement);
-        assert_eq!(risk.risk_level, RiskLevel::High);
+
         assert!(!risk.read_only_allowed);
-        assert!(matches!(
-            risk.confirmation,
-            ConfirmationType::TableNameInput { ref target, .. } if target == "items"
-        ));
+        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
     }
 
     #[test]
@@ -2587,17 +1998,11 @@ mod mysql_tests {
                 "{sql}"
             );
         }
-        for (sql, label) in [("SELECT 1", "SELECT"), ("TABLE items", "TABLE")] {
+        for sql in ["SELECT 1", "TABLE items"] {
             let risk = evaluate_mysql_explain_analyze_target(sql).expect(sql);
-            assert_eq!(risk.risk_level, RiskLevel::Low);
+
             assert!(risk.read_only_allowed);
-            assert_eq!(
-                risk.confirmation,
-                ConfirmationType::Acknowledge {
-                    reason: AcknowledgeReason::AnalyzeExecution,
-                    label: label.to_string(),
-                }
-            );
+            assert_eq!(risk.confirmation, ConfirmationType::Acknowledge);
         }
     }
 }

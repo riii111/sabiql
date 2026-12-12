@@ -18,10 +18,8 @@ fn make_update_preview_with_key(diff: Vec<ColumnDiff>, sql: String, id: &str) ->
         },
         diff,
         guardrail: GuardrailDecision {
-            risk_level: RiskLevel::Low,
             blocked: false,
             reason: None,
-            target_summary: None,
         },
     }
 }
@@ -124,10 +122,8 @@ fn confirm_dialog_delete_preview_low_risk() {
         },
         diff: vec![],
         guardrail: GuardrailDecision {
-            risk_level: RiskLevel::Low,
             blocked: false,
             reason: None,
-            target_summary: None,
         },
     });
     open_write_confirm(&mut state, "Confirm DELETE: users", &sql);

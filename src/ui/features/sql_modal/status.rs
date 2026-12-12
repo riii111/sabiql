@@ -42,7 +42,7 @@ pub(super) fn status_height(state: &AppState, width: u16) -> u16 {
 
 pub(super) fn render_status(frame: &mut Frame, area: Rect, state: &AppState, theme: &ThemePalette) {
     if let SqlModalStatus::Confirming(_) = state.sql_modal.status() {
-        render_confirming_risk_status(
+        render_confirmation_status(
             frame,
             area,
             state.sql_modal.confirmation_reason(),
@@ -150,7 +150,7 @@ pub(super) fn render_status(frame: &mut Frame, area: Rect, state: &AppState, the
     );
 }
 
-fn render_confirming_risk_status(
+fn render_confirmation_status(
     frame: &mut Frame,
     area: Rect,
     reason: ConfirmationReason,

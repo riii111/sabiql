@@ -412,7 +412,7 @@ mod tests {
         mod confirm {
             use super::*;
             use crate::policy::write::write_guardrails::{
-                GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
+                GuardrailDecision, TargetSummary, WriteOperation, WritePreview,
             };
 
             #[test]
@@ -453,10 +453,8 @@ mod tests {
                     },
                     diff: vec![],
                     guardrail: GuardrailDecision {
-                        risk_level: RiskLevel::Low,
                         blocked: false,
                         reason: None,
-                        target_summary: None,
                     },
                 });
                 state.confirm_dialog.open(
@@ -522,10 +520,8 @@ mod tests {
                     },
                     diff: vec![],
                     guardrail: GuardrailDecision {
-                        risk_level: RiskLevel::High,
                         blocked: true,
                         reason: Some("too risky".to_string()),
-                        target_summary: None,
                     },
                 });
                 state.query.set_delete_refresh_target(0, None, 1);
@@ -731,7 +727,7 @@ mod tests {
         mod cancel {
             use super::*;
             use crate::policy::write::write_guardrails::{
-                GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
+                GuardrailDecision, TargetSummary, WriteOperation, WritePreview,
             };
 
             #[test]
@@ -770,10 +766,8 @@ mod tests {
                     },
                     diff: vec![],
                     guardrail: GuardrailDecision {
-                        risk_level: RiskLevel::Low,
                         blocked: false,
                         reason: None,
-                        target_summary: None,
                     },
                 });
                 state.confirm_dialog.open(

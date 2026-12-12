@@ -2136,7 +2136,7 @@ mod tests {
         use crate::model::browse::query_execution::PostDeleteRowSelection;
         use crate::model::shared::confirm_dialog::ConfirmIntent;
         use crate::policy::write::write_guardrails::{
-            GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
+            GuardrailDecision, TargetSummary, WriteOperation, WritePreview,
         };
         use crate::update::action::WriteOutcome;
 
@@ -2189,10 +2189,8 @@ mod tests {
                 },
                 diff: vec![],
                 guardrail: GuardrailDecision {
-                    risk_level: RiskLevel::Low,
                     blocked: false,
                     reason: None,
-                    target_summary: None,
                 },
             });
             state.query.set_delete_refresh_target(0, Some(499), 1);
@@ -2261,10 +2259,8 @@ mod tests {
                 },
                 diff: vec![],
                 guardrail: GuardrailDecision {
-                    risk_level: RiskLevel::Low,
                     blocked: false,
                     reason: None,
-                    target_summary: None,
                 },
             });
             state.confirm_dialog.open(

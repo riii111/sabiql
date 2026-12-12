@@ -447,10 +447,8 @@ mod tests {
             },
             diff: vec![],
             guardrail: GuardrailDecision {
-                risk_level: RiskLevel::Low,
                 blocked: false,
                 reason: None,
-                target_summary: None,
             },
         }
     }
