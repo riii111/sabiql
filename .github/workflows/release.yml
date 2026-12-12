@@ -171,7 +171,7 @@ jobs:
           wait_for_crate() (
             # Run outside the workspace so a local package cannot satisfy the lookup.
             cd "$RUNNER_TEMP"
-            for delay in 0 2 4 8; do
+            for delay in 0 2 4 8 16 30; do
               sleep "$delay"
               if cargo info --registry crates-io "$1" > /dev/null; then
                 return 0
