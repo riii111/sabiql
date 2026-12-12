@@ -2,7 +2,7 @@
 source: src/tests/render_snapshots/overlays.rs
 expression: output
 ---
-╭ SQL ── ⚠ UNKNOWN RISK ───────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╭ SQL ── ⚠ CONFIRM ────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ DO $$ BEGIN DELETE FROM users; END $$                                                                                            │
 │                                                                                                                                  │
 │                                                                                                                                  │
@@ -29,7 +29,7 @@ expression: output
 │                                                                                                                                  │
 │                                                                                                                                  │
 │ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
-│ ⚠ UNKNOWN RISK  DO                                                                                                               │
-│ sabiql can't assess this statement's risk                                                                                        │
+│ ⚠ The effects are unknown; review the SQL before executing.                                                                      │
+│                                                                                                                                  │
 │                                                                                                                                  │
 ╰ Enter: Execute │ Esc: Back ──────────────────────────────────────────────────────────────────────────────────────────────────────╯

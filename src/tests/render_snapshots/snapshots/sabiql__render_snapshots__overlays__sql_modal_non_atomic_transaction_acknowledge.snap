@@ -2,7 +2,7 @@
 source: src/tests/render_snapshots/overlays.rs
 expression: output
 ---
-╭ SQL ── ⚠ NON-ATOMIC ─────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+╭ SQL ── ⚠ CONFIRM ────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ PRAGMA foreign_keys = OFF; CREATE TABLE users(id INTEGER)                                                                        │
 │                                                                                                                                  │
 │                                                                                                                                  │
@@ -29,7 +29,7 @@ expression: output
 │                                                                                                                                  │
 │                                                                                                                                  │
 │ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
-│ ⚠ NON-ATOMIC  SQLite transaction                                                                                                 │
-│ SQLite must run this script without an automatic transaction                                                                     │
+│ ⚠ Some changes may remain if the script fails.                                                                                   │
+│                                                                                                                                  │
 │                                                                                                                                  │
 ╰ Enter: Execute │ Esc: Back ──────────────────────────────────────────────────────────────────────────────────────────────────────╯

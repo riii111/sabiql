@@ -1,4 +1,5 @@
 mod compare;
+mod confirmation;
 mod explain;
 mod plan_highlight;
 
@@ -15,7 +16,6 @@ use crate::app::model::app_state::AppState;
 use crate::app::model::shared::engine_feature_profile::EngineFeatureProfile;
 use crate::app::model::shared::render_output::{ExplainLayout, ModalTab, PaneArea};
 use crate::app::model::sql_editor::modal::{SQL_MODAL_HEIGHT_PERCENT, SqlModalStatus, SqlModalTab};
-use crate::app::policy::write::sql_risk::AcknowledgeReason;
 use crate::app::update::input::keymap::{
     HintSurface, KeyContext, sql_confirmation_hints, sql_edit_hints, sql_view_hints,
 };
@@ -52,11 +52,8 @@ impl SqlModal {
 
         let (_, inner) = if is_confirming {
             match state.sql_modal.status() {
-                SqlModalStatus::ConfirmingHigh { decision, .. } => {
-                    let title = format!(
-                        " SQL \u{2500}\u{2500} \u{26a0} {} ",
-                        decision.risk_level.as_str()
-                    );
+                SqlModalStatus::ConfirmingHigh { .. } => {
+                    let title = " SQL \u{2500}\u{2500} \u{26a0} CONFIRM ";
                     let footer = FooterHintBar::new(
                         confirmation_hints
                             .iter()
@@ -66,41 +63,21 @@ impl SqlModal {
                         frame,
                         Constraint::Percentage(80),
                         Constraint::Percentage(SQL_MODAL_HEIGHT_PERCENT),
-                        &title,
+                        title,
                         footer,
                         theme.semantic.status.error,
                         theme,
                     )
                 }
-                SqlModalStatus::ConfirmingRisk { reason, .. } => {
-                    let (title, border_color) = match reason {
-                        AcknowledgeReason::UnknownRisk => (
-                            " SQL \u{2500}\u{2500} \u{26a0} UNKNOWN RISK ",
-                            theme.semantic.status.warning,
-                        ),
-                        AcknowledgeReason::TargetNameUnavailable => (
-                            " SQL \u{2500}\u{2500} \u{26a0} HIGH ",
-                            theme.semantic.status.error,
-                        ),
-                        AcknowledgeReason::NonAtomicTransaction => (
-                            " SQL \u{2500}\u{2500} \u{26a0} NON-ATOMIC ",
-                            theme.semantic.status.warning,
-                        ),
-                        AcknowledgeReason::AnalyzeExecution => (
-                            " SQL \u{2500}\u{2500} \u{26a0} LOW RISK ",
-                            theme.semantic.status.warning,
-                        ),
-                    };
-                    render_modal_with_border_color(
-                        frame,
-                        Constraint::Percentage(80),
-                        Constraint::Percentage(SQL_MODAL_HEIGHT_PERCENT),
-                        title,
-                        FooterHintBar::new(confirmation_hints.iter()),
-                        border_color,
-                        theme,
-                    )
-                }
+                SqlModalStatus::ConfirmingRisk { .. } => render_modal_with_border_color(
+                    frame,
+                    Constraint::Percentage(80),
+                    Constraint::Percentage(SQL_MODAL_HEIGHT_PERCENT),
+                    " SQL \u{2500}\u{2500} \u{26a0} CONFIRM ",
+                    FooterHintBar::new(confirmation_hints.iter()),
+                    theme.semantic.status.warning,
+                    theme,
+                ),
                 _ => unreachable!(),
             }
         } else {

@@ -6,7 +6,7 @@ use ratatui::style::Modifier;
 use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::settings::KeymapPreset;
 use sabiql_app::model::shared::text_input::TextEdit;
-use sabiql_app::policy::write::sql_risk::AcknowledgeReason;
+use sabiql_app::policy::write::sql_risk::{AcknowledgeReason, ConfirmationReason};
 use sabiql_app::update::action::ScrollDirection;
 use sabiql_app::update::input::keymap::KeyContext;
 use sabiql_domain::query_history::{QueryHistoryEntry, QueryResultStatus};
@@ -147,6 +147,9 @@ fn sql_modal_unknown_risk_acknowledge() {
     state
         .sql_modal
         .begin_confirming_risk(AcknowledgeReason::UnknownRisk, "DO".to_string());
+    state
+        .sql_modal
+        .set_confirmation_reason(ConfirmationReason::UnknownEffect);
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -166,6 +169,9 @@ fn sql_modal_high_risk_without_target_acknowledge() {
     state
         .sql_modal
         .begin_confirming_risk(AcknowledgeReason::TargetNameUnavailable, "DROP".to_string());
+    state
+        .sql_modal
+        .set_confirmation_reason(ConfirmationReason::DropTable);
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -186,6 +192,9 @@ fn sql_modal_non_atomic_transaction_acknowledge() {
         AcknowledgeReason::NonAtomicTransaction,
         "SQLite transaction".to_string(),
     );
+    state
+        .sql_modal
+        .set_confirmation_reason(ConfirmationReason::NonAtomic);
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -202,6 +211,9 @@ fn sql_modal_analyze_unknown_risk_acknowledge() {
         "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE".to_string(),
         AcknowledgeReason::UnknownRisk,
     );
+    state
+        .sql_modal
+        .set_confirmation_reason(ConfirmationReason::UnknownEffect);
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -218,6 +230,9 @@ fn sql_modal_analyze_read_only_acknowledge() {
         "SELECT * FROM users".to_string(),
         AcknowledgeReason::AnalyzeExecution,
     );
+    state
+        .sql_modal
+        .set_confirmation_reason(ConfirmationReason::Analyze);
 
     let output = render_modal_to_string(&mut terminal, &mut state);
 
@@ -447,6 +462,9 @@ fn sql_modal_confirming_high_matched() {
         },
         "users".to_string(),
     );
+    state
+        .sql_modal
+        .set_confirmation_reason(ConfirmationReason::DropTable);
     *state.sql_modal.confirming_high_input_mut().unwrap() = input;
 
     let output = render_modal_to_string(&mut terminal, &mut state);
@@ -473,6 +491,9 @@ fn sql_modal_confirming_high_unmatched() {
         },
         "users".to_string(),
     );
+    state
+        .sql_modal
+        .set_confirmation_reason(ConfirmationReason::DropTable);
     *state.sql_modal.confirming_high_input_mut().unwrap() = input;
 
     let output = render_modal_to_string(&mut terminal, &mut state);

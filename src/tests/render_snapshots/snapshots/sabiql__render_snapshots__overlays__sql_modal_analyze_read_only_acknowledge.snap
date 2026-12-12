@@ -8,11 +8,11 @@ expression: output
 │                                                                                                                                  │
 │  ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  │
 │                                                                                                                                  │
-│  This read-only statement will be executed.                                                                                      │
-│  EXPLAIN ANALYZE will run it and may take time.                                                                                  │
-│  Risk: LOW                                                                                                                       │
+│  EXPLAIN ANALYZE executes the statement.                                                                                         │
 │                                                                                                                                  │
 │   SELECT * FROM users                                                                                                            │
+│                                                                                                                                  │
+│                                                                                                                                  │
 │                                                                                                                                  │
 │                                                                                                                                  │
 │                                                                                                                                  │

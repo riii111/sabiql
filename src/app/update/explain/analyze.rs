@@ -66,6 +66,9 @@ pub(in crate::update) fn explain_analyze_request(
     }
 
     state.explain.confirm_scroll_offset.set(0);
+    state
+        .sql_modal
+        .set_confirmation_reason(risk.confirmation_reason);
 
     match risk.confirmation {
         ConfirmationType::TableNameInput { target, .. } => {

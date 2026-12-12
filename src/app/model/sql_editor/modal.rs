@@ -5,7 +5,7 @@ use crate::domain::{CommandTag, DatabaseDiagnostic, DatabaseType};
 use crate::model::shared::multi_line_input::MultiLineInputState;
 use crate::model::shared::text_input::TextInputState;
 use crate::policy::sql::lexer::{SqlLexer, SqlSyntaxToken};
-use crate::policy::write::sql_risk::AcknowledgeReason;
+use crate::policy::write::sql_risk::{AcknowledgeReason, ConfirmationReason};
 use crate::policy::write::write_guardrails::AdhocRiskDecision;
 
 use super::completion::{CompletionCandidate, CompletionState};
@@ -89,11 +89,19 @@ pub struct SqlModalContext {
     pub(crate) status: SqlModalStatus,
     pub(crate) completion: CompletionState,
     pub(crate) completion_debounce: Option<Instant>,
+    confirmation_reason: ConfirmationReason,
     active_tab: SqlModalTab,
     highlight_tokens: RefCell<Option<SqlHighlightTokenCache>>,
 }
 
 impl SqlModalContext {
+    pub fn confirmation_reason(&self) -> ConfirmationReason {
+        self.confirmation_reason
+    }
+
+    pub fn set_confirmation_reason(&mut self, reason: ConfirmationReason) {
+        self.confirmation_reason = reason;
+    }
     pub fn editor(&self) -> &MultiLineInputState {
         &self.editor
     }

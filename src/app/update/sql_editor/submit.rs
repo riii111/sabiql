@@ -70,6 +70,9 @@ fn handle_allowed_query(
         return vec![];
     }
 
+    state
+        .sql_modal
+        .set_confirmation_reason(risk.confirmation_reason);
     match risk.confirmation {
         ConfirmationType::Immediate => start_adhoc_if_connected(state, query, now),
         ConfirmationType::Acknowledge { reason, label } => {

@@ -17,9 +17,78 @@ use crate::domain::{
     },
 };
 use crate::policy::sql::statement_classifier::{
-    StatementKind, classify, collect_top_level_tokens, drop_subtype, extract_target_name,
-    first_keyword, skip_dollar_quoted_string, statement_after_leading_ctes, unquote_simple,
+    StatementKind, classify, collect_top_level_tokens, drop_subtype,
+    executed_data_modifying_cte_kind, extract_target_name, first_keyword,
+    skip_dollar_quoted_string, statement_after_leading_ctes, unquote_simple,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConfirmationReason {
+    UpdateAllRows,
+    DeleteAllRows,
+    MissingWhere,
+    DropTable,
+    DropObject,
+    Truncate,
+    Replace,
+    AlterTable,
+    NonAtomic,
+    Analyze,
+    UnknownEffect,
+    #[default]
+    Review,
+}
+
+fn confirmation_reason(sql: &str) -> ConfirmationReason {
+    if executed_data_modifying_cte_kind(sql).is_some() {
+        return ConfirmationReason::UnknownEffect;
+    }
+    let statement = statement_after_leading_ctes(sql);
+    let tokens = top_level_token_lowers(statement);
+    let range_may_be_limited = |extra: &[&str]| {
+        tokens.iter().any(|token| {
+            matches!(token.as_str(), "limit" | "join" | "partition")
+                || extra.contains(&token.as_str())
+        })
+    };
+    match (tokens.first().map(String::as_str), classify(statement)) {
+        (Some("update"), StatementKind::Update { has_where: false }) => {
+            if range_may_be_limited(&["from"]) {
+                ConfirmationReason::MissingWhere
+            } else {
+                ConfirmationReason::UpdateAllRows
+            }
+        }
+        (Some("delete"), StatementKind::Delete { has_where: false }) => {
+            if tokens.get(1).is_none_or(|token| token != "from") || range_may_be_limited(&["using"])
+            {
+                ConfirmationReason::MissingWhere
+            } else {
+                ConfirmationReason::DeleteAllRows
+            }
+        }
+        (Some("drop"), _) => match drop_subtype(statement).as_deref() {
+            Some("table") => ConfirmationReason::DropTable,
+            Some("temporary") if tokens.get(2).is_some_and(|token| token == "table") => {
+                ConfirmationReason::DropTable
+            }
+            Some(_) => ConfirmationReason::DropObject,
+            None => ConfirmationReason::UnknownEffect,
+        },
+        (Some("truncate"), _) => ConfirmationReason::Truncate,
+        (Some("replace"), _) => ConfirmationReason::Replace,
+        (Some("insert"), _)
+            if tokens.get(1).is_some_and(|t| t == "or")
+                && tokens.get(2).is_some_and(|t| t == "replace") =>
+        {
+            ConfirmationReason::Replace
+        }
+        (Some("alter"), _) if tokens.get(1).is_some_and(|t| t == "table") => {
+            ConfirmationReason::AlterTable
+        }
+        _ => ConfirmationReason::UnknownEffect,
+    }
+}
 
 // Why the statement cannot be confirmed via typed target name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +123,7 @@ pub enum ConfirmationType {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SqlRiskDecision {
     pub risk_level: RiskLevel,
+    pub confirmation_reason: ConfirmationReason,
     pub confirmation: ConfirmationType,
     pub read_only_allowed: bool,
 }
@@ -72,6 +142,7 @@ pub enum MultiStatementDecision<Statement = String> {
 fn mysql_table_name_input(statement: &MySqlStatement) -> SqlRiskDecision {
     match statement.target() {
         Some(target) => SqlRiskDecision {
+            confirmation_reason: ConfirmationReason::Review,
             risk_level: RiskLevel::High,
             confirmation: ConfirmationType::TableNameInput {
                 target: target.to_string(),
@@ -84,6 +155,12 @@ fn mysql_table_name_input(statement: &MySqlStatement) -> SqlRiskDecision {
 }
 
 fn mysql_statement_risk(statement: &MySqlStatement) -> SqlRiskDecision {
+    let mut decision = mysql_statement_risk_inner(statement);
+    decision.confirmation_reason = confirmation_reason(statement.sql());
+    decision
+}
+
+fn mysql_statement_risk_inner(statement: &MySqlStatement) -> SqlRiskDecision {
     match statement.kind() {
         MySqlStatementKind::Select
         | MySqlStatementKind::Table
@@ -106,6 +183,7 @@ fn mysql_statement_risk(statement: &MySqlStatement) -> SqlRiskDecision {
         | MySqlStatementKind::Delete { has_where: true }
         | MySqlStatementKind::RenameTable
         | MySqlStatementKind::AlterView => SqlRiskDecision {
+            confirmation_reason: ConfirmationReason::Review,
             risk_level: RiskLevel::Medium,
             confirmation: ConfirmationType::Immediate,
             read_only_allowed: false,
@@ -199,6 +277,11 @@ pub fn evaluate_mysql_multi_statement_with_lower_case_table_names(
     MultiStatementDecision::Allow {
         statements,
         risk: SqlRiskDecision {
+            confirmation_reason: if decisions.len() == 1 {
+                decisions[0].confirmation_reason
+            } else {
+                ConfirmationReason::Review
+            },
             risk_level: max_risk,
             confirmation,
             read_only_allowed,
@@ -284,6 +367,7 @@ fn contains_cli_meta_command(database_type: DatabaseType, sql: &str) -> bool {
 
 fn low_immediate(read_only_allowed: bool) -> SqlRiskDecision {
     SqlRiskDecision {
+        confirmation_reason: ConfirmationReason::Review,
         risk_level: RiskLevel::Low,
         confirmation: ConfirmationType::Immediate,
         read_only_allowed,
@@ -295,6 +379,7 @@ fn low_immediate(read_only_allowed: bool) -> SqlRiskDecision {
 // confirmation entirely.
 fn high_acknowledge(kind: &StatementKind) -> SqlRiskDecision {
     SqlRiskDecision {
+        confirmation_reason: ConfirmationReason::Review,
         risk_level: RiskLevel::High,
         confirmation: ConfirmationType::Acknowledge {
             reason: AcknowledgeReason::TargetNameUnavailable,
@@ -305,6 +390,16 @@ fn high_acknowledge(kind: &StatementKind) -> SqlRiskDecision {
 }
 
 pub fn evaluate_sql_risk_for_database(
+    database_type: DatabaseType,
+    kind: &StatementKind,
+    sql: &str,
+) -> SqlRiskDecision {
+    let mut decision = evaluate_sql_risk_for_database_inner(database_type, kind, sql);
+    decision.confirmation_reason = confirmation_reason(sql);
+    decision
+}
+
+fn evaluate_sql_risk_for_database_inner(
     database_type: DatabaseType,
     kind: &StatementKind,
     sql: &str,
@@ -325,6 +420,7 @@ pub fn evaluate_sql_risk_for_database(
                 return low_immediate(true);
             }
             SqlRiskDecision {
+                confirmation_reason: ConfirmationReason::Review,
                 risk_level: RiskLevel::Low,
                 confirmation: ConfirmationType::Acknowledge {
                     reason: AcknowledgeReason::UnknownRisk,
@@ -337,6 +433,7 @@ pub fn evaluate_sql_risk_for_database(
         StatementKind::Update { has_where: true }
         | StatementKind::Delete { has_where: true }
         | StatementKind::Alter => SqlRiskDecision {
+            confirmation_reason: ConfirmationReason::Review,
             risk_level: RiskLevel::Medium,
             confirmation: ConfirmationType::Immediate,
             read_only_allowed: false,
@@ -345,6 +442,7 @@ pub fn evaluate_sql_risk_for_database(
             if matches!(drop_subtype(sql).as_deref(), Some("table" | "database")) {
                 match extract_target_name(sql, kind) {
                     Some(name) => SqlRiskDecision {
+                        confirmation_reason: ConfirmationReason::Review,
                         risk_level: RiskLevel::High,
                         confirmation: ConfirmationType::TableNameInput {
                             target: name,
@@ -362,6 +460,7 @@ pub fn evaluate_sql_risk_for_database(
         | StatementKind::Delete { has_where: false }
         | StatementKind::Truncate => match extract_target_name(sql, kind) {
             Some(name) => SqlRiskDecision {
+                confirmation_reason: ConfirmationReason::Review,
                 risk_level: RiskLevel::High,
                 confirmation: ConfirmationType::TableNameInput {
                     target: name,
@@ -398,6 +497,7 @@ pub fn evaluate_mysql_explain_analyze_target(sql: &str) -> Option<SqlRiskDecisio
         reason: AcknowledgeReason::AnalyzeExecution,
         label: mysql_statement_label(statement.kind()).to_string(),
     };
+    risk.confirmation_reason = ConfirmationReason::Analyze;
     Some(risk)
 }
 
@@ -538,6 +638,13 @@ pub fn evaluate_multi_statement_for_database_with_context(
     MultiStatementDecision::Allow {
         statements,
         risk: SqlRiskDecision {
+            confirmation_reason: if transaction_policy.requires_acknowledgement() {
+                ConfirmationReason::NonAtomic
+            } else if decisions.len() == 1 {
+                decisions[0].confirmation_reason
+            } else {
+                ConfirmationReason::Review
+            },
             risk_level: max_risk,
             confirmation,
             read_only_allowed: decisions.iter().all(|d| d.read_only_allowed),
@@ -547,6 +654,7 @@ pub fn evaluate_multi_statement_for_database_with_context(
 
 fn high_acknowledge_label(label: &str) -> SqlRiskDecision {
     SqlRiskDecision {
+        confirmation_reason: ConfirmationReason::Review,
         risk_level: RiskLevel::High,
         confirmation: ConfirmationType::Acknowledge {
             reason: AcknowledgeReason::TargetNameUnavailable,
@@ -656,6 +764,7 @@ fn sqlite_drop_risk(sql: &str) -> Option<SqlRiskDecision> {
     let kind = StatementKind::Drop;
     Some(match extract_target_name(sql, &kind) {
         Some(target) => SqlRiskDecision {
+            confirmation_reason: ConfirmationReason::Review,
             risk_level: RiskLevel::High,
             confirmation: ConfirmationType::TableNameInput { target, label },
             read_only_allowed: false,
@@ -669,6 +778,7 @@ fn sqlite_pragma_risk(sql: &str) -> Option<SqlRiskDecision> {
         SqliteStatementClassification::ReadOnly => return Some(low_immediate(true)),
         SqliteStatementClassification::TransactionalWrite => {
             return Some(SqlRiskDecision {
+                confirmation_reason: ConfirmationReason::Review,
                 risk_level: RiskLevel::Medium,
                 confirmation: ConfirmationType::Immediate,
                 read_only_allowed: false,
@@ -694,6 +804,7 @@ fn sqlite_pragma_risk(sql: &str) -> Option<SqlRiskDecision> {
         && sqlite_foreign_keys_value_is_dangerous(value));
 
     Some(SqlRiskDecision {
+        confirmation_reason: ConfirmationReason::Review,
         risk_level: if dangerous {
             RiskLevel::High
         } else {
@@ -729,6 +840,7 @@ fn evaluate_sqlite_specific_risk(sql: &str) -> Option<SqlRiskDecision> {
             || Some(high_acknowledge_label("REPLACE")),
             |target| {
                 Some(SqlRiskDecision {
+                    confirmation_reason: ConfirmationReason::Review,
                     risk_level: RiskLevel::High,
                     confirmation: ConfirmationType::TableNameInput {
                         target,
@@ -747,6 +859,7 @@ fn evaluate_sqlite_specific_risk(sql: &str) -> Option<SqlRiskDecision> {
                 || Some(high_acknowledge_label("REPLACE")),
                 |target| {
                     Some(SqlRiskDecision {
+                        confirmation_reason: ConfirmationReason::Review,
                         risk_level: RiskLevel::High,
                         confirmation: ConfirmationType::TableNameInput {
                             target,
@@ -766,6 +879,75 @@ fn evaluate_sqlite_specific_risk(sql: &str) -> Option<SqlRiskDecision> {
 mod tests {
     use super::*;
     use rstest::rstest;
+
+    #[rstest]
+    #[case("DELETE FROM users -- WHERE id = 1", ConfirmationReason::DeleteAllRows)]
+    #[case(
+        "UPDATE users SET name = 'WHERE id = 1'",
+        ConfirmationReason::UpdateAllRows
+    )]
+    #[case(
+        "UPDATE users SET name = (SELECT name FROM other WHERE id = 1)",
+        ConfirmationReason::UpdateAllRows
+    )]
+    #[case(
+        "DELETE FROM users WHERE id IN (SELECT id FROM other)",
+        ConfirmationReason::UnknownEffect
+    )]
+    #[case("DELETE FROM users LIMIT 1", ConfirmationReason::MissingWhere)]
+    #[case(
+        "UPDATE users SET name = other.name FROM other",
+        ConfirmationReason::MissingWhere
+    )]
+    #[case("DELETE FROM users USING other", ConfirmationReason::MissingWhere)]
+    #[case(
+        "WITH removed AS (DELETE FROM users RETURNING *) SELECT * FROM removed",
+        ConfirmationReason::UnknownEffect
+    )]
+    #[case("DROP TABLE", ConfirmationReason::DropTable)]
+    #[case("DROP INDEX idx", ConfirmationReason::DropObject)]
+    #[case("TRUNCATE TABLE users", ConfirmationReason::Truncate)]
+    #[case("INSERT OR REPLACE INTO users VALUES (1)", ConfirmationReason::Replace)]
+    #[case(
+        "ALTER TABLE users ADD COLUMN name TEXT",
+        ConfirmationReason::AlterTable
+    )]
+    fn confirmation_reasons_describe_only_known_effects(
+        #[case] sql: &str,
+        #[case] expected: ConfirmationReason,
+    ) {
+        let decision = evaluate_sql_risk_for_database(DatabaseType::SQLite, &classify(sql), sql);
+        assert_eq!(decision.confirmation_reason, expected);
+    }
+
+    #[test]
+    fn mysql_confirmation_carries_statement_effect() {
+        let result = evaluate_mysql_multi_statement_with_lower_case_table_names(
+            "DELETE FROM users LIMIT 1",
+            Some("app"),
+            0,
+        );
+        let MultiStatementDecision::Allow { risk, .. } = result else {
+            panic!("statement should be accepted for confirmation");
+        };
+        assert!(matches!(
+            risk.confirmation,
+            ConfirmationType::TableNameInput { .. }
+        ));
+        assert_eq!(risk.confirmation_reason, ConfirmationReason::MissingWhere);
+    }
+
+    #[test]
+    fn non_atomic_script_reports_partial_changes() {
+        let result = evaluate_multi_statement_for_database(
+            DatabaseType::SQLite,
+            "PRAGMA foreign_keys = OFF; CREATE TABLE users(id INTEGER)",
+        );
+        let MultiStatementDecision::Allow { risk, .. } = result else {
+            panic!("script should be accepted for confirmation");
+        };
+        assert_eq!(risk.confirmation_reason, ConfirmationReason::NonAtomic);
+    }
 
     fn evaluate_sql_risk(kind: &StatementKind, sql: &str) -> SqlRiskDecision {
         evaluate_sql_risk_for_database(DatabaseType::PostgreSQL, kind, sql)
