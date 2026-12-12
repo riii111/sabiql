@@ -443,6 +443,22 @@ mod tests {
             fn delete_success_then_write_then_preview_completion_clears_selection() {
                 let mut state = test_fixtures::state_after_delete_success();
                 enter_confirm_dialog(&mut state, InputMode::CellEdit);
+                state.result_interaction.set_write_preview(WritePreview {
+                    operation: WriteOperation::Update,
+                    sql: "UPDATE t SET x=1".to_string(),
+                    target_summary: TargetSummary {
+                        schema: "public".to_string(),
+                        table: "t".to_string(),
+                        key_values: vec![],
+                    },
+                    diff: vec![],
+                    guardrail: GuardrailDecision {
+                        risk_level: RiskLevel::Low,
+                        blocked: false,
+                        reason: None,
+                        target_summary: None,
+                    },
+                });
                 state.confirm_dialog.open(
                     "",
                     "",

@@ -50,6 +50,13 @@ pub(in crate::update) fn confirm_dialog_confirm(state: &mut AppState, now: Insta
                 return vec![];
             }
             if let Some(endpoint) = state.session.endpoint().cloned() {
+                if state.result_interaction.pending_write_preview().is_none() {
+                    state.query.clear_delete_refresh_target();
+                    state
+                        .messages
+                        .set_error("Write preview is unavailable".to_string());
+                    return vec![];
+                }
                 let run_id = state.query.begin_non_preview_running(now);
                 vec![Effect::ExecuteWrite {
                     endpoint,

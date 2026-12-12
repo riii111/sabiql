@@ -15,7 +15,6 @@ use crate::policy::write::inline_cell_edit::build_inline_edited_value;
 use crate::policy::write::write_guardrails::{
     ColumnDiff, TargetSummary, WriteOperation, WritePreview, evaluate_guardrails,
 };
-use crate::policy::write::write_update::escape_preview_value;
 use crate::ports::outbound::DbOperationError;
 use crate::update::action::WriteOutcome;
 use crate::update::browse::query::{
@@ -140,40 +139,6 @@ fn build_update_preview(state: &AppState) -> Result<WritePreview, EditGuardrailE
         guardrail,
     };
     Ok(preview)
-}
-
-fn build_write_preview_fallback_message(preview: &WritePreview) -> String {
-    let mut lines = Vec::new();
-    if preview.guardrail.blocked {
-        lines.push(format!(
-            "Execution blocked: {}",
-            preview
-                .guardrail
-                .reason
-                .as_deref()
-                .unwrap_or("Write operation is unavailable")
-        ));
-    }
-    match preview.operation {
-        WriteOperation::Update => {
-            lines.push(preview.diff.first().map_or_else(
-                || "(no changes)".to_string(),
-                |d| {
-                    format!(
-                        "{}: \"{}\" -> \"{}\"",
-                        d.column,
-                        escape_preview_value(&d.before),
-                        escape_preview_value(&d.after)
-                    )
-                },
-            ));
-        }
-        WriteOperation::Delete => {
-            let target = preview.target_summary.format_compact();
-            lines.push(format!("Target: {target}"));
-        }
-    }
-    lines.join("\n")
 }
 
 pub(in crate::update) fn submit_cell_edit_write(state: &mut AppState) -> Vec<Effect> {
@@ -395,7 +360,7 @@ fn open_write_preview_confirm(state: &mut AppState, preview: &WritePreview) -> V
 
     state.confirm_dialog.open(
         title,
-        build_write_preview_fallback_message(preview),
+        "",
         ConfirmIntent::ExecuteWrite {
             sql: preview.sql.clone(),
             blocked: preview.guardrail.blocked,
@@ -425,30 +390,6 @@ mod tests {
     use crate::policy::write::write_guardrails::{
         GuardrailDecision, RiskLevel, TargetSummary, WriteOperation, WritePreview,
     };
-
-    #[test]
-    fn fallback_preview_shows_block_reason_without_risk_rating() {
-        let preview = WritePreview {
-            operation: WriteOperation::Delete,
-            sql: "DELETE FROM users WHERE id = 1".to_string(),
-            target_summary: TargetSummary {
-                schema: "public".to_string(),
-                table: "users".to_string(),
-                key_values: vec![("id".to_string(), QueryValue::text("1"))],
-            },
-            diff: vec![],
-            guardrail: GuardrailDecision {
-                risk_level: RiskLevel::High,
-                blocked: true,
-                reason: Some("Missing row identity".to_string()),
-                target_summary: None,
-            },
-        };
-        let message = build_write_preview_fallback_message(&preview);
-        assert!(message.contains("Execution blocked: Missing row identity"));
-        assert!(message.contains("Target:"));
-        assert!(!message.contains("Risk:"));
-    }
     use crate::ports::outbound::DbOperationError;
     use crate::update::action::Action;
     use crate::update::browse::query::tests::*;
@@ -1197,6 +1138,21 @@ mod tests {
                 }
                 other => panic!("expected ExecuteWrite intent, got {other:?}"),
             }
+        }
+
+        #[test]
+        fn missing_preview_cannot_execute_a_pending_write() {
+            let mut state = editable_state();
+            submit_write_preview(&mut state);
+            state.result_interaction.clear_write_preview();
+
+            let effects = route(&mut state, Action::ConfirmDialogConfirm, Instant::now());
+
+            assert!(effects.is_empty());
+            assert_eq!(
+                state.messages.last_error.as_deref(),
+                Some("Write preview is unavailable")
+            );
         }
 
         #[test]

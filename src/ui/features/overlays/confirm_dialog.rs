@@ -51,11 +51,15 @@ impl ConfirmDialog {
     ) -> ConfirmPreviewLayout {
         let dialog = &state.confirm_dialog;
         let hint = Self::hint_bar(state);
+        let message = if matches!(dialog.intent(), Some(ConfirmIntent::ExecuteWrite { .. })) {
+            "Write preview is unavailable. Cancel and try again."
+        } else {
+            dialog.message()
+        };
 
         let full_area = frame.area();
         let max_modal_width = full_area.width.saturating_sub(2).max(20);
-        let message_max_line = dialog
-            .message()
+        let message_max_line = message
             .lines()
             .map(|line| line.chars().count() as u16)
             .max()
@@ -67,7 +71,7 @@ impl ConfirmDialog {
         let modal_width = preferred_width.min(max_modal_width);
 
         let message_width = modal_width.saturating_sub(4).max(1);
-        let message_height = wrapped_line_count(dialog.message(), message_width);
+        let message_height = wrapped_line_count(message, message_width);
         let max_modal_height = full_area.height.saturating_sub(2).max(6);
         let modal_height = (message_height + 2).clamp(6, max_modal_height);
 
@@ -95,7 +99,7 @@ impl ConfirmDialog {
             };
 
         let inner = modal_inner.inner(Margin::new(1, 0));
-        let message_para = Paragraph::new(dialog.message().to_owned())
+        let message_para = Paragraph::new(message.to_owned())
             .style(Style::default().fg(theme.semantic.text.primary))
             .alignment(Alignment::Left)
             .wrap(Wrap { trim: false });

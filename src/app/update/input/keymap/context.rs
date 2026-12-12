@@ -1,6 +1,7 @@
 use crate::model::app_state::AppState;
 use crate::model::connection::list::is_service_selected;
 use crate::model::connection::setup::ConnectionField;
+use crate::model::shared::confirm_dialog::ConfirmIntent;
 use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::help::HelpMode;
 use crate::model::shared::input_mode::InputMode;
@@ -166,10 +167,13 @@ impl KeyContext {
                 editing: state.ui.help().mode() == HelpMode::EditingFilter,
             },
             InputMode::ConfirmDialog => Scope::Confirm {
-                blocked: state
-                    .result_interaction
-                    .pending_write_preview()
-                    .is_some_and(|preview| preview.guardrail.blocked),
+                blocked: match state.result_interaction.pending_write_preview() {
+                    Some(preview) => preview.guardrail.blocked,
+                    None => matches!(
+                        state.confirm_dialog.intent(),
+                        Some(ConfirmIntent::ExecuteWrite { .. })
+                    ),
+                },
             },
             InputMode::ConnectionSelector => Scope::ConnectionSelector {
                 service_selected: is_service_selected(
