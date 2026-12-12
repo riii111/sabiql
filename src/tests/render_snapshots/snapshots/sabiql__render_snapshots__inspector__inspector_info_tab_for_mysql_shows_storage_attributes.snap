@@ -2,53 +2,27 @@
 source: src/tests/render_snapshots/inspector.rs
 expression: output
 ---
-⌂ test_project ▸ My test_db ▸ -                                                                                                                       connected | app
-┌ [1] Explorer ─────────────────────────┐[Info]  Columns   Indexes   Foreign keys   Triggers   DDL
-│▸ ▦ users                              │┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  ▦ posts                              ││Comment: User accounts                                                                                                    │
-│  ▦ comments                           ││Rows:    ~100                                                                                                             │
-│                                       ││Table:   users                                                                                                            │
-│                                       ││Engine:  InnoDB                                                                                                           │
-│                                       ││Row format: Compressed                                                                                                    │
-│                                       ││Collation:  utf8mb4_bin                                                                                                   │
-│                                       ││Create options: partitioned                                                                                               │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       │└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-│                                       │┌ [3] Result ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                (select a table to preview)                                               │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-│                                       ││                                                                                                                          │
-└───────────────────────────────────────┘└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-^P:Tables  f:Focus  r:Reload  s:SQL  e:ER Diagram  c:Connections  ^R:Read-Only  ^O:History  Tab/⇧Tab:InsTabs  ?:Help  ,:Settings  F1:Palette  q:Quit
+[Info]  Columns   Indexes   Foreign keys   Triggers   DDL
+┌ [2] Inspector ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│Comment: User accounts                                                                                                    │
+│Rows:    ~100                                                                                                             │
+│Table:   users                                                                                                            │
+│Engine:  InnoDB                                                                                                           │
+│Row format: Compressed                                                                                                    │
+│Collation:  utf8mb4_bin                                                                                                   │
+│Create options: partitioned                                                                                               │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+│                                                                                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
