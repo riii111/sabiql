@@ -25,23 +25,7 @@ pub struct KeyContext {
     pub(super) pending_prefix: Option<Prefix>,
     label: &'static str,
     pub(super) is_sql_editing: bool,
-    pub(super) browse_pane: BrowsePane,
-    pub(super) browse_focused: bool,
-    pub(super) browse_read_only: bool,
-    pub(super) browse_csv_available: bool,
-    pub(super) browse_connection_error: bool,
-    pub(super) browse_inspector_ddl: bool,
-    pub(super) browse_staged_delete: bool,
-    pub(super) browse_draft: bool,
-    pub(super) browse_yank_pending: bool,
-    pub(super) browse_delete_pending: bool,
-    pub(super) browse_selected_row: bool,
-    pub(super) browse_selected_cell: bool,
-    pub(super) browse_connected: bool,
-    pub(super) browse_can_edit_cell: bool,
-    pub(super) browse_can_write: bool,
-    pub(super) browse_can_paginate: bool,
-    pub(super) browse_multiple_inspector_tabs: bool,
+    pub(super) browse: BrowseScope,
     pub(super) sql_confirmation: Option<SqlConfirmation>,
     pub(super) is_sql_confirmation_matched: bool,
     pub(super) is_sql_completion_visible: bool,
@@ -109,24 +93,24 @@ enum Scope {
     clippy::struct_excessive_bools,
     reason = "Browse bindings depend on independent state flags."
 )]
-struct BrowseScope {
-    focused: bool,
-    read_only: bool,
-    csv_available: bool,
-    pane: BrowsePane,
-    connection_error: bool,
-    inspector_ddl: bool,
-    staged_delete: bool,
-    draft: bool,
-    yank_pending: bool,
-    delete_pending: bool,
-    selected_row: bool,
-    selected_cell: bool,
-    connected: bool,
-    can_edit_cell: bool,
-    can_write: bool,
-    can_paginate: bool,
-    multiple_inspector_tabs: bool,
+pub(super) struct BrowseScope {
+    pub(super) focused: bool,
+    pub(super) read_only: bool,
+    pub(super) csv_available: bool,
+    pub(super) pane: BrowsePane,
+    pub(super) connection_error: bool,
+    pub(super) inspector_ddl: bool,
+    pub(super) staged_delete: bool,
+    pub(super) draft: bool,
+    pub(super) yank_pending: bool,
+    pub(super) delete_pending: bool,
+    pub(super) selected_row: bool,
+    pub(super) selected_cell: bool,
+    pub(super) connected: bool,
+    pub(super) can_edit_cell: bool,
+    pub(super) can_write: bool,
+    pub(super) can_paginate: bool,
+    pub(super) multiple_inspector_tabs: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -233,23 +217,6 @@ impl KeyContext {
         let history_available = !use_state || state.can_open_query_history();
         let json_searching = state.json_detail.search().is_active();
         let is_sql_editing = matches!(scope, Scope::SqlEditing { .. });
-        let browse_pane = browse.pane;
-        let browse_focused = browse.focused;
-        let browse_read_only = browse.read_only;
-        let browse_csv_available = browse.csv_available;
-        let browse_connection_error = browse.connection_error;
-        let browse_inspector_ddl = browse.inspector_ddl;
-        let browse_staged_delete = browse.staged_delete;
-        let browse_draft = browse.draft;
-        let browse_yank_pending = browse.yank_pending;
-        let browse_delete_pending = browse.delete_pending;
-        let browse_selected_row = browse.selected_row;
-        let browse_selected_cell = browse.selected_cell;
-        let browse_connected = browse.connected;
-        let browse_can_edit_cell = browse.can_edit_cell;
-        let browse_can_write = browse.can_write;
-        let browse_can_paginate = browse.can_paginate;
-        let browse_multiple_inspector_tabs = browse.multiple_inspector_tabs;
         let sql_confirmation = match scope {
             Scope::SqlConfirmation { kind, .. } => Some(kind),
             _ => None,
@@ -376,23 +343,7 @@ impl KeyContext {
             },
             label,
             is_sql_editing,
-            browse_pane,
-            browse_focused,
-            browse_read_only,
-            browse_csv_available,
-            browse_connection_error,
-            browse_inspector_ddl,
-            browse_staged_delete,
-            browse_draft,
-            browse_yank_pending,
-            browse_delete_pending,
-            browse_selected_row,
-            browse_selected_cell,
-            browse_connected,
-            browse_can_edit_cell,
-            browse_can_write,
-            browse_can_paginate,
-            browse_multiple_inspector_tabs,
+            browse,
             sql_confirmation,
             is_sql_confirmation_matched,
             is_sql_completion_visible,

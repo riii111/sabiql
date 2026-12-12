@@ -8,326 +8,195 @@ use crate::ports::inbound::{Key, KeyCombo};
 use crate::update::action::{Action, ModalKind};
 
 use super::context::BrowsePane;
-use super::model::{Binding, Row, indexed_hints, retained_hint, row_action};
+use super::model::{Binding, DynamicLabel, Row, indexed_hints, retained_hint, row_action};
 use super::{HintSurface, KeyContext};
 
 pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
+    use HintSurface::{
+        Common, Current, DataActions, FooterAction, FooterClose, FooterHelp, FooterQuit,
+        OpenSwitch, Palette,
+    };
+    let open = &[Palette, Current, OpenSwitch, FooterAction];
+    let data = &[Palette, Current, DataActions, FooterAction];
+    let plain = |action, key| Binding::action(action, &[KeyCombo::plain(Key::Char(key))]);
+    let preset = |action, default, ide| {
+        Binding::action(action, &[KeyCombo::ctrl(Key::Char(default))])
+            .ide(&[KeyCombo::plain(Key::Char(ide))])
+    };
     vec![
-        footer(
-            row(Action::Quit, 'q', "Quit", "Quit application"),
-            HintSurface::FooterQuit,
-            None,
+        Row::new(
+            vec![plain(Action::Quit, 'q')],
+            "Quit",
+            "Quit application",
+            &[Palette, Common, FooterQuit],
         ),
-        footer(
-            row(Action::ToggleHelp, '?', "Help", "Toggle help"),
-            HintSurface::FooterHelp,
-            None,
-        ),
-        footer(
-            preset_row(
-                Action::OpenModal(ModalKind::TablePicker),
-                'p',
-                'T',
-                "Tables",
-                "Open Table Picker",
-            ),
-            HintSurface::FooterAction,
-            Some(regular_footer),
-        ),
-        footer(
-            row(
-                Action::OpenModal(ModalKind::Settings),
-                ',',
-                "Settings",
-                "Open Settings",
-            ),
-            HintSurface::FooterHelp,
-            Some(non_cell_footer),
+        Row::new(
+            vec![plain(Action::ToggleHelp, '?')],
+            "Help",
+            "Toggle help",
+            &[Palette, Common, FooterHelp],
         ),
         Row {
-            surfaces: vec![HintSurface::Common],
-            ..row(Action::EnterCommandLine, ':', "Cmd", "Enter command line")
+            visible: Some(regular_footer),
+            ..Row::new(
+                vec![preset(Action::OpenModal(ModalKind::TablePicker), 'p', 'T')],
+                "Tables",
+                "Open Table Picker",
+                open,
+            )
         },
-        footer(
-            {
-                let mut row = Row {
-                    bindings: vec![
-                        Binding::action(
-                            Action::OpenModal(ModalKind::CommandPalette),
-                            &[KeyCombo::plain(Key::F(1))],
-                        )
-                        .ide(&[KeyCombo::plain(Key::Char('P'))]),
-                    ],
-                    short: "Palette",
-                    description: "Open Command Palette",
-
-                    dynamic_label: None,
-                    visible: None,
-                    surfaces: [].to_vec(),
-                };
-                row.surfaces.extend_from_slice(&[HintSurface::Common]);
-                row
-            },
-            HintSurface::FooterHelp,
-            Some(regular_footer),
-        ),
-        {
-            let mut row = Row {
-                dynamic_label: Some(|context| {
-                    if context.browse_focused {
-                        ("Exit Focus", "Exit Focus mode")
-                    } else {
-                        ("Focus", "Toggle Focus mode")
-                    }
-                }),
-                visible: Some(|context, surface| match surface {
-                    HintSurface::FooterAction => {
-                        !context.browse_focused && context.browse_pane != BrowsePane::ResultCell
-                    }
-                    HintSurface::FooterClose => {
-                        context.browse_focused && context.browse_pane != BrowsePane::ResultCell
-                    }
-                    _ => true,
-                }),
-                surfaces: [
-                    HintSurface::Palette,
-                    HintSurface::FooterAction,
-                    HintSurface::FooterClose,
-                ]
-                .to_vec(),
-                ..row(Action::ToggleFocus, 'f', "Focus", "Toggle Focus mode")
-            };
-            row.surfaces.extend_from_slice(&[HintSurface::Common]);
-            row
+        Row {
+            visible: Some(non_cell_footer),
+            ..Row::new(
+                vec![plain(Action::OpenModal(ModalKind::Settings), ',')],
+                "Settings",
+                "Open Settings",
+                &[Palette, Common, FooterHelp],
+            )
         },
-        footer(
-            reference(
-                row(Action::ReloadMetadata, 'r', "Reload", "Reload metadata"),
-                &[HintSurface::Current, HintSurface::DataActions],
-            ),
-            HintSurface::FooterAction,
-            Some(|context, surface| {
-                !matches!(
-                    surface,
-                    HintSurface::FooterAction | HintSurface::Palette | HintSurface::Current
-                ) || (regular_footer(context, surface) && context.browse_connected)
-            }),
+        Row::new(
+            vec![plain(Action::EnterCommandLine, ':')],
+            "Cmd",
+            "Enter command line",
+            &[Common],
         ),
-        footer(
-            reference(
-                row(
-                    Action::OpenModal(ModalKind::SqlModal),
-                    's',
-                    "SQL",
-                    "Open SQL Editor",
-                ),
-                &[HintSurface::Current, HintSurface::OpenSwitch],
-            ),
-            HintSurface::FooterAction,
-            Some(regular_footer),
-        ),
-        footer(
-            reference(
-                row(
-                    Action::OpenModal(ModalKind::ErTablePicker),
-                    'e',
-                    "ER Diagram",
-                    "Open ER Diagram",
-                ),
-                &[HintSurface::Current, HintSurface::OpenSwitch],
-            ),
-            HintSurface::FooterAction,
-            Some(regular_footer),
-        ),
-        footer(
-            reference(
-                row(
-                    Action::OpenModal(ModalKind::ConnectionSelector),
-                    'c',
-                    "Connections",
-                    "Open Connection Selector",
-                ),
-                &[HintSurface::Current, HintSurface::OpenSwitch],
-            ),
-            HintSurface::FooterAction,
-            None,
-        ),
-        footer(
-            {
-                let mut row = Row {
-                    bindings: vec![
-                        Binding::action(
-                            Action::OpenModal(ModalKind::SqliteDiagnostics),
-                            &[KeyCombo::ctrl_shift(Key::Char('d'))],
-                        )
-                        .ide(&[KeyCombo::plain(Key::Char('D'))]),
-                    ],
-                    short: "Diagnostics",
-                    description: "Open SQLite Diagnostics",
-
-                    dynamic_label: None,
-                    visible: None,
-                    surfaces: [HintSurface::Palette].to_vec(),
-                };
-                row.surfaces
-                    .extend_from_slice(&[HintSurface::Current, HintSurface::OpenSwitch]);
-                row
-            },
-            HintSurface::FooterAction,
-            Some(regular_footer),
-        ),
-        footer(
-            {
-                let mut row = Row {
-                    bindings: vec![
-                        Binding::action(
-                            Action::RequestCsvExport,
-                            &[KeyCombo::ctrl(Key::Char('e'))],
-                        )
-                        .ide(&[KeyCombo::plain(Key::Char('E'))])
-                        .when(|context| context.browse_csv_available),
-                    ],
-                    short: "Export",
-                    description: "Export result to CSV",
-
-                    dynamic_label: None,
-                    visible: None,
-                    surfaces: [HintSurface::Palette].to_vec(),
-                };
-                row.surfaces
-                    .extend_from_slice(&[HintSurface::Current, HintSurface::DataActions]);
-                row
-            },
-            HintSurface::FooterAction,
-            Some(non_cell_footer),
-        ),
-        footer(
-            {
-                let mut row = Row {
-                    dynamic_label: Some(|context| {
-                        if context.browse_read_only {
-                            ("Read-Write", "Disable Read-Only mode")
-                        } else {
-                            ("Read-Only", "Enable Read-Only mode")
-                        }
-                    }),
-                    ..preset_row(
-                        Action::ToggleReadOnly,
-                        'r',
-                        'R',
-                        "Read-Only",
-                        "Enable Read-Only mode",
+        Row {
+            visible: Some(regular_footer),
+            ..Row::new(
+                vec![
+                    Binding::action(
+                        Action::OpenModal(ModalKind::CommandPalette),
+                        &[KeyCombo::plain(Key::F(1))],
                     )
-                };
-                row.surfaces
-                    .retain(|surface| *surface == HintSurface::Palette);
-                row.surfaces.push(HintSurface::Common);
-                row
-            },
-            HintSurface::FooterAction,
-            Some(regular_footer),
+                    .ide(&[KeyCombo::plain(Key::Char('P'))]),
+                ],
+                "Palette",
+                "Open Command Palette",
+                &[Common, FooterHelp],
+            )
+        },
+        Row {
+            dynamic_label: Some(DynamicLabel {
+                when: |context| context.browse.focused,
+                short: "Exit Focus",
+                description: "Exit Focus mode",
+            }),
+            visible: Some(|context, surface| match surface {
+                FooterAction => {
+                    !context.browse.focused && context.browse.pane != BrowsePane::ResultCell
+                }
+                FooterClose => {
+                    context.browse.focused && context.browse.pane != BrowsePane::ResultCell
+                }
+                _ => true,
+            }),
+            ..Row::new(
+                vec![plain(Action::ToggleFocus, 'f')],
+                "Focus",
+                "Toggle Focus mode",
+                &[Palette, FooterAction, FooterClose, Common],
+            )
+        },
+        Row {
+            visible: Some(|context, surface| {
+                !matches!(surface, FooterAction | Palette | Current)
+                    || (regular_footer(context, surface) && context.browse.connected)
+            }),
+            ..Row::new(
+                vec![plain(Action::ReloadMetadata, 'r')],
+                "Reload",
+                "Reload metadata",
+                data,
+            )
+        },
+        Row {
+            visible: Some(regular_footer),
+            ..Row::new(
+                vec![plain(Action::OpenModal(ModalKind::SqlModal), 's')],
+                "SQL",
+                "Open SQL Editor",
+                open,
+            )
+        },
+        Row {
+            visible: Some(regular_footer),
+            ..Row::new(
+                vec![plain(Action::OpenModal(ModalKind::ErTablePicker), 'e')],
+                "ER Diagram",
+                "Open ER Diagram",
+                open,
+            )
+        },
+        Row::new(
+            vec![plain(Action::OpenModal(ModalKind::ConnectionSelector), 'c')],
+            "Connections",
+            "Open Connection Selector",
+            open,
         ),
-        footer(
-            {
-                let mut row = Row {
-                    bindings: vec![
-                        Binding::action(
-                            Action::OpenModal(ModalKind::QueryHistoryPicker),
-                            &[KeyCombo::ctrl(Key::Char('o'))],
-                        )
-                        .ide(&[KeyCombo::plain(Key::Char('O'))])
+        Row {
+            visible: Some(regular_footer),
+            ..Row::new(
+                vec![
+                    Binding::action(
+                        Action::OpenModal(ModalKind::SqliteDiagnostics),
+                        &[KeyCombo::ctrl_shift(Key::Char('d'))],
+                    )
+                    .ide(&[KeyCombo::plain(Key::Char('D'))]),
+                ],
+                "Diagnostics",
+                "Open SQLite Diagnostics",
+                open,
+            )
+        },
+        Row {
+            visible: Some(non_cell_footer),
+            ..Row::new(
+                vec![
+                    preset(Action::RequestCsvExport, 'e', 'E')
+                        .when(|context| context.browse.csv_available),
+                ],
+                "Export",
+                "Export result to CSV",
+                data,
+            )
+        },
+        Row {
+            visible: Some(regular_footer),
+            dynamic_label: Some(DynamicLabel {
+                when: |context| context.browse.read_only,
+                short: "Read-Write",
+                description: "Disable Read-Only mode",
+            }),
+            ..Row::new(
+                vec![preset(Action::ToggleReadOnly, 'r', 'R')],
+                "Read-Only",
+                "Enable Read-Only mode",
+                &[Palette, Common, FooterAction],
+            )
+        },
+        Row {
+            visible: Some(regular_footer),
+            ..Row::new(
+                vec![
+                    preset(Action::OpenModal(ModalKind::QueryHistoryPicker), 'o', 'O')
                         .when(|context| context.can_open_history),
-                    ],
-                    short: "History",
-                    description: "Open Query History",
-
-                    dynamic_label: None,
-                    visible: None,
-                    surfaces: [HintSurface::Palette].to_vec(),
-                };
-                row.surfaces
-                    .extend_from_slice(&[HintSurface::Current, HintSurface::OpenSwitch]);
-                row
-            },
-            HintSurface::FooterAction,
-            Some(regular_footer),
-        ),
+                ],
+                "History",
+                "Open Query History",
+                open,
+            )
+        },
     ]
 });
 
 fn regular_footer(context: &KeyContext, surface: HintSurface) -> bool {
     !matches!(surface, HintSurface::FooterAction | HintSurface::FooterHelp)
-        || (!context.browse_focused && context.browse_pane != BrowsePane::ResultCell)
+        || (!context.browse.focused && context.browse.pane != BrowsePane::ResultCell)
 }
 
 fn non_cell_footer(context: &KeyContext, surface: HintSurface) -> bool {
     !matches!(surface, HintSurface::FooterAction | HintSurface::FooterHelp)
-        || context.browse_pane != BrowsePane::ResultCell
-}
-
-fn reference(mut row: Row, references: &'static [HintSurface]) -> Row {
-    row.surfaces
-        .retain(|surface| *surface == HintSurface::Palette);
-    row.surfaces.extend_from_slice(references);
-    row
-}
-
-fn footer(
-    mut row: Row,
-    group: HintSurface,
-    visible: Option<fn(&KeyContext, HintSurface) -> bool>,
-) -> Row {
-    row.surfaces.retain(|surface| {
-        !matches!(
-            surface,
-            HintSurface::FooterAction | HintSurface::FooterHelp | HintSurface::FooterQuit
-        )
-    });
-    row.surfaces.push(group);
-    row.visible = visible;
-    row
-}
-
-fn row(action: Action, key: char, short: &'static str, description: &'static str) -> Row {
-    {
-        let mut row = Row {
-            bindings: vec![Binding::action(action, &[KeyCombo::plain(Key::Char(key))])],
-            short,
-            description,
-
-            dynamic_label: None,
-            visible: None,
-            surfaces: [HintSurface::Palette].to_vec(),
-        };
-        row.surfaces.extend_from_slice(&[HintSurface::Common]);
-        row
-    }
-}
-
-fn preset_row(
-    action: Action,
-    default: char,
-    ide: char,
-    short: &'static str,
-    description: &'static str,
-) -> Row {
-    {
-        let mut row = Row {
-            bindings: vec![
-                Binding::action(action, &[KeyCombo::ctrl(Key::Char(default))])
-                    .ide(&[KeyCombo::plain(Key::Char(ide))]),
-            ],
-            short,
-            description,
-
-            dynamic_label: None,
-            visible: None,
-            surfaces: [HintSurface::Palette].to_vec(),
-        };
-        row.surfaces
-            .extend_from_slice(&[HintSurface::Current, HintSurface::OpenSwitch]);
-        row
-    }
+        || context.browse.pane != BrowsePane::ResultCell
 }
 
 #[derive(Clone)]
@@ -346,7 +215,7 @@ pub fn palette_available(context: &KeyContext) -> Vec<PaletteEntry> {
                 id,
                 key: hint.key,
                 description: hint.description,
-                action: row_action(&ROWS[id])?,
+                action: row_action(&ROWS[id])?.clone(),
             })
         })
         .collect()
@@ -362,7 +231,7 @@ pub fn palette_entry(id: usize, context: &KeyContext) -> Option<PaletteEntry> {
         id,
         key: hint.key,
         description: hint.description,
-        action: row_action(row)?,
+        action: row_action(row)?.clone(),
     })
 }
 
