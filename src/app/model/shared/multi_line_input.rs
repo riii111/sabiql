@@ -470,34 +470,18 @@ mod tests {
         mod newline_boundary {
             use super::*;
 
-            #[test]
-            fn trailing_newline_returns_next_row_origin() {
-                // "abc\n" → 2 lines: ("abc", 3) and ("", 0)
-                // cursor at 4 → line 1, col 0
-                let s = ml("abc\n", 4);
-                assert_eq!(s.cursor_to_position(), (1, 0));
-            }
-
-            #[test]
-            fn consecutive_newlines_returns_middle_row() {
-                // "a\n\nb" → lines: ("a",1), ("",0), ("b",1)
-                // cursor at 2 → line 1, col 0
-                let s = ml("a\n\nb", 2);
-                assert_eq!(s.cursor_to_position(), (1, 0));
-            }
-
-            #[test]
-            fn cursor_before_newline_returns_end_of_current_line() {
-                // "abc\ndef" → cursor at 3 (on \n boundary, actually end of line 0)
-                let s = ml("abc\ndef", 3);
-                assert_eq!(s.cursor_to_position(), (0, 3));
-            }
-
-            #[test]
-            fn cursor_after_newline_returns_start_of_next_line() {
-                // "abc\ndef" → cursor at 4 (start of line 1)
-                let s = ml("abc\ndef", 4);
-                assert_eq!(s.cursor_to_position(), (1, 0));
+            #[rstest::rstest]
+            #[case::trailing("abc\n", 4, (1, 0))]
+            #[case::consecutive("a\n\nb", 2, (1, 0))]
+            #[case::just_before("abc\ndef", 3, (0, 3))]
+            #[case::just_after("abc\ndef", 4, (1, 0))]
+            fn maps_newline_boundaries_to_row_and_column(
+                #[case] text: &str,
+                #[case] cursor: usize,
+                #[case] expected: (usize, usize),
+            ) {
+                let s = ml(text, cursor);
+                assert_eq!(s.cursor_to_position(), expected);
             }
         }
     }
@@ -535,72 +519,26 @@ mod tests {
         mod vertical {
             use super::*;
 
-            #[test]
-            fn up_from_second_line_returns_same_col_in_first() {
-                // "abc\ndef" → cursor at 5 (d=4, e=5) → col=1
-                // Up → line 0, col 1 → cursor=1
-                let mut s = ml("abc\ndef", 5);
-                s.move_cursor(CursorMove::Up);
-                assert_eq!(s.cursor(), 1);
-            }
+            #[rstest]
+            #[case::up("abc\ndef", 5, CursorMove::Up, 1)]
+            #[case::first_row("abc\ndef", 1, CursorMove::Up, 1)]
+            #[case::down("abc\ndef", 1, CursorMove::Down, 5)]
+            #[case::last_row("abc\ndef", 5, CursorMove::Down, 5)]
+            #[case::shorter_above("ab\ncdef", 7, CursorMove::Up, 2)]
+            #[case::shorter_below("cdef\nab", 4, CursorMove::Down, 7)]
+            #[case::from_trailing_row("abc\n", 4, CursorMove::Up, 0)]
+            #[case::to_trailing_row("abc\n", 2, CursorMove::Down, 4)]
+            fn preserves_column_within_line_bounds(
+                #[case] text: &str,
+                #[case] cursor: usize,
+                #[case] movement: CursorMove,
+                #[case] expected: usize,
+            ) {
+                let mut input = ml(text, cursor);
 
-            #[test]
-            fn up_from_first_line_returns_unchanged() {
-                let mut s = ml("abc\ndef", 1);
-                s.move_cursor(CursorMove::Up);
-                assert_eq!(s.cursor(), 1);
-            }
+                input.move_cursor(movement);
 
-            #[test]
-            fn down_from_first_line_returns_same_col_in_second() {
-                // "abc\ndef" → cursor at 1 → col=1
-                // Down → line 1, col 1 → cursor=5
-                let mut s = ml("abc\ndef", 1);
-                s.move_cursor(CursorMove::Down);
-                assert_eq!(s.cursor(), 5);
-            }
-
-            #[test]
-            fn down_from_last_line_returns_unchanged() {
-                let mut s = ml("abc\ndef", 5);
-                s.move_cursor(CursorMove::Down);
-                assert_eq!(s.cursor(), 5);
-            }
-
-            #[test]
-            fn up_clamps_col_to_shorter_line_length() {
-                // "ab\ncdef" → cursor at 7 (end of "cdef"), col=4
-                // Up → line 0 has len 2, so col clamped to 2 → cursor=2
-                let mut s = ml("ab\ncdef", 7);
-                s.move_cursor(CursorMove::Up);
-                assert_eq!(s.cursor(), 2);
-            }
-
-            #[test]
-            fn down_clamps_col_to_shorter_line_length() {
-                // "cdef\nab" → cursor at 4 (end of "cdef"), col=4
-                // Down → line 1 has len 2, so col clamped to 2 → cursor=7
-                let mut s = ml("cdef\nab", 4);
-                s.move_cursor(CursorMove::Down);
-                assert_eq!(s.cursor(), 7);
-            }
-
-            #[test]
-            fn up_from_empty_trailing_line_returns_prev_line_origin() {
-                // "abc\n" → cursor at 4 (empty line 1)
-                // Up → line 0, col 0.min(3) = 0 → cursor=0
-                let mut s = ml("abc\n", 4);
-                s.move_cursor(CursorMove::Up);
-                assert_eq!(s.cursor(), 0);
-            }
-
-            #[test]
-            fn down_to_empty_trailing_line_returns_next_row_origin() {
-                // "abc\n" → cursor at 2 (col=2)
-                // Down → line 1, col 2.min(0) = 0 → cursor=4
-                let mut s = ml("abc\n", 2);
-                s.move_cursor(CursorMove::Down);
-                assert_eq!(s.cursor(), 4);
+                assert_eq!(input.cursor(), expected);
             }
 
             #[test]
@@ -708,112 +646,49 @@ mod tests {
         mod word {
             use super::*;
 
-            #[test]
-            fn forward_moves_to_start_of_next_word() {
-                let mut s = ml("SELECT users", 0);
-                s.move_cursor(CursorMove::WordForward);
-                assert_eq!(s.cursor(), 7);
+            #[rstest::rstest]
+            #[case::next_word("SELECT users", 0, CursorMove::WordForward, 7)]
+            #[case::current_word("SELECT users", 10, CursorMove::WordBackward, 7)]
+            #[case::skip_newline("foo \n  bar", 0, CursorMove::WordForward, 7)]
+            #[case::end("foo", 3, CursorMove::WordForward, 3)]
+            #[case::start("foo", 0, CursorMove::WordBackward, 0)]
+            fn one_move_stops_at_a_word_or_buffer_boundary(
+                #[case] text: &str,
+                #[case] start: usize,
+                #[case] movement: CursorMove,
+                #[case] expected: usize,
+            ) {
+                let mut s = ml(text, start);
+
+                s.move_cursor(movement);
+
+                assert_eq!(s.cursor(), expected);
             }
 
-            #[test]
-            fn backward_moves_to_start_of_current_word() {
-                let mut s = ml("SELECT users", 10);
-                s.move_cursor(CursorMove::WordBackward);
-                assert_eq!(s.cursor(), 7);
-            }
+            #[rstest::rstest]
+            #[case::before_parenthesis("foo(bar)", 0, CursorMove::WordForward, 3, 4)]
+            #[case::after_parenthesis("foo(bar)", 7, CursorMove::WordBackward, 4, 3)]
+            #[case::cjk("SELECT あいう", 0, CursorMove::WordForward, 7, 10)]
+            #[case::back_across_newline("foo \n  bar", 10, CursorMove::WordBackward, 7, 0)]
+            fn successive_moves_stop_at_each_word_boundary(
+                #[case] text: &str,
+                #[case] start: usize,
+                #[case] movement: CursorMove,
+                #[case] first: usize,
+                #[case] second: usize,
+            ) {
+                let mut s = ml(text, start);
 
-            #[test]
-            fn forward_crosses_punctuation_boundary() {
-                let mut s = ml("foo(bar)", 0);
-                s.move_cursor(CursorMove::WordForward);
-                assert_eq!(s.cursor(), 3);
+                s.move_cursor(movement);
+                assert_eq!(s.cursor(), first);
 
-                s.move_cursor(CursorMove::WordForward);
-                assert_eq!(s.cursor(), 4);
-            }
-
-            #[test]
-            fn backward_crosses_punctuation_boundary() {
-                let mut s = ml("foo(bar)", 7);
-                s.move_cursor(CursorMove::WordBackward);
-                assert_eq!(s.cursor(), 4);
-
-                s.move_cursor(CursorMove::WordBackward);
-                assert_eq!(s.cursor(), 3);
-            }
-
-            #[test]
-            fn forward_crosses_whitespace_and_newline() {
-                let mut s = ml("foo \n  bar", 0);
-                s.move_cursor(CursorMove::WordForward);
-                assert_eq!(s.cursor(), 7);
-            }
-
-            #[test]
-            fn forward_treats_cjk_as_keyword_word() {
-                let mut s = ml("SELECT あいう", 0);
-                s.move_cursor(CursorMove::WordForward);
-                assert_eq!(s.cursor(), 7);
-
-                s.move_cursor(CursorMove::WordForward);
-                assert_eq!(s.cursor(), 10);
-            }
-
-            #[test]
-            fn backward_crosses_whitespace_and_newline() {
-                let mut s = ml("foo \n  bar", 10);
-                s.move_cursor(CursorMove::WordBackward);
-                assert_eq!(s.cursor(), 7);
-
-                s.move_cursor(CursorMove::WordBackward);
-                assert_eq!(s.cursor(), 0);
-            }
-
-            #[test]
-            fn forward_at_end_returns_unchanged() {
-                let mut s = ml("foo", 3);
-                s.move_cursor(CursorMove::WordForward);
-                assert_eq!(s.cursor(), 3);
-            }
-
-            #[test]
-            fn backward_at_start_returns_unchanged() {
-                let mut s = ml("foo", 0);
-                s.move_cursor(CursorMove::WordBackward);
-                assert_eq!(s.cursor(), 0);
+                s.move_cursor(movement);
+                assert_eq!(s.cursor(), second);
             }
         }
 
         mod buffer_navigation {
             use super::*;
-
-            #[test]
-            fn first_line_preserves_column() {
-                let mut s = ml("abcd\nxy\nwxyz12", 10);
-                s.move_cursor(CursorMove::FirstLine);
-                assert_eq!(s.cursor_to_position(), (0, 2));
-            }
-
-            #[test]
-            fn first_line_clamps_to_line_length() {
-                let mut s = ml("xy\nabcdef", 8);
-                s.move_cursor(CursorMove::FirstLine);
-                assert_eq!(s.cursor_to_position(), (0, 2));
-            }
-
-            #[test]
-            fn last_line_preserves_column() {
-                let mut s = ml("abcd\nxy\nwxyz12", 2);
-                s.move_cursor(CursorMove::LastLine);
-                assert_eq!(s.cursor_to_position(), (2, 2));
-            }
-
-            #[test]
-            fn last_line_clamps_to_line_length() {
-                let mut s = ml("abcdef\nxy", 5);
-                s.move_cursor(CursorMove::LastLine);
-                assert_eq!(s.cursor_to_position(), (1, 2));
-            }
 
             #[test]
             fn preferred_column_restored_long_to_short_line() {
@@ -835,6 +710,23 @@ mod tests {
 
                 s.move_cursor(CursorMove::LastLine);
                 assert_eq!(s.cursor_to_position(), (1, 5));
+            }
+
+            #[rstest::rstest]
+            #[case::first_preserves("abcd\nxy\nwxyz12", 10, CursorMove::FirstLine, (0, 2))]
+            #[case::first_clamps_to_length("xy\nabcdef", 8, CursorMove::FirstLine, (0, 2))]
+            #[case::last_preserves("abcd\nxy\nwxyz12", 2, CursorMove::LastLine, (2, 2))]
+            #[case::last_clamps_to_length("abcdef\nxy", 5, CursorMove::LastLine, (1, 2))]
+            fn preserves_the_column_up_to_the_destination_line_length(
+                #[case] text: &str,
+                #[case] start: usize,
+                #[case] movement: CursorMove,
+                #[case] expected: (usize, usize),
+            ) {
+                let mut s = ml(text, start);
+                s.move_cursor(movement);
+
+                assert_eq!(s.cursor_to_position(), expected);
             }
         }
     }

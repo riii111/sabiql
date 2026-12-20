@@ -1221,6 +1221,26 @@ mod tests {
     mod tokenization {
         use super::*;
 
+        #[rstest::rstest]
+        #[case::cursor("名前", 1, "名", TokenKind::Identifier("名".into()))]
+        #[case::escape("E'a' b", 6, "E'a'", TokenKind::StringLiteral)]
+        #[case::dollar("$t$a$t$ b", 9, "$t$a$t$", TokenKind::StringLiteral)]
+        #[case::decimal("1.2", 3, "1.2", TokenKind::Number)]
+        #[case::quoted("\"t\"", 3, "\"t\"", TokenKind::Identifier("\"t\"".into()))]
+        #[case::cast("::+", 3, "::", TokenKind::Operator("::".into()))]
+        fn first_token_respects_its_boundary(
+            #[case] sql: &str,
+            #[case] cursor: usize,
+            #[case] text: &str,
+            #[case] kind: TokenKind,
+        ) {
+            let tokens = lexer().tokenize(sql, cursor);
+            let first = &tokens[0];
+            assert_eq!(first.kind, kind);
+            assert_eq!(first.text, text);
+            assert_eq!(first.end, text.chars().count());
+        }
+
         #[test]
         fn simple_select_extracts_keywords() {
             let l = lexer();
@@ -1341,16 +1361,6 @@ mod tests {
         use super::*;
 
         #[test]
-        fn single_quoted_string_returns_string_literal() {
-            let l = lexer();
-
-            let tokens = l.tokenize("SELECT 'hello'", 14);
-
-            let has_string = tokens.iter().any(|t| t.kind == TokenKind::StringLiteral);
-            assert!(has_string);
-        }
-
-        #[test]
         fn keyword_in_string_returns_only_outer_keyword() {
             let l = lexer();
 
@@ -1365,30 +1375,6 @@ mod tests {
                 .collect();
             assert_eq!(keywords.len(), 1);
             assert_eq!(keywords[0], "SELECT");
-        }
-
-        #[test]
-        fn escaped_single_quote_returns_single_literal() {
-            let l = lexer();
-
-            let tokens = l.tokenize("SELECT 'O''Brien'", 17);
-
-            let string_tokens: Vec<_> = tokens
-                .iter()
-                .filter(|t| t.kind == TokenKind::StringLiteral)
-                .collect();
-            assert_eq!(string_tokens.len(), 1);
-            assert_eq!(string_tokens[0].text, "'O''Brien'");
-        }
-
-        #[test]
-        fn dollar_quoted_string_returns_string_literal() {
-            let l = lexer();
-
-            let tokens = l.tokenize("SELECT $$hello$$", 16);
-
-            let has_string = tokens.iter().any(|t| t.kind == TokenKind::StringLiteral);
-            assert!(has_string);
         }
 
         #[test]
@@ -1409,75 +1395,60 @@ mod tests {
             );
         }
 
-        #[test]
-        fn tagged_dollar_quote_returns_string_literal() {
+        #[rstest::rstest]
+        #[case::single_quoted_string("SELECT 'hello'", 14)]
+        #[case::dollar_quoted_string("SELECT $$hello$$", 16)]
+        #[case::escape_string("SELECT E'hello\\nworld'", 22)]
+        fn recognizes_string_literals(#[case] sql: &str, #[case] cursor: usize) {
             let l = lexer();
 
-            let tokens = l.tokenize("SELECT $tag$SELECT$tag$", 23);
+            let tokens = l.tokenize(sql, cursor);
 
-            let string_tokens: Vec<_> = tokens
+            assert!(tokens.iter().any(|t| t.kind == TokenKind::StringLiteral));
+        }
+
+        #[rstest::rstest]
+        #[case::escaped_single_quote("SELECT 'O''Brien'", 17, "'O''Brien'")]
+        #[case::tagged_dollar_quote("SELECT $tag$SELECT$tag$", 23, "$tag$SELECT$tag$")]
+        fn one_literal_keeps_its_original_spelling(
+            #[case] sql: &str,
+            #[case] cursor: usize,
+            #[case] expected: &str,
+        ) {
+            let l = lexer();
+
+            let tokens = l.tokenize(sql, cursor);
+
+            let strings: Vec<_> = tokens
                 .iter()
                 .filter(|t| t.kind == TokenKind::StringLiteral)
                 .collect();
-            assert_eq!(string_tokens.len(), 1);
-            assert_eq!(string_tokens[0].text, "$tag$SELECT$tag$");
-        }
-
-        #[test]
-        fn escape_string_returns_string_literal() {
-            let l = lexer();
-
-            let tokens = l.tokenize("SELECT E'hello\\nworld'", 22);
-
-            let has_string = tokens.iter().any(|t| t.kind == TokenKind::StringLiteral);
-            assert!(has_string);
+            assert_eq!(strings.len(), 1);
+            assert_eq!(strings[0].text, expected);
         }
     }
 
     mod comments {
         use super::*;
 
-        #[test]
-        fn line_comment_returns_comment_token() {
+        #[rstest::rstest]
+        #[case::line("SELECT -- comment\n* FROM", 24)]
+        #[case::block("SELECT /* comment */ * FROM", 27)]
+        fn recognizes_comment_tokens(#[case] sql: &str, #[case] cursor: usize) {
             let l = lexer();
 
-            let tokens = l.tokenize("SELECT -- comment\n* FROM", 24);
+            let tokens = l.tokenize(sql, cursor);
 
-            let has_comment = tokens.iter().any(|t| t.kind == TokenKind::Comment);
-            assert!(has_comment);
+            assert!(tokens.iter().any(|t| t.kind == TokenKind::Comment));
         }
 
-        #[test]
-        fn keyword_in_line_comment_returns_only_outer_keyword() {
+        #[rstest::rstest]
+        #[case::line("-- SELECT\nFROM", 14)]
+        #[case::block("/* SELECT */ FROM", 17)]
+        fn ignores_keywords_inside_comments(#[case] sql: &str, #[case] cursor: usize) {
             let l = lexer();
 
-            let tokens = l.tokenize("-- SELECT\nFROM", 14);
-
-            let keywords: Vec<_> = tokens
-                .iter()
-                .filter_map(|t| match &t.kind {
-                    TokenKind::Keyword(k) => Some(k.as_str()),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(keywords, vec!["FROM"]);
-        }
-
-        #[test]
-        fn block_comment_returns_comment_token() {
-            let l = lexer();
-
-            let tokens = l.tokenize("SELECT /* comment */ * FROM", 27);
-
-            let has_comment = tokens.iter().any(|t| t.kind == TokenKind::Comment);
-            assert!(has_comment);
-        }
-
-        #[test]
-        fn keyword_in_block_comment_returns_only_outer_keyword() {
-            let l = lexer();
-
-            let tokens = l.tokenize("/* SELECT */ FROM", 17);
+            let tokens = l.tokenize(sql, cursor);
 
             let keywords: Vec<_> = tokens
                 .iter()
@@ -1692,59 +1663,22 @@ mod tests {
     mod cursor_context {
         use super::*;
 
-        #[test]
-        fn cursor_in_string_returns_true() {
-            let l = lexer();
-            let sql = "SELECT 'hel";
+        #[rstest::rstest]
+        #[case::in_string("SELECT 'hel", 11, true)]
+        #[case::in_line_comment("SELECT -- com", 13, true)]
+        #[case::in_block_comment("SELECT /* com", 13, true)]
+        #[case::in_normal_context("SELECT * FROM ", 14, false)]
+        #[case::after_closed_string("SELECT 'hello' FROM ", 20, false)]
+        fn cursor_inside_literal_or_comment(
+            #[case] sql: &str,
+            #[case] cursor: usize,
+            #[case] expected: bool,
+        ) {
+            let tokens = lexer().tokenize(sql, sql.len());
 
-            let result =
-                SqlLexer::is_in_string_or_comment_from_tokens(&l.tokenize(sql, sql.len()), 11);
+            let inside = SqlLexer::is_in_string_or_comment_from_tokens(&tokens, cursor);
 
-            assert!(result);
-        }
-
-        #[test]
-        fn cursor_in_line_comment_returns_true() {
-            let l = lexer();
-            let sql = "SELECT -- com";
-
-            let result =
-                SqlLexer::is_in_string_or_comment_from_tokens(&l.tokenize(sql, sql.len()), 13);
-
-            assert!(result);
-        }
-
-        #[test]
-        fn cursor_in_block_comment_returns_true() {
-            let l = lexer();
-            let sql = "SELECT /* com";
-
-            let result =
-                SqlLexer::is_in_string_or_comment_from_tokens(&l.tokenize(sql, sql.len()), 13);
-
-            assert!(result);
-        }
-
-        #[test]
-        fn cursor_in_normal_context_returns_false() {
-            let l = lexer();
-            let sql = "SELECT * FROM ";
-
-            let result =
-                SqlLexer::is_in_string_or_comment_from_tokens(&l.tokenize(sql, sql.len()), 14);
-
-            assert!(!result);
-        }
-
-        #[test]
-        fn cursor_after_closed_string_returns_false() {
-            let l = lexer();
-            let sql = "SELECT 'hello' FROM ";
-
-            let result =
-                SqlLexer::is_in_string_or_comment_from_tokens(&l.tokenize(sql, sql.len()), 20);
-
-            assert!(!result);
+            assert_eq!(inside, expected);
         }
     }
 
@@ -2217,37 +2151,14 @@ mod tests {
                 assert!(target.is_none());
             }
 
-            #[test]
-            fn multi_statement_for_share_then_update_extracts_both_tables() {
+            #[rstest::rstest]
+            #[case::for_share("SELECT * FROM users FOR SHARE; UPDATE orders SET status = 'done'")]
+            #[case::for_update("SELECT * FROM users FOR UPDATE; UPDATE orders SET status = 'done'")]
+            #[case::for_no_key_update(
+                "SELECT * FROM users FOR NO KEY UPDATE; UPDATE orders SET status = 'done'"
+            )]
+            fn locking_clause_preserves_the_next_statement_reference(#[case] sql: &str) {
                 let l = lexer();
-                let sql = "SELECT * FROM users FOR SHARE; UPDATE orders SET status = 'done'";
-                let tokens = l.tokenize(sql, sql.len());
-
-                let refs = l.extract_table_references(&tokens);
-
-                assert_eq!(refs.len(), 2);
-                assert_eq!(refs[0].table, "users");
-                assert_eq!(refs[1].table, "orders");
-            }
-
-            #[test]
-            fn multi_statement_for_update_then_update_extracts_both_tables() {
-                let l = lexer();
-                let sql = "SELECT * FROM users FOR UPDATE; UPDATE orders SET status = 'done'";
-                let tokens = l.tokenize(sql, sql.len());
-
-                let refs = l.extract_table_references(&tokens);
-
-                assert_eq!(refs.len(), 2);
-                assert_eq!(refs[0].table, "users");
-                assert_eq!(refs[1].table, "orders");
-            }
-
-            #[test]
-            fn multi_statement_for_no_key_update_then_update_extracts_both_tables() {
-                let l = lexer();
-                let sql =
-                    "SELECT * FROM users FOR NO KEY UPDATE; UPDATE orders SET status = 'done'";
                 let tokens = l.tokenize(sql, sql.len());
 
                 let refs = l.extract_table_references(&tokens);
@@ -2261,228 +2172,72 @@ mod tests {
         mod table_reference_edge_cases {
             use super::*;
 
-            #[test]
-            fn with_clause_update_extracts_target() {
+            #[rstest::rstest]
+            #[case::with_clause_update(
+                "WITH active AS (SELECT id FROM users WHERE active) UPDATE users SET status = 'inactive'",
+                "users"
+            )]
+            #[case::update_only("UPDATE ONLY users SET name = 'foo'", "users")]
+            #[case::delete_from_only("DELETE FROM ONLY orders WHERE id = 1", "orders")]
+            #[case::insert_into_only("INSERT INTO ONLY posts (title) VALUES ('test')", "posts")]
+            fn write_target_skips_modifiers(#[case] sql: &str, #[case] expected: &str) {
                 let l = lexer();
-                let sql = "WITH active AS (SELECT id FROM users WHERE active) UPDATE users SET status = 'inactive'";
                 let tokens = l.tokenize(sql, sql.len());
 
                 let target = l.extract_target_table(&tokens, sql.len());
 
-                assert!(target.is_some());
-                assert_eq!(target.unwrap().table, "users");
+                assert_eq!(target.unwrap().table, expected);
             }
 
-            #[test]
-            fn select_into_not_in_references() {
+            #[rstest::rstest]
+            #[case::select_into("SELECT * INTO new_table FROM users", "users")]
+            #[case::update_only("UPDATE ONLY users SET name = 'foo'", "users")]
+            #[case::delete_from_only("DELETE FROM ONLY orders WHERE id = 1", "orders")]
+            #[case::insert_into_only("INSERT INTO ONLY posts (title) VALUES ('test')", "posts")]
+            #[case::select_from_only("SELECT * FROM ONLY users WHERE active = true", "users")]
+            fn reference_names_the_source_table(#[case] sql: &str, #[case] expected: &str) {
                 let l = lexer();
-                let sql = "SELECT * INTO new_table FROM users";
-                let tokens = l.tokenize(sql, sql.len());
-
-                let refs = l.extract_table_references(&tokens);
-
-                // Only "users" should be included, not "new_table"
-                assert_eq!(refs.len(), 1);
-                assert_eq!(refs[0].table, "users");
-            }
-
-            #[test]
-            fn update_only_skips_only_keyword() {
-                let l = lexer();
-                let sql = "UPDATE ONLY users SET name = 'foo'";
                 let tokens = l.tokenize(sql, sql.len());
 
                 let refs = l.extract_table_references(&tokens);
 
                 assert_eq!(refs.len(), 1);
-                assert_eq!(refs[0].table, "users");
-            }
-
-            #[test]
-            fn update_only_target_table() {
-                let l = lexer();
-                let sql = "UPDATE ONLY users SET name = 'foo'";
-                let tokens = l.tokenize(sql, sql.len());
-
-                let target = l.extract_target_table(&tokens, sql.len());
-
-                assert!(target.is_some());
-                assert_eq!(target.unwrap().table, "users");
-            }
-
-            #[test]
-            fn delete_from_only_skips_only_keyword() {
-                let l = lexer();
-                let sql = "DELETE FROM ONLY orders WHERE id = 1";
-                let tokens = l.tokenize(sql, sql.len());
-
-                let refs = l.extract_table_references(&tokens);
-
-                assert_eq!(refs.len(), 1);
-                assert_eq!(refs[0].table, "orders");
-            }
-
-            #[test]
-            fn delete_from_only_target_table() {
-                let l = lexer();
-                let sql = "DELETE FROM ONLY orders WHERE id = 1";
-                let tokens = l.tokenize(sql, sql.len());
-
-                let target = l.extract_target_table(&tokens, sql.len());
-
-                assert!(target.is_some());
-                assert_eq!(target.unwrap().table, "orders");
-            }
-
-            #[test]
-            fn insert_into_only_skips_only_keyword() {
-                let l = lexer();
-                let sql = "INSERT INTO ONLY posts (title) VALUES ('test')";
-                let tokens = l.tokenize(sql, sql.len());
-
-                let refs = l.extract_table_references(&tokens);
-
-                assert_eq!(refs.len(), 1);
-                assert_eq!(refs[0].table, "posts");
-            }
-
-            #[test]
-            fn insert_into_only_target_table() {
-                let l = lexer();
-                let sql = "INSERT INTO ONLY posts (title) VALUES ('test')";
-                let tokens = l.tokenize(sql, sql.len());
-
-                let target = l.extract_target_table(&tokens, sql.len());
-
-                assert!(target.is_some());
-                assert_eq!(target.unwrap().table, "posts");
-            }
-
-            #[test]
-            fn select_from_only_skips_only_keyword() {
-                let l = lexer();
-                let sql = "SELECT * FROM ONLY users WHERE active = true";
-                let tokens = l.tokenize(sql, sql.len());
-
-                let refs = l.extract_table_references(&tokens);
-
-                assert_eq!(refs.len(), 1);
-                assert_eq!(refs[0].table, "users");
+                assert_eq!(refs[0].table, expected);
             }
         }
 
         mod multi_statement_cursor {
             use super::*;
 
-            #[test]
-            fn cursor_in_first_update() {
+            const TWO_UPDATES: &str = "UPDATE users SET x = 1; UPDATE orders SET y = 2";
+            const SELECT_AND_UPDATE: &str =
+                "SELECT * FROM users; UPDATE orders SET status = 'done'";
+            const THREE_WRITES: &str = "UPDATE users SET x = 1; DELETE FROM posts WHERE id = 1; INSERT INTO orders (status) VALUES ('new')";
+
+            #[rstest::rstest]
+            #[case::in_first_update(TWO_UPDATES, 10, Some("users"))]
+            #[case::in_second_update(TWO_UPDATES, 35, Some("orders"))]
+            #[case::immediately_after_semicolon_uses_next_statement(
+                TWO_UPDATES,
+                TWO_UPDATES.find(';').unwrap() + 1,
+                Some("orders")
+            )]
+            #[case::at_end_of_second_update(TWO_UPDATES, TWO_UPDATES.len(), Some("orders"))]
+            #[case::in_select(SELECT_AND_UPDATE, 10, None)]
+            #[case::in_update(SELECT_AND_UPDATE, 30, Some("orders"))]
+            #[case::in_middle(THREE_WRITES, 40, Some("posts"))]
+            #[case::in_last(THREE_WRITES, 80, Some("orders"))]
+            fn target_belongs_to_statement_at_cursor(
+                #[case] sql: &str,
+                #[case] cursor: usize,
+                #[case] expected: Option<&str>,
+            ) {
                 let l = lexer();
-                let sql = "UPDATE users SET x = 1; UPDATE orders SET y = 2";
-                // Cursor at position 10 (in "users")
-                let cursor_pos = 10;
                 let tokens = l.tokenize(sql, sql.len());
 
-                let target = l.extract_target_table(&tokens, cursor_pos);
+                let target = l.extract_target_table(&tokens, cursor);
 
-                assert!(target.is_some());
-                assert_eq!(target.unwrap().table, "users");
-            }
-
-            #[test]
-            fn cursor_in_second_update() {
-                let l = lexer();
-                let sql = "UPDATE users SET x = 1; UPDATE orders SET y = 2";
-                // Cursor at position 35 (in "orders")
-                let cursor_pos = 35;
-                let tokens = l.tokenize(sql, sql.len());
-
-                let target = l.extract_target_table(&tokens, cursor_pos);
-
-                assert!(target.is_some());
-                assert_eq!(target.unwrap().table, "orders");
-            }
-
-            #[test]
-            fn cursor_immediately_after_semicolon_uses_next_statement() {
-                let l = lexer();
-                let sql = "UPDATE users SET x = 1; UPDATE orders SET y = 2";
-                let cursor_pos = sql.find(';').unwrap() + 1;
-                let tokens = l.tokenize(sql, sql.len());
-
-                let target = l.extract_target_table(&tokens, cursor_pos);
-
-                assert!(target.is_some());
-                assert_eq!(target.unwrap().table, "orders");
-            }
-
-            #[test]
-            fn cursor_at_end_of_second_update() {
-                let l = lexer();
-                let sql = "UPDATE users SET x = 1; UPDATE orders SET y = 2";
-                // Cursor at end of SQL
-                let cursor_pos = sql.len();
-                let tokens = l.tokenize(sql, sql.len());
-
-                let target = l.extract_target_table(&tokens, cursor_pos);
-
-                assert!(target.is_some());
-                assert_eq!(target.unwrap().table, "orders");
-            }
-
-            #[test]
-            fn select_then_update_cursor_in_select() {
-                let l = lexer();
-                let sql = "SELECT * FROM users; UPDATE orders SET status = 'done'";
-                // Cursor at position 10 (in SELECT statement)
-                let cursor_pos = 10;
-                let tokens = l.tokenize(sql, sql.len());
-
-                let target = l.extract_target_table(&tokens, cursor_pos);
-
-                // SELECT has no target table
-                assert!(target.is_none());
-            }
-
-            #[test]
-            fn select_then_update_cursor_in_update() {
-                let l = lexer();
-                let sql = "SELECT * FROM users; UPDATE orders SET status = 'done'";
-                // Cursor at position 30 (in UPDATE statement)
-                let cursor_pos = 30;
-                let tokens = l.tokenize(sql, sql.len());
-
-                let target = l.extract_target_table(&tokens, cursor_pos);
-
-                assert!(target.is_some());
-                assert_eq!(target.unwrap().table, "orders");
-            }
-
-            #[test]
-            fn three_statements_cursor_in_middle() {
-                let l = lexer();
-                let sql = "UPDATE users SET x = 1; DELETE FROM posts WHERE id = 1; INSERT INTO orders (status) VALUES ('new')";
-                // Cursor at position 40 (in DELETE statement)
-                let cursor_pos = 40;
-                let tokens = l.tokenize(sql, sql.len());
-
-                let target = l.extract_target_table(&tokens, cursor_pos);
-
-                assert!(target.is_some());
-                assert_eq!(target.unwrap().table, "posts");
-            }
-
-            #[test]
-            fn three_statements_cursor_in_last() {
-                let l = lexer();
-                let sql = "UPDATE users SET x = 1; DELETE FROM posts WHERE id = 1; INSERT INTO orders (status) VALUES ('new')";
-                // Cursor at position 80 (in INSERT statement)
-                let cursor_pos = 80;
-                let tokens = l.tokenize(sql, sql.len());
-
-                let target = l.extract_target_table(&tokens, cursor_pos);
-
-                assert!(target.is_some());
-                assert_eq!(target.unwrap().table, "orders");
+                assert_eq!(target.as_ref().map(|t| t.table.as_str()), expected);
             }
         }
     }

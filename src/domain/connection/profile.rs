@@ -349,52 +349,30 @@ mod tests {
             assert_eq!(profile.database_type(), DatabaseType::SQLite);
         }
 
-        #[test]
-        fn sqlite_profile_rejects_empty_path() {
-            let result = ConnectionProfile::new_sqlite("Local", " ");
+        #[rstest::rstest]
+        #[case::empty_path(" ", SqliteConnectionConfigError::EmptyPath)]
+        #[case::unsupported_path_characters(
+            "/tmp/app\0.db",
+            SqliteConnectionConfigError::UnsupportedPath
+        )]
+        #[case::in_memory_database(
+            ":memory:",
+            SqliteConnectionConfigError::UnsupportedInMemoryDatabase
+        )]
+        #[case::uri_filename(
+            "file:/tmp/app.db?mode=ro",
+            SqliteConnectionConfigError::UnsupportedUriFilename
+        )]
+        fn sqlite_profile_reports_invalid_path(
+            #[case] path: &str,
+            #[case] expected: SqliteConnectionConfigError,
+        ) {
+            let result = ConnectionProfile::new_sqlite("Local", path);
 
-            assert!(matches!(
-                result,
-                Err(ConnectionProfileError::SqliteConfig(
-                    SqliteConnectionConfigError::EmptyPath
-                ))
-            ));
-        }
-
-        #[test]
-        fn sqlite_profile_rejects_unsupported_path_characters() {
-            let result = ConnectionProfile::new_sqlite("Local", "/tmp/app\0.db");
-
-            assert!(matches!(
-                result,
-                Err(ConnectionProfileError::SqliteConfig(
-                    SqliteConnectionConfigError::UnsupportedPath
-                ))
-            ));
-        }
-
-        #[test]
-        fn sqlite_profile_rejects_in_memory_database() {
-            let result = ConnectionProfile::new_sqlite("Local", ":memory:");
-
-            assert!(matches!(
-                result,
-                Err(ConnectionProfileError::SqliteConfig(
-                    SqliteConnectionConfigError::UnsupportedInMemoryDatabase
-                ))
-            ));
-        }
-
-        #[test]
-        fn sqlite_profile_rejects_uri_filename() {
-            let result = ConnectionProfile::new_sqlite("Local", "file:/tmp/app.db?mode=ro");
-
-            assert!(matches!(
-                result,
-                Err(ConnectionProfileError::SqliteConfig(
-                    SqliteConnectionConfigError::UnsupportedUriFilename
-                ))
-            ));
+            assert_eq!(
+                result.unwrap_err(),
+                ConnectionProfileError::SqliteConfig(expected)
+            );
         }
     }
 }

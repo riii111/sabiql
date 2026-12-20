@@ -312,42 +312,6 @@ mod tests {
     }
 
     #[test]
-    fn sql_literal_integer_rejects_overflow() {
-        let error = build_inline_edited_value(
-            DatabaseType::SQLite,
-            &QueryValue::SqlLiteral("7".to_string()),
-            "9223372036854775808",
-        )
-        .unwrap_err();
-
-        assert_eq!(error, InlineCellEditError::IntegerOverflow);
-    }
-
-    #[test]
-    fn sql_literal_real_rejects_non_finite_input() {
-        let error = build_inline_edited_value(
-            DatabaseType::SQLite,
-            &QueryValue::SqlLiteral("1.0".to_string()),
-            "1e999",
-        )
-        .unwrap_err();
-
-        assert_eq!(error, InlineCellEditError::NonFiniteReal);
-    }
-
-    #[test]
-    fn sql_literal_real_rejects_non_numeric_input() {
-        let error = build_inline_edited_value(
-            DatabaseType::SQLite,
-            &QueryValue::SqlLiteral("1.0".to_string()),
-            "NaN",
-        )
-        .unwrap_err();
-
-        assert_eq!(error, InlineCellEditError::InvalidReal);
-    }
-
-    #[test]
     fn postgres_sql_literal_is_not_treated_as_sqlite_numeric_cell() {
         let error = text_for_inline_edit(
             DatabaseType::PostgreSQL,
@@ -388,15 +352,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mysql_numeric_literal_rejects_invalid_lexeme() {
-        let error = build_inline_edited_value(
-            DatabaseType::MySQL,
-            &QueryValue::SqlLiteral("1".to_string()),
-            "1e",
-        )
-        .unwrap_err();
+    #[rstest::rstest]
+    #[case::integer_overflow(
+        DatabaseType::SQLite,
+        "7",
+        "9223372036854775808",
+        InlineCellEditError::IntegerOverflow
+    )]
+    #[case::real_non_finite(
+        DatabaseType::SQLite,
+        "1.0",
+        "1e999",
+        InlineCellEditError::NonFiniteReal
+    )]
+    #[case::real_non_numeric(DatabaseType::SQLite, "1.0", "NaN", InlineCellEditError::InvalidReal)]
+    #[case::mysql_numeric_literal_invalid_lexeme(
+        DatabaseType::MySQL,
+        "1",
+        "1e",
+        InlineCellEditError::InvalidNumeric
+    )]
+    fn invalid_numeric_draft_reports_the_conversion_error(
+        #[case] database: DatabaseType,
+        #[case] original: &str,
+        #[case] draft: &str,
+        #[case] expected: InlineCellEditError,
+    ) {
+        let value = QueryValue::SqlLiteral(original.to_string());
 
-        assert_eq!(error, InlineCellEditError::InvalidNumeric);
+        let error = build_inline_edited_value(database, &value, draft).unwrap_err();
+
+        assert_eq!(error, expected);
     }
 }
