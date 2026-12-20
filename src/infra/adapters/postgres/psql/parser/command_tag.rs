@@ -23,52 +23,23 @@ impl PostgresAdapter {
             input: tag.to_string(),
         };
 
+        let count = |index: usize| {
+            parts
+                .get(index)
+                .ok_or_else(&invalid)?
+                .parse::<u64>()
+                .map_err(|_| invalid())
+        };
+        let object = || parts.get(1).map(ToString::to_string).ok_or_else(&invalid);
+
         match parts[0] {
-            "SELECT" => {
-                let n = parts
-                    .get(1)
-                    .ok_or_else(&invalid)?
-                    .parse::<u64>()
-                    .map_err(|_| invalid())?;
-                Ok(CommandTag::Select(n))
-            }
-            "INSERT" => {
-                // INSERT oid count — count is at index 2
-                let n = parts
-                    .get(2)
-                    .ok_or_else(&invalid)?
-                    .parse::<u64>()
-                    .map_err(|_| invalid())?;
-                Ok(CommandTag::Insert(n))
-            }
-            "UPDATE" => {
-                let n = parts
-                    .get(1)
-                    .ok_or_else(&invalid)?
-                    .parse::<u64>()
-                    .map_err(|_| invalid())?;
-                Ok(CommandTag::Update(n))
-            }
-            "DELETE" => {
-                let n = parts
-                    .get(1)
-                    .ok_or_else(&invalid)?
-                    .parse::<u64>()
-                    .map_err(|_| invalid())?;
-                Ok(CommandTag::Delete(n))
-            }
-            "CREATE" => {
-                let obj = parts.get(1).ok_or_else(&invalid)?;
-                Ok(CommandTag::Create(obj.to_string()))
-            }
-            "DROP" => {
-                let obj = parts.get(1).ok_or_else(&invalid)?;
-                Ok(CommandTag::Drop(obj.to_string()))
-            }
-            "ALTER" => {
-                let obj = parts.get(1).ok_or_else(&invalid)?;
-                Ok(CommandTag::Alter(obj.to_string()))
-            }
+            "SELECT" => count(1).map(CommandTag::Select),
+            "INSERT" => count(2).map(CommandTag::Insert),
+            "UPDATE" => count(1).map(CommandTag::Update),
+            "DELETE" => count(1).map(CommandTag::Delete),
+            "CREATE" => object().map(CommandTag::Create),
+            "DROP" => object().map(CommandTag::Drop),
+            "ALTER" => object().map(CommandTag::Alter),
             "TRUNCATE" => Ok(CommandTag::Truncate),
             "BEGIN" => Ok(CommandTag::Begin),
             "COMMIT" => Ok(CommandTag::Commit),
@@ -527,6 +498,7 @@ mod tests {
 
     mod discard_rolled_back {
         use super::*;
+        use CommandTag::{Begin, Commit, Create, Delete, Insert, Rollback, Update};
 
         fn savepoint_tag() -> CommandTag {
             CommandTag::Other("SAVEPOINT".to_string())
@@ -536,122 +508,8 @@ mod tests {
         }
 
         #[test]
-        fn committed_txn() {
-            let tags = vec![CommandTag::Begin, CommandTag::Update(1), CommandTag::Commit];
-            assert_eq!(
-                PostgresAdapter::discard_rolled_back(&tags),
-                vec![CommandTag::Update(1)]
-            );
-        }
-
-        #[test]
-        fn full_rollback() {
-            let tags = vec![
-                CommandTag::Begin,
-                CommandTag::Update(1),
-                CommandTag::Rollback,
-            ];
-            let effective = PostgresAdapter::discard_rolled_back(&tags);
-            assert!(effective.is_empty());
-        }
-
-        #[test]
-        fn no_txn() {
-            let tags = vec![CommandTag::Update(1)];
-            assert_eq!(
-                PostgresAdapter::discard_rolled_back(&tags),
-                vec![CommandTag::Update(1)]
-            );
-        }
-
-        #[test]
-        fn savepoint_release() {
-            let tags = vec![
-                CommandTag::Begin,
-                CommandTag::Update(1),
-                savepoint_tag(),
-                CommandTag::Insert(1),
-                release_tag(),
-                CommandTag::Commit,
-            ];
-            assert_eq!(
-                PostgresAdapter::discard_rolled_back(&tags),
-                vec![CommandTag::Update(1), CommandTag::Insert(1)]
-            );
-        }
-
-        #[test]
-        fn partial_rollback() {
-            let tags = vec![
-                CommandTag::Begin,
-                CommandTag::Update(1),
-                savepoint_tag(),
-                CommandTag::Insert(1),
-                CommandTag::Rollback,
-                CommandTag::Commit,
-            ];
-            assert_eq!(
-                PostgresAdapter::discard_rolled_back(&tags),
-                vec![CommandTag::Update(1)]
-            );
-        }
-
-        #[test]
-        fn full_rollback_with_savepoint() {
-            let tags = vec![
-                CommandTag::Begin,
-                savepoint_tag(),
-                CommandTag::Create("TABLE".to_string()),
-                CommandTag::Rollback,
-                CommandTag::Commit,
-            ];
-            let effective = PostgresAdapter::discard_rolled_back(&tags);
-            assert!(effective.is_empty());
-        }
-
-        #[test]
-        fn unclosed_txn() {
-            let tags = vec![CommandTag::Begin, CommandTag::Update(1)];
-            assert_eq!(
-                PostgresAdapter::discard_rolled_back(&tags),
-                vec![CommandTag::Update(1)]
-            );
-        }
-
-        #[test]
         fn tcl_only() {
             let tags = vec![CommandTag::Begin, CommandTag::Commit];
-            let effective = PostgresAdapter::discard_rolled_back(&tags);
-            assert!(effective.is_empty());
-        }
-
-        #[test]
-        fn rollback_then_dml() {
-            let tags = vec![
-                CommandTag::Begin,
-                CommandTag::Update(1),
-                savepoint_tag(),
-                CommandTag::Insert(1),
-                CommandTag::Rollback,
-                CommandTag::Delete(3),
-                CommandTag::Commit,
-            ];
-            assert_eq!(
-                PostgresAdapter::discard_rolled_back(&tags),
-                vec![CommandTag::Update(1), CommandTag::Delete(3)]
-            );
-        }
-
-        #[test]
-        fn rollback_then_release_same_sp() {
-            let tags = vec![
-                CommandTag::Begin,
-                savepoint_tag(),
-                CommandTag::Insert(1),
-                CommandTag::Rollback,
-                release_tag(),
-                CommandTag::Commit,
-            ];
             let effective = PostgresAdapter::discard_rolled_back(&tags);
             assert!(effective.is_empty());
         }
@@ -673,34 +531,41 @@ mod tests {
             assert!(effective.is_empty());
         }
 
-        #[test]
-        fn multiple_txns() {
-            let tags = vec![
-                CommandTag::Begin,
-                CommandTag::Update(1),
-                CommandTag::Commit,
-                CommandTag::Begin,
-                CommandTag::Insert(1),
-                CommandTag::Commit,
-            ];
-            assert_eq!(
-                PostgresAdapter::discard_rolled_back(&tags),
-                vec![CommandTag::Update(1), CommandTag::Insert(1)]
-            );
-        }
-
-        #[test]
-        fn full_rollback_then_bare_dml() {
-            let tags = vec![
-                CommandTag::Begin,
-                CommandTag::Update(1),
-                CommandTag::Rollback,
-                CommandTag::Delete(3),
-            ];
-            assert_eq!(
-                PostgresAdapter::discard_rolled_back(&tags),
-                vec![CommandTag::Delete(3)]
-            );
+        #[rstest::rstest]
+        #[case::committed_txn(&[Begin, Update(1), Commit], &[Update(1)])]
+        #[case::no_txn(&[Update(1)], &[Update(1)])]
+        #[case::savepoint_release(
+            &[Begin, Update(1), savepoint_tag(), Insert(1), release_tag(), Commit],
+            &[Update(1), Insert(1)]
+        )]
+        #[case::partial_rollback(
+            &[Begin, Update(1), savepoint_tag(), Insert(1), Rollback, Commit],
+            &[Update(1)]
+        )]
+        #[case::unclosed_txn(&[Begin, Update(1)], &[Update(1)])]
+        #[case::rollback_then_dml(
+            &[Begin, Update(1), savepoint_tag(), Insert(1), Rollback, Delete(3), Commit],
+            &[Update(1), Delete(3)]
+        )]
+        #[case::multiple_txns(
+            &[Begin, Update(1), Commit, Begin, Insert(1), Commit],
+            &[Update(1), Insert(1)]
+        )]
+        #[case::full_rollback_then_bare_dml(&[Begin, Update(1), Rollback, Delete(3)], &[Delete(3)])]
+        #[case::full_rollback(&[Begin, Update(1), Rollback], &[])]
+        #[case::full_rollback_with_savepoint(
+            &[Begin, savepoint_tag(), Create("TABLE".to_string()), Rollback, Commit],
+            &[]
+        )]
+        #[case::rollback_then_release_same_sp(
+            &[Begin, savepoint_tag(), Insert(1), Rollback, release_tag(), Commit],
+            &[]
+        )]
+        fn keeps_changes_outside_rolled_back_frames(
+            #[case] tags: &[CommandTag],
+            #[case] expected: &[CommandTag],
+        ) {
+            assert_eq!(PostgresAdapter::discard_rolled_back(tags), expected);
         }
     }
 
@@ -756,40 +621,6 @@ mod tests {
         }
 
         #[test]
-        fn committed_txn_with_update() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "BEGIN\nUPDATE 1\nCOMMIT",
-                    "BEGIN; UPDATE t SET x=1; COMMIT"
-                ),
-                Some(CommandTag::Update(1))
-            );
-        }
-
-        #[test]
-        fn rolled_back_txn() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "BEGIN\nUPDATE 1\nROLLBACK",
-                    "BEGIN; UPDATE t SET x=1; ROLLBACK"
-                ),
-                Some(CommandTag::Rollback)
-            );
-        }
-
-        #[test]
-        fn partial_rollback_keeps_outer_dml() {
-            let stdout = "BEGIN\nUPDATE 1\nSAVEPOINT\nINSERT 0 1\nROLLBACK\nCOMMIT";
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    stdout,
-                    "BEGIN; UPDATE t SET x=1; SAVEPOINT s; INSERT INTO t VALUES(1); ROLLBACK TO SAVEPOINT s; COMMIT"
-                ),
-                Some(CommandTag::Update(1))
-            );
-        }
-
-        #[test]
         fn single_dml_stdout() {
             assert_eq!(
                 PostgresAdapter::parse_aggregate_command_tag("DELETE 3", "DELETE FROM t"),
@@ -814,133 +645,89 @@ mod tests {
         }
 
         #[test]
-        fn ctas_committed() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "BEGIN\nSELECT 1\nCOMMIT",
-                    "BEGIN; CREATE TABLE t AS SELECT 1; COMMIT"
-                ),
-                Some(CommandTag::Create("TABLE".to_string()))
-            );
-        }
-
-        #[test]
-        fn ctas_savepoint_rollback_with_outer_dml() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "BEGIN\nSAVEPOINT\nSELECT 1\nROLLBACK\nUPDATE 1\nCOMMIT",
-                    "BEGIN; SAVEPOINT s; CREATE TABLE t AS SELECT 1; ROLLBACK TO SAVEPOINT s; UPDATE t SET x=1; COMMIT"
-                ),
-                Some(CommandTag::Update(1))
-            );
-        }
-
-        #[test]
-        fn ctas_savepoint_rollback_no_other_dml() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "BEGIN\nSAVEPOINT\nSELECT 1\nROLLBACK\nCOMMIT",
-                    "BEGIN; SAVEPOINT s; CREATE TABLE t AS SELECT 1; ROLLBACK TO SAVEPOINT s; COMMIT"
-                ),
-                Some(CommandTag::Rollback)
-            );
-        }
-
-        #[test]
-        fn select_into_savepoint_rollback() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "BEGIN\nSAVEPOINT\nSELECT 5\nROLLBACK\nCOMMIT",
-                    "BEGIN; SAVEPOINT s; SELECT * INTO t FROM u; ROLLBACK TO SAVEPOINT s; COMMIT"
-                ),
-                Some(CommandTag::Rollback)
-            );
-        }
-
-        #[test]
-        fn single_ctas_no_txn() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "SELECT 1",
-                    "CREATE TABLE t AS SELECT 1"
-                ),
-                Some(CommandTag::Create("TABLE".to_string()))
-            );
-        }
-
-        #[test]
-        fn ctas_full_rollback() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "BEGIN\nSELECT 1\nROLLBACK",
-                    "BEGIN; CREATE TABLE t AS SELECT 1; ROLLBACK"
-                ),
-                Some(CommandTag::Rollback)
-            );
-        }
-
-        #[test]
-        fn create_temp_table_as() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "SELECT 1",
-                    "CREATE TEMP TABLE t AS SELECT 1"
-                ),
-                Some(CommandTag::Create("TABLE".to_string()))
-            );
-        }
-
-        #[test]
-        fn create_materialized_view() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "SELECT 1",
-                    "CREATE MATERIALIZED VIEW v AS SELECT 1"
-                ),
-                Some(CommandTag::Create("MATERIALIZED VIEW".to_string()))
-            );
-        }
-
-        #[test]
-        fn with_select_into() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "SELECT 1",
-                    "WITH cte AS (SELECT 1) SELECT * INTO t FROM cte"
-                ),
-                Some(CommandTag::Create("TABLE".to_string()))
-            );
-        }
-
-        #[test]
-        fn ctas_then_delete_no_txn() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "SELECT 1\nDELETE 1",
-                    "CREATE TABLE t AS SELECT 1; DELETE FROM users WHERE id = 1"
-                ),
-                Some(CommandTag::Create("TABLE".to_string()))
-            );
-        }
-
-        #[test]
-        fn select_into_then_delete_no_txn() {
-            assert_eq!(
-                PostgresAdapter::parse_aggregate_command_tag(
-                    "SELECT 5\nDELETE 1",
-                    "SELECT * INTO t FROM users; DELETE FROM users WHERE id = 1"
-                ),
-                Some(CommandTag::Create("TABLE".to_string()))
-            );
-        }
-
-        #[test]
         fn count_mismatch_fallback() {
             // 1 statement but 2 tags → skip correction, use last tag
             assert_eq!(
                 PostgresAdapter::parse_aggregate_command_tag("SELECT 1\nSELECT 2", "SELECT 1"),
                 Some(CommandTag::Select(2))
             );
+        }
+
+        #[rstest::rstest]
+        #[case::committed_txn_with_update(
+            "BEGIN\nUPDATE 1\nCOMMIT",
+            "BEGIN; UPDATE t SET x=1; COMMIT"
+        )]
+        #[case::partial_rollback_keeps_outer_dml(
+            "BEGIN\nUPDATE 1\nSAVEPOINT\nINSERT 0 1\nROLLBACK\nCOMMIT",
+            "BEGIN; UPDATE t SET x=1; SAVEPOINT s; INSERT INTO t VALUES(1); ROLLBACK TO SAVEPOINT s; COMMIT"
+        )]
+        #[case::ctas_savepoint_rollback_with_outer_dml(
+            "BEGIN\nSAVEPOINT\nSELECT 1\nROLLBACK\nUPDATE 1\nCOMMIT",
+            "BEGIN; SAVEPOINT s; CREATE TABLE t AS SELECT 1; ROLLBACK TO SAVEPOINT s; UPDATE t SET x=1; COMMIT"
+        )]
+        fn reports_the_surviving_update(#[case] stdout: &str, #[case] sql: &str) {
+            let tag = PostgresAdapter::parse_aggregate_command_tag(stdout, sql);
+
+            assert_eq!(tag, Some(CommandTag::Update(1)));
+        }
+
+        #[rstest::rstest]
+        #[case::rolled_back_txn("BEGIN\nUPDATE 1\nROLLBACK", "BEGIN; UPDATE t SET x=1; ROLLBACK")]
+        #[case::ctas_savepoint_rollback_no_other_dml(
+            "BEGIN\nSAVEPOINT\nSELECT 1\nROLLBACK\nCOMMIT",
+            "BEGIN; SAVEPOINT s; CREATE TABLE t AS SELECT 1; ROLLBACK TO SAVEPOINT s; COMMIT"
+        )]
+        #[case::select_into_savepoint_rollback(
+            "BEGIN\nSAVEPOINT\nSELECT 5\nROLLBACK\nCOMMIT",
+            "BEGIN; SAVEPOINT s; SELECT * INTO t FROM u; ROLLBACK TO SAVEPOINT s; COMMIT"
+        )]
+        #[case::ctas_full_rollback(
+            "BEGIN\nSELECT 1\nROLLBACK",
+            "BEGIN; CREATE TABLE t AS SELECT 1; ROLLBACK"
+        )]
+        fn reports_rollback_when_no_change_survives(#[case] stdout: &str, #[case] sql: &str) {
+            let tag = PostgresAdapter::parse_aggregate_command_tag(stdout, sql);
+
+            assert_eq!(tag, Some(CommandTag::Rollback));
+        }
+
+        #[rstest::rstest]
+        #[case::ctas_committed(
+            "BEGIN\nSELECT 1\nCOMMIT",
+            "BEGIN; CREATE TABLE t AS SELECT 1; COMMIT",
+            "TABLE"
+        )]
+        #[case::single_ctas_no_txn("SELECT 1", "CREATE TABLE t AS SELECT 1", "TABLE")]
+        #[case::create_temp_table_as("SELECT 1", "CREATE TEMP TABLE t AS SELECT 1", "TABLE")]
+        #[case::create_materialized_view(
+            "SELECT 1",
+            "CREATE MATERIALIZED VIEW v AS SELECT 1",
+            "MATERIALIZED VIEW"
+        )]
+        #[case::with_select_into(
+            "SELECT 1",
+            "WITH cte AS (SELECT 1) SELECT * INTO t FROM cte",
+            "TABLE"
+        )]
+        #[case::ctas_then_delete_no_txn(
+            "SELECT 1\nDELETE 1",
+            "CREATE TABLE t AS SELECT 1; DELETE FROM users WHERE id = 1",
+            "TABLE"
+        )]
+        #[case::select_into_then_delete_no_txn(
+            "SELECT 5\nDELETE 1",
+            "SELECT * INTO t FROM users; DELETE FROM users WHERE id = 1",
+            "TABLE"
+        )]
+        fn reports_the_created_object_when_select_creates_it(
+            #[case] stdout: &str,
+            #[case] sql: &str,
+            #[case] object: &str,
+        ) {
+            let tag = PostgresAdapter::parse_aggregate_command_tag(stdout, sql);
+
+            assert_eq!(tag, Some(CommandTag::Create(object.to_string())));
         }
     }
 }

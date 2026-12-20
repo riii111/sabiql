@@ -1,11 +1,9 @@
-use crate::adapters::test_support;
+use crate::adapters::sqlite::test_support::TestDatabase;
 use crate::domain::UNRESOLVED_FK_COLUMN;
-
-use super::SqliteAdapter;
 
 #[tokio::test]
 async fn composite_foreign_key_groups_columns_in_sequence_order() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         CREATE TABLE parent(a INTEGER, b INTEGER, PRIMARY KEY(a, b));
         CREATE TABLE child(
@@ -15,12 +13,8 @@ async fn composite_foreign_key_groups_columns_in_sequence_order() {
         );
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "child")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "child").await.unwrap();
 
     assert_eq!(detail.foreign_keys.len(), 1);
     assert_eq!(
@@ -35,7 +29,7 @@ async fn composite_foreign_key_groups_columns_in_sequence_order() {
 
 #[tokio::test]
 async fn foreign_key_without_target_columns_resolves_parent_primary_key() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         CREATE TABLE parent(a INTEGER, b INTEGER, PRIMARY KEY(a, b));
         CREATE TABLE child(
@@ -45,12 +39,8 @@ async fn foreign_key_without_target_columns_resolves_parent_primary_key() {
         );
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "child")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "child").await.unwrap();
 
     assert_eq!(
         detail.foreign_keys[0].to_columns,
@@ -61,7 +51,7 @@ async fn foreign_key_without_target_columns_resolves_parent_primary_key() {
 
 #[tokio::test]
 async fn foreign_key_to_missing_table_is_kept_as_unresolved() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         PRAGMA foreign_keys=OFF;
         CREATE TABLE child(
@@ -69,12 +59,8 @@ async fn foreign_key_to_missing_table_is_kept_as_unresolved() {
         );
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "child")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "child").await.unwrap();
 
     assert_eq!(detail.columns.len(), 1);
     assert_eq!(detail.foreign_keys.len(), 1);
@@ -85,7 +71,7 @@ async fn foreign_key_to_missing_table_is_kept_as_unresolved() {
 
 #[tokio::test]
 async fn foreign_key_to_missing_column_is_kept_as_unresolved() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         PRAGMA foreign_keys=OFF;
         CREATE TABLE parent(a INTEGER PRIMARY KEY);
@@ -94,12 +80,8 @@ async fn foreign_key_to_missing_column_is_kept_as_unresolved() {
         );
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "child")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "child").await.unwrap();
 
     assert_eq!(detail.foreign_keys.len(), 1);
     assert_eq!(
@@ -111,19 +93,15 @@ async fn foreign_key_to_missing_column_is_kept_as_unresolved() {
 
 #[tokio::test]
 async fn foreign_key_without_target_columns_and_missing_parent_pk_is_unresolved() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         PRAGMA foreign_keys=OFF;
         CREATE TABLE parent(a INTEGER);
         CREATE TABLE child(x INTEGER REFERENCES parent);
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "child")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "child").await.unwrap();
 
     assert_eq!(detail.foreign_keys.len(), 1);
     assert_eq!(
@@ -135,18 +113,14 @@ async fn foreign_key_without_target_columns_and_missing_parent_pk_is_unresolved(
 
 #[tokio::test]
 async fn foreign_key_target_column_matches_case_insensitively() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         CREATE TABLE parent(id INTEGER PRIMARY KEY);
         CREATE TABLE child(x INTEGER REFERENCES parent(ID));
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "child")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "child").await.unwrap();
 
     assert_eq!(detail.foreign_keys.len(), 1);
     assert_eq!(detail.foreign_keys[0].to_columns, vec!["ID".to_string()]);

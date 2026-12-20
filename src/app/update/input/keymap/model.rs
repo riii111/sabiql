@@ -83,6 +83,15 @@ impl Row {
 }
 
 impl Binding {
+    fn single(trigger: Trigger, output: Output) -> Self {
+        Self {
+            triggers: vec![trigger],
+            ide_triggers: None,
+            output,
+            condition: None,
+        }
+    }
+
     pub(super) fn action(action: Action, combos: &[KeyCombo]) -> Self {
         Self {
             triggers: combos.iter().copied().map(Trigger::Key).collect(),
@@ -93,21 +102,11 @@ impl Binding {
     }
 
     pub(super) fn text(target: InputTarget) -> Self {
-        Self {
-            triggers: vec![Trigger::Text],
-            ide_triggers: None,
-            output: Output::Text(target),
-            condition: None,
-        }
+        Self::single(Trigger::Text, Output::Text(target))
     }
 
     pub(super) fn text_any_modifiers(target: InputTarget) -> Self {
-        Self {
-            triggers: vec![Trigger::AnyText],
-            ide_triggers: None,
-            output: Output::Text(target),
-            condition: None,
-        }
+        Self::single(Trigger::AnyText, Output::Text(target))
     }
 
     pub(super) fn consume(mut self) -> Self {
@@ -116,48 +115,23 @@ impl Binding {
     }
 
     pub(super) fn any_modifiers(action: Action, key: Key) -> Self {
-        Self {
-            triggers: vec![Trigger::AnyModifiers(key)],
-            ide_triggers: None,
-            output: Output::Action(action),
-            condition: None,
-        }
+        Self::single(Trigger::AnyModifiers(key), Output::Action(action))
     }
 
     pub(super) fn no_ctrl_alt(action: Action, key: Key) -> Self {
-        Self {
-            triggers: vec![Trigger::NoCtrlAlt(key)],
-            ide_triggers: None,
-            output: Output::Action(action),
-            condition: None,
-        }
+        Self::single(Trigger::NoCtrlAlt(key), Output::Action(action))
     }
 
     pub(super) fn with_alt(action: Action, key: Key) -> Self {
-        Self {
-            triggers: vec![Trigger::WithAlt(key)],
-            ide_triggers: None,
-            output: Output::Action(action),
-            condition: None,
-        }
+        Self::single(Trigger::WithAlt(key), Output::Action(action))
     }
 
     pub(super) fn with_ctrl(action: Action, key: Key) -> Self {
-        Self {
-            triggers: vec![Trigger::WithCtrl(key)],
-            ide_triggers: None,
-            output: Output::Action(action),
-            condition: None,
-        }
+        Self::single(Trigger::WithCtrl(key), Output::Action(action))
     }
 
     pub(super) fn repeat(action: Action, key: Key) -> Self {
-        Self {
-            triggers: vec![Trigger::Repeat(key)],
-            ide_triggers: None,
-            output: Output::Action(action),
-            condition: None,
-        }
+        Self::single(Trigger::Repeat(key), Output::Action(action))
     }
 
     pub(super) fn with_no_ctrl_alt(mut self, key: Key) -> Self {
@@ -175,12 +149,7 @@ impl Binding {
         name: &'static str,
         aliases: &'static [&'static str],
     ) -> Self {
-        Self {
-            triggers: vec![Trigger::Command { name, aliases }],
-            ide_triggers: None,
-            output: Output::Command(command),
-            condition: None,
-        }
+        Self::single(Trigger::Command { name, aliases }, Output::Command(command))
     }
 
     pub(super) fn sequence(
@@ -189,17 +158,15 @@ impl Binding {
         second: KeyCombo,
         shifted_start: bool,
     ) -> Self {
-        Self {
-            triggers: vec![Trigger::Sequence {
+        Self::single(
+            Trigger::Sequence {
                 prefix,
                 second,
                 shifted_start,
                 any_start: false,
-            }],
-            ide_triggers: None,
-            output: Output::Action(action),
-            condition: None,
-        }
+            },
+            Output::Action(action),
+        )
     }
 
     pub(super) fn with_any_sequence_start(mut self) -> Self {

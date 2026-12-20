@@ -241,76 +241,38 @@ END";
     mod changes_query {
         use super::*;
 
-        #[test]
-        fn wraps_multi_statement_write_without_explicit_transaction() {
-            let query = "INSERT INTO users(id) VALUES (1); INSERT INTO users(id) VALUES (2);";
-
+        #[rstest::rstest]
+        #[case::wrapped_insert(
+            "INSERT INTO users(id) VALUES (1); INSERT INTO users(id) VALUES (2);",
+            "BEGIN;\nINSERT INTO users(id) VALUES (1); INSERT INTO users(id) VALUES (2)\n;\nCOMMIT\n;\nSELECT changes() AS affected_rows;"
+        )]
+        #[case::wrapped_replace(
+            "REPLACE INTO users(id) VALUES (1); SELECT * FROM missing",
+            "BEGIN;\nREPLACE INTO users(id) VALUES (1); SELECT * FROM missing\n;\nCOMMIT\n;\nSELECT changes() AS affected_rows;"
+        )]
+        #[case::wrapped_cte_insert(
+            "WITH payload(id) AS (VALUES (1)) INSERT INTO users(id) SELECT id FROM payload; SELECT * FROM missing",
+            "BEGIN;\nWITH payload(id) AS (VALUES (1)) INSERT INTO users(id) SELECT id FROM payload; SELECT * FROM missing\n;\nCOMMIT\n;\nSELECT changes() AS affected_rows;"
+        )]
+        #[case::unwrapped_vacuum(
+            "INSERT INTO users(id) VALUES (1); VACUUM",
+            "INSERT INTO users(id) VALUES (1); VACUUM\n;\nSELECT changes() AS affected_rows;"
+        )]
+        #[case::unwrapped_begin_commit(
+            "BEGIN; INSERT INTO users(id) VALUES (1); COMMIT",
+            "BEGIN; INSERT INTO users(id) VALUES (1); COMMIT\n;\nSELECT changes() AS affected_rows;"
+        )]
+        #[case::unwrapped_begin_end(
+            "BEGIN; INSERT INTO users(id) VALUES (1); END",
+            "BEGIN; INSERT INTO users(id) VALUES (1); END\n;\nSELECT changes() AS affected_rows;"
+        )]
+        fn appends_change_count_with_transaction_only_when_supported(
+            #[case] query: &str,
+            #[case] expected: &str,
+        ) {
             let wrapped = append_changes_query(query).unwrap();
 
-            assert_eq!(
-                wrapped,
-                "BEGIN;\nINSERT INTO users(id) VALUES (1); INSERT INTO users(id) VALUES (2)\n;\nCOMMIT\n;\nSELECT changes() AS affected_rows;"
-            );
-        }
-
-        #[test]
-        fn wraps_multi_statement_replace_without_explicit_transaction() {
-            let query = "REPLACE INTO users(id) VALUES (1); SELECT * FROM missing";
-
-            let wrapped = append_changes_query(query).unwrap();
-
-            assert_eq!(
-                wrapped,
-                "BEGIN;\nREPLACE INTO users(id) VALUES (1); SELECT * FROM missing\n;\nCOMMIT\n;\nSELECT changes() AS affected_rows;"
-            );
-        }
-
-        #[test]
-        fn wraps_multi_statement_with_write_without_explicit_transaction() {
-            let query = "WITH payload(id) AS (VALUES (1)) INSERT INTO users(id) SELECT id FROM payload; SELECT * FROM missing";
-
-            let wrapped = append_changes_query(query).unwrap();
-
-            assert_eq!(
-                wrapped,
-                "BEGIN;\nWITH payload(id) AS (VALUES (1)) INSERT INTO users(id) SELECT id FROM payload; SELECT * FROM missing\n;\nCOMMIT\n;\nSELECT changes() AS affected_rows;"
-            );
-        }
-
-        #[test]
-        fn keeps_transaction_incompatible_statement_outside_auto_transaction() {
-            let query = "INSERT INTO users(id) VALUES (1); VACUUM";
-
-            let wrapped = append_changes_query(query).unwrap();
-
-            assert_eq!(
-                wrapped,
-                "INSERT INTO users(id) VALUES (1); VACUUM\n;\nSELECT changes() AS affected_rows;"
-            );
-        }
-
-        #[test]
-        fn keeps_explicit_begin_commit_transaction_control() {
-            let query = "BEGIN; INSERT INTO users(id) VALUES (1); COMMIT";
-
-            let wrapped = append_changes_query(query).unwrap();
-
-            assert_eq!(
-                wrapped,
-                "BEGIN; INSERT INTO users(id) VALUES (1); COMMIT\n;\nSELECT changes() AS affected_rows;"
-            );
-        }
-
-        #[test]
-        fn keeps_explicit_begin_end_transaction_control() {
-            let query = "BEGIN; INSERT INTO users(id) VALUES (1); END";
-
-            let wrapped = append_changes_query(query).unwrap();
-
-            assert_eq!(
-                wrapped,
-                "BEGIN; INSERT INTO users(id) VALUES (1); END\n;\nSELECT changes() AS affected_rows;"
-            );
+            assert_eq!(wrapped, expected);
         }
     }
 

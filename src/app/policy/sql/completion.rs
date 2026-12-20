@@ -1341,6 +1341,15 @@ mod tests {
         CompletionEngine::new(Box::leak(Box::default()))
     }
 
+    fn table_metadata(db: &str, tables: &[(&str, &str)]) -> DatabaseMetadata {
+        let mut metadata = DatabaseMetadata::new(db.to_string());
+        metadata.table_summaries = tables
+            .iter()
+            .map(|&(schema, table)| TableSummary::new(schema.to_string(), table.to_string(), None))
+            .collect();
+        metadata
+    }
+
     fn create_table(schema: &str, name: &str, columns: &[&str]) -> Table {
         Table {
             schema: schema.to_string(),
@@ -1356,6 +1365,18 @@ mod tests {
         }
     }
 
+    fn users_context(schema: Option<&str>, alias: Option<&str>) -> SqlContext {
+        SqlContext {
+            tables: vec![TableReference {
+                schema: schema.map(str::to_string),
+                table: "users".to_string(),
+                alias: alias.map(str::to_string),
+            }],
+            ctes: vec![],
+            target_table: None,
+        }
+    }
+
     fn table_with_two_columns(col1: Column, col2: Column) -> Table {
         Table {
             schema: "public".to_string(),
@@ -1368,110 +1389,34 @@ mod tests {
     mod context_detection {
         use super::*;
 
-        #[test]
-        fn empty_input_returns_keyword_context() {
-            let e = engine();
-            let (token, ctx) = e.analyze("", 0);
+        use CompletionContext::{Column, Keyword, SchemaQualified, Table};
+        use rstest::rstest;
 
-            assert_eq!(token, "");
-            assert_eq!(ctx, CompletionContext::Keyword);
-        }
+        #[rstest]
+        #[case::empty("", "", Keyword)]
+        #[case::select("SELECT ", "", Column)]
+        #[case::from("SELECT * FROM ", "", Table)]
+        #[case::join("SELECT * FROM users JOIN ", "", Table)]
+        #[case::predicate("SELECT * FROM users WHERE ", "", Column)]
+        #[case::partial("SELECT * FROM us", "us", Table)]
+        #[case::schema("SELECT * FROM public.", "", SchemaQualified("public".into()))]
+        #[case::schema_table("SELECT * FROM public.us", "us", SchemaQualified("public".into()))]
+        #[case::insert_column("INSERT INTO users (na", "na", Column)]
+        #[case::insert_table("INSERT INTO us", "us", Table)]
+        #[case::insert_upsert(
+            "INSERT INTO users (id) VALUES (1) ON DUPLICATE KEY UPDATE na",
+            "na",
+            Column
+        )]
+        fn detects_token_and_context(
+            #[case] sql: &str,
+            #[case] expected: &str,
+            #[case] context: CompletionContext,
+        ) {
+            let (token, ctx) = engine().analyze(sql, sql.chars().count());
 
-        #[test]
-        fn after_select_returns_column_context() {
-            let e = engine();
-            let (token, ctx) = e.analyze("SELECT ", 7);
-
-            assert_eq!(token, "");
-            assert_eq!(ctx, CompletionContext::Column);
-        }
-
-        #[test]
-        fn after_from_returns_table_context() {
-            let e = engine();
-            let (token, ctx) = e.analyze("SELECT * FROM ", 14);
-
-            assert_eq!(token, "");
-            assert_eq!(ctx, CompletionContext::Table);
-        }
-
-        #[test]
-        fn after_join_returns_table_context() {
-            let e = engine();
-            let (token, ctx) = e.analyze("SELECT * FROM users JOIN ", 25);
-
-            assert_eq!(token, "");
-            assert_eq!(ctx, CompletionContext::Table);
-        }
-
-        #[test]
-        fn after_where_returns_column_context() {
-            let e = engine();
-            let (token, ctx) = e.analyze("SELECT * FROM users WHERE ", 26);
-
-            assert_eq!(token, "");
-            assert_eq!(ctx, CompletionContext::Column);
-        }
-
-        #[test]
-        fn partial_token_is_extracted() {
-            let e = engine();
-            let (token, ctx) = e.analyze("SELECT * FROM us", 16);
-
-            assert_eq!(token, "us");
-            assert_eq!(ctx, CompletionContext::Table);
-        }
-
-        #[test]
-        fn schema_dot_returns_schema_qualified() {
-            let e = engine();
-            let (token, ctx) = e.analyze("SELECT * FROM public.", 21);
-
-            assert_eq!(token, "");
-            assert_eq!(
-                ctx,
-                CompletionContext::SchemaQualified("public".to_string())
-            );
-        }
-
-        #[test]
-        fn schema_dot_with_partial_table() {
-            let e = engine();
-            let (token, ctx) = e.analyze("SELECT * FROM public.us", 23);
-
-            assert_eq!(token, "us");
-            assert_eq!(
-                ctx,
-                CompletionContext::SchemaQualified("public".to_string())
-            );
-        }
-
-        #[test]
-        fn insert_target_column_list_returns_column_context() {
-            let e = engine();
-            let (token, ctx) = e.analyze("INSERT INTO users (na", 21);
-
-            assert_eq!(token, "na");
-            assert_eq!(ctx, CompletionContext::Column);
-        }
-
-        #[test]
-        fn insert_target_table_returns_table_context() {
-            let e = engine();
-            let (token, ctx) = e.analyze("INSERT INTO us", 14);
-
-            assert_eq!(token, "us");
-            assert_eq!(ctx, CompletionContext::Table);
-        }
-
-        #[test]
-        fn upsert_assignment_returns_column_context() {
-            let e = engine();
-            let sql = "INSERT INTO users (id) VALUES (1) ON DUPLICATE KEY UPDATE na";
-            let (token, ctx) = e.analyze(sql, sql.chars().count());
-
-            assert_eq!(token, "na");
-            assert_eq!(ctx, CompletionContext::Column);
+            assert_eq!(token, expected);
+            assert_eq!(ctx, context);
         }
 
         #[test]
@@ -1629,11 +1574,7 @@ mod tests {
         fn table_name_prefix_ranked_over_qualified() {
             let e = engine();
 
-            let mut metadata = DatabaseMetadata::new("test_db".to_string());
-            metadata.table_summaries = vec![
-                TableSummary::new("users".to_string(), "data".to_string(), None),
-                TableSummary::new("public".to_string(), "users".to_string(), None),
-            ];
+            let metadata = table_metadata("test_db", &[("users", "data"), ("public", "users")]);
 
             let candidates = e.table_candidates(Some(&metadata), "u");
 
@@ -1673,57 +1614,26 @@ mod tests {
     mod string_and_comment_skip {
         use super::*;
 
-        #[test]
-        fn inside_single_quote_string_returns_empty() {
+        #[rstest::rstest]
+        #[case::single_quote_string("SELECT 'SEL")]
+        #[case::line_comment("-- SEL")]
+        #[case::block_comment("/* SEL")]
+        #[case::dollar_quote("SELECT $$SEL")]
+        fn unfinished_strings_and_comments_suppress_completion(#[case] sql: &str) {
             let e = engine();
 
-            let candidates = e.get_candidates("SELECT 'SEL", 11, None, None);
+            let candidates = e.get_candidates(sql, sql.chars().count(), None, None);
 
             assert!(candidates.is_empty());
         }
 
-        #[test]
-        fn inside_line_comment_returns_empty() {
+        #[rstest::rstest]
+        #[case::string("'value' SEL")]
+        #[case::comment("/* comment */ SEL")]
+        fn select_returns_after_closing_the_string_or_comment(#[case] sql: &str) {
             let e = engine();
 
-            let candidates = e.get_candidates("-- SEL", 6, None, None);
-
-            assert!(candidates.is_empty());
-        }
-
-        #[test]
-        fn inside_block_comment_returns_empty() {
-            let e = engine();
-
-            let candidates = e.get_candidates("/* SEL", 6, None, None);
-
-            assert!(candidates.is_empty());
-        }
-
-        #[test]
-        fn inside_dollar_quote_returns_empty() {
-            let e = engine();
-
-            let candidates = e.get_candidates("SELECT $$SEL", 12, None, None);
-
-            assert!(candidates.is_empty());
-        }
-
-        #[test]
-        fn after_closed_string_returns_candidates() {
-            let e = engine();
-
-            let candidates = e.get_candidates("'value' SEL", 11, None, None);
-
-            assert!(!candidates.is_empty());
-            assert!(candidates.iter().any(|c| c.text == "SELECT"));
-        }
-
-        #[test]
-        fn after_closed_comment_returns_candidates() {
-            let e = engine();
-
-            let candidates = e.get_candidates("/* comment */ SEL", 17, None, None);
+            let candidates = e.get_candidates(sql, sql.chars().count(), None, None);
 
             assert!(!candidates.is_empty());
             assert!(candidates.iter().any(|c| c.text == "SELECT"));
@@ -1733,30 +1643,36 @@ mod tests {
     mod mysql_completion {
         use super::*;
 
+        impl CompletionEngine<'_> {
+            fn mysql_candidates(
+                &self,
+                sql: &str,
+                cursor: usize,
+                metadata: Option<&DatabaseMetadata>,
+                table: Option<&Table>,
+            ) -> Vec<CompletionCandidate> {
+                self.get_candidates_for_database(
+                    sql,
+                    cursor,
+                    metadata,
+                    table,
+                    CompletionDatabaseScope {
+                        database_type: DatabaseType::MySQL,
+                        active_database: Some("app"),
+                    },
+                )
+            }
+        }
+
         fn metadata() -> DatabaseMetadata {
-            let mut metadata = DatabaseMetadata::new("app".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "app".to_string(),
-                "users".to_string(),
-                None,
-            )];
-            metadata
+            table_metadata("app", &[("app", "users")])
         }
 
         #[test]
         fn database_and_table_candidates_use_mysql_scope() {
             let e = engine();
             let metadata = metadata();
-            let candidates = e.get_candidates_for_database(
-                "SELECT * FROM ",
-                14,
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates = e.mysql_candidates("SELECT * FROM ", 14, Some(&metadata), None);
 
             assert!(candidates.iter().any(|candidate| {
                 candidate.text == "`app`" && candidate.kind == CompletionKind::Database
@@ -1774,23 +1690,10 @@ mod tests {
         #[test]
         fn mysql_table_candidates_preserve_case_variants() {
             let e = engine();
-            let mut metadata = DatabaseMetadata::new("app".to_string());
-            metadata.table_summaries = vec![
-                TableSummary::new("app".to_string(), "Foo".to_string(), None),
-                TableSummary::new("app".to_string(), "foo".to_string(), None),
-            ];
+            let metadata = table_metadata("app", &[("app", "Foo"), ("app", "foo")]);
 
             let sql = "SELECT * FROM f";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                sql.chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates = e.mysql_candidates(sql, sql.chars().count(), Some(&metadata), None);
 
             let table_names: Vec<_> = candidates
                 .iter()
@@ -1812,23 +1715,11 @@ mod tests {
                 create_table("app", "foo", &["wrong_column"]),
             );
             let e = CompletionEngine::new(&cache);
-            let mut metadata = DatabaseMetadata::new("app".to_string());
-            metadata.table_summaries = vec![
-                TableSummary::new("app".to_string(), "Foo".to_string(), None),
-                TableSummary::new("app".to_string(), "foo".to_string(), None),
-            ];
+            let metadata = table_metadata("app", &[("app", "Foo"), ("app", "foo")]);
 
             let sql = "SELECT f.ex FROM Foo AS f";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                "SELECT f.ex".chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates =
+                e.mysql_candidates(sql, "SELECT f.ex".chars().count(), Some(&metadata), None);
 
             assert!(candidates.iter().any(|candidate| {
                 candidate.text == "`exact_column`" && candidate.kind == CompletionKind::Column
@@ -1850,23 +1741,11 @@ mod tests {
                 create_table("app", "Foo", &["exact_column"]),
             );
             let e = CompletionEngine::new(&cache);
-            let mut metadata = DatabaseMetadata::new("app".to_string());
-            metadata.table_summaries = vec![
-                TableSummary::new("app".to_string(), "foo".to_string(), None),
-                TableSummary::new("app".to_string(), "Foo".to_string(), None),
-            ];
+            let metadata = table_metadata("app", &[("app", "foo"), ("app", "Foo")]);
 
             let sql = "SELECT Foo.ex FROM foo JOIN Foo";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                "SELECT Foo.ex".chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates =
+                e.mysql_candidates(sql, "SELECT Foo.ex".chars().count(), Some(&metadata), None);
 
             assert!(candidates.iter().any(|candidate| {
                 candidate.text == "`exact_column`" && candidate.kind == CompletionKind::Column
@@ -1891,12 +1770,7 @@ mod tests {
             #[case] after: &str,
             #[case] column: &str,
         ) {
-            let mut metadata = DatabaseMetadata::new("app".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "app".to_string(),
-                table.to_string(),
-                None,
-            )];
+            let metadata = table_metadata("app", &[("app", table)]);
 
             assert_alias_column(
                 &metadata,
@@ -1961,16 +1835,8 @@ mod tests {
                 format!("app.{table}"),
                 create_table("app", table, &[column]),
             );
-            let candidates = CompletionEngine::new(&cache).get_candidates_for_database(
-                sql,
-                cursor,
-                Some(metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates =
+                CompletionEngine::new(&cache).mysql_candidates(sql, cursor, Some(metadata), None);
 
             let expected = format!("`{column}`");
             assert!(
@@ -1984,24 +1850,10 @@ mod tests {
         #[test]
         fn mysql_database_and_table_candidates_do_not_duplicate_exact_text() {
             let e = engine();
-            let mut metadata = DatabaseMetadata::new("app".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "app".to_string(),
-                "app".to_string(),
-                None,
-            )];
+            let metadata = table_metadata("app", &[("app", "app")]);
 
             let sql = "SELECT * FROM app";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                sql.chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates = e.mysql_candidates(sql, sql.chars().count(), Some(&metadata), None);
 
             assert_eq!(
                 candidates
@@ -2024,23 +1876,11 @@ mod tests {
                 create_table("app", "foo", &["lower_column"]),
             );
             let e = CompletionEngine::new(&cache);
-            let mut metadata = DatabaseMetadata::new("app".to_string());
-            metadata.table_summaries = vec![
-                TableSummary::new("app".to_string(), "Foo".to_string(), None),
-                TableSummary::new("app".to_string(), "foo".to_string(), None),
-            ];
+            let metadata = table_metadata("app", &[("app", "Foo"), ("app", "foo")]);
 
             let sql = "SELECT f.col FROM FOO AS f";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                "SELECT f.col".chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates =
+                e.mysql_candidates(sql, "SELECT f.col".chars().count(), Some(&metadata), None);
 
             assert!(!candidates.iter().any(|candidate| {
                 matches!(candidate.text.as_str(), "`upper_column`" | "`lower_column`")
@@ -2051,16 +1891,7 @@ mod tests {
         #[test]
         fn mysql_keyword_candidates_include_describe() {
             let e = engine();
-            let candidates = e.get_candidates_for_database(
-                "DES",
-                3,
-                None,
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates = e.mysql_candidates("DES", 3, None, None);
 
             assert!(
                 candidates
@@ -2073,16 +1904,7 @@ mod tests {
         fn mysql_keyword_candidates_include_truncate_case_insensitively() {
             let e = engine();
             for prefix in ["TRU", "tru"] {
-                let candidates = e.get_candidates_for_database(
-                    prefix,
-                    prefix.chars().count(),
-                    None,
-                    None,
-                    CompletionDatabaseScope {
-                        database_type: DatabaseType::MySQL,
-                        active_database: Some("app"),
-                    },
-                );
+                let candidates = e.mysql_candidates(prefix, prefix.chars().count(), None, None);
 
                 assert!(candidates.iter().any(|candidate| {
                     candidate.text == "TRUNCATE" && candidate.kind == CompletionKind::Keyword
@@ -2093,16 +1915,7 @@ mod tests {
         #[test]
         fn mysql_keyword_candidates_omit_unsupported_full_keyword() {
             let e = engine();
-            let candidates = e.get_candidates_for_database(
-                "FUL",
-                3,
-                None,
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates = e.mysql_candidates("FUL", 3, None, None);
 
             assert!(!candidates.iter().any(|candidate| candidate.text == "FULL"));
         }
@@ -2118,16 +1931,7 @@ mod tests {
                 "SELECT `FROM",
                 "SELECT `a``",
             ] {
-                let candidates = e.get_candidates_for_database(
-                    sql,
-                    sql.chars().count(),
-                    None,
-                    None,
-                    CompletionDatabaseScope {
-                        database_type: DatabaseType::MySQL,
-                        active_database: Some("app"),
-                    },
-                );
+                let candidates = e.mysql_candidates(sql, sql.chars().count(), None, None);
 
                 assert!(candidates.is_empty(), "unexpected candidates for {sql}");
             }
@@ -2143,16 +1947,7 @@ mod tests {
                 "SELECT # comment\nSEL",
             ] {
                 let cursor = sql.chars().count();
-                let candidates = e.get_candidates_for_database(
-                    sql,
-                    cursor,
-                    None,
-                    None,
-                    CompletionDatabaseScope {
-                        database_type: DatabaseType::MySQL,
-                        active_database: Some("app"),
-                    },
-                );
+                let candidates = e.mysql_candidates(sql, cursor, None, None);
 
                 assert!(
                     candidates
@@ -2168,16 +1963,7 @@ mod tests {
             let e = engine();
             let metadata = metadata();
             let sql = r"SELECT 'it\'s' AS label FROM us";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                sql.chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates = e.mysql_candidates(sql, sql.chars().count(), Some(&metadata), None);
 
             assert!(candidates.iter().any(|candidate| {
                 candidate.text == "`users`" && candidate.kind == CompletionKind::Table
@@ -2189,16 +1975,7 @@ mod tests {
             let e = engine();
             let metadata = metadata();
             let sql = "SELECT 1--1 FROM us";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                sql.chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates = e.mysql_candidates(sql, sql.chars().count(), Some(&metadata), None);
 
             assert!(candidates.iter().any(|candidate| {
                 candidate.text == "`users`" && candidate.kind == CompletionKind::Table
@@ -2216,16 +1993,7 @@ mod tests {
             let metadata = metadata();
             let sql = "SELECT u.na FROM `app`.`users` AS `u`";
             let cursor = "SELECT u.na".chars().count();
-            let candidates = e.get_candidates_for_database(
-                sql,
-                cursor,
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates = e.mysql_candidates(sql, cursor, Some(&metadata), None);
 
             assert!(candidates.iter().any(|candidate| {
                 candidate.text == "`name`" && candidate.kind == CompletionKind::Column
@@ -2247,16 +2015,7 @@ mod tests {
             let metadata = metadata();
             let sql = "SELECT `x``y`.na FROM `app`.`users` AS `x``y`";
             let cursor = "SELECT `x``y`.na".chars().count();
-            let candidates = e.get_candidates_for_database(
-                sql,
-                cursor,
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates = e.mysql_candidates(sql, cursor, Some(&metadata), None);
 
             assert!(candidates.iter().any(|candidate| {
                 candidate.text == "`name`" && candidate.kind == CompletionKind::Column
@@ -2273,16 +2032,7 @@ mod tests {
             let e = engine();
             let metadata = metadata();
             let sql = "SELECT * FROM `app`.";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                sql.chars().count(),
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates = e.mysql_candidates(sql, sql.chars().count(), Some(&metadata), None);
 
             assert!(
                 candidates
@@ -2294,11 +2044,7 @@ mod tests {
         #[test]
         fn mysql_escaped_backtick_database_prefix_returns_selected_tables() {
             let e = engine();
-            let mut metadata = DatabaseMetadata::new("app`db".to_string());
-            metadata.table_summaries = vec![
-                TableSummary::new("app`db".to_string(), "users".to_string(), None),
-                TableSummary::new("other".to_string(), "events".to_string(), None),
-            ];
+            let metadata = table_metadata("app`db", &[("app`db", "users"), ("other", "events")]);
             let sql = "SELECT * FROM `app``db`.";
             let candidates = e.get_candidates_for_database(
                 sql,
@@ -2326,22 +2072,9 @@ mod tests {
         #[test]
         fn mysql_identifier_prefix_filters_before_quoting_and_escapes_backticks() {
             let e = engine();
-            let mut metadata = DatabaseMetadata::new("app".to_string());
-            metadata.table_summaries = vec![
-                TableSummary::new("app".to_string(), "order`items".to_string(), None),
-                TableSummary::new("app".to_string(), "users".to_string(), None),
-            ];
+            let metadata = table_metadata("app", &[("app", "order`items"), ("app", "users")]);
 
-            let candidates = e.get_candidates_for_database(
-                "SELECT * FROM order",
-                19,
-                Some(&metadata),
-                None,
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates = e.mysql_candidates("SELECT * FROM order", 19, Some(&metadata), None);
 
             assert!(candidates.iter().any(|candidate| {
                 candidate.text == "`order``items`" && candidate.kind == CompletionKind::Table
@@ -2358,11 +2091,6 @@ mod tests {
             let e = engine();
             let metadata = metadata();
             let table = create_table("app", "users", &["id", "name", "email"]);
-            let scope = CompletionDatabaseScope {
-                database_type: DatabaseType::MySQL,
-                active_database: Some("app"),
-            };
-
             for sql in [
                 "INSERT INTO users (na",
                 "REPLACE INTO users (na",
@@ -2372,13 +2100,8 @@ mod tests {
                 "REPLACE INTO users PARTITION (p0) (na",
                 "INSERT INTO app.users AS u (na",
             ] {
-                let candidates = e.get_candidates_for_database(
-                    sql,
-                    sql.chars().count(),
-                    Some(&metadata),
-                    Some(&table),
-                    scope,
-                );
+                let candidates =
+                    e.mysql_candidates(sql, sql.chars().count(), Some(&metadata), Some(&table));
 
                 assert!(candidates.iter().any(|candidate| {
                     candidate.text == "`name`" && candidate.kind == CompletionKind::Column
@@ -2396,16 +2119,8 @@ mod tests {
             let e = engine();
             let metadata = metadata();
             for sql in ["INSERT INTO us", "UPDATE us", "INSERT us", "REPLACE us"] {
-                let candidates = e.get_candidates_for_database(
-                    sql,
-                    sql.chars().count(),
-                    Some(&metadata),
-                    None,
-                    CompletionDatabaseScope {
-                        database_type: DatabaseType::MySQL,
-                        active_database: Some("app"),
-                    },
-                );
+                let candidates =
+                    e.mysql_candidates(sql, sql.chars().count(), Some(&metadata), None);
 
                 assert!(candidates.iter().any(|candidate| {
                     candidate.text == "`users`" && candidate.kind == CompletionKind::Table
@@ -2419,16 +2134,8 @@ mod tests {
             let metadata = metadata();
             let table = create_table("app", "users", &["id", "name", "email"]);
             let sql = "INSERT INTO users (id, na";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                sql.chars().count(),
-                Some(&metadata),
-                Some(&table),
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates =
+                e.mysql_candidates(sql, sql.chars().count(), Some(&metadata), Some(&table));
 
             assert!(
                 candidates
@@ -2445,16 +2152,8 @@ mod tests {
             let table = create_table("app", "users", &["id", "name", "email"]);
             let sql =
                 "INSERT INTO users (id, name) VALUES (1, 'Ada') ON DUPLICATE KEY UPDATE id = 1, na";
-            let candidates = e.get_candidates_for_database(
-                sql,
-                sql.chars().count(),
-                Some(&metadata),
-                Some(&table),
-                CompletionDatabaseScope {
-                    database_type: DatabaseType::MySQL,
-                    active_database: Some("app"),
-                },
-            );
+            let candidates =
+                e.mysql_candidates(sql, sql.chars().count(), Some(&metadata), Some(&table));
 
             assert!(
                 candidates
@@ -2485,16 +2184,8 @@ mod tests {
                     "`id`",
                 ),
             ] {
-                let candidates = e.get_candidates_for_database(
-                    sql,
-                    sql.chars().count(),
-                    Some(&metadata),
-                    Some(&table),
-                    CompletionDatabaseScope {
-                        database_type: DatabaseType::MySQL,
-                        active_database: Some("app"),
-                    },
-                );
+                let candidates =
+                    e.mysql_candidates(sql, sql.chars().count(), Some(&metadata), Some(&table));
 
                 assert!(
                     candidates
@@ -2705,12 +2396,7 @@ mod tests {
         use rstest::rstest;
 
         fn candidate_texts(database_type: DatabaseType, sql: &str) -> Vec<String> {
-            let mut metadata = DatabaseMetadata::new("main".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "main".to_string(),
-                "users".to_string(),
-                None,
-            )];
+            let metadata = table_metadata("main", &[("main", "users")]);
             engine()
                 .get_candidates_for_database(
                     sql,
@@ -2822,82 +2508,11 @@ mod tests {
         use super::*;
 
         #[test]
-        fn alias_dot_returns_alias_column_context() {
-            let e = engine();
-            let sql = "SELECT u.";
-            let tokens = SqlLexer::default().tokenize(sql, sql.len());
-            let sql_context = SqlContext {
-                tables: vec![TableReference {
-                    schema: None,
-                    table: "users".to_string(),
-                    alias: Some("u".to_string()),
-                }],
-                ctes: vec![],
-                target_table: None,
-            };
-
-            let (token, ctx) = e.analyze_with_context(sql, 9, &sql_context, &tokens);
-
-            assert_eq!(token, "");
-            assert_eq!(ctx, CompletionContext::AliasColumn("u".to_string()));
-        }
-
-        #[test]
-        fn alias_dot_partial_column_returns_alias_column_context() {
-            let e = engine();
-            let sql = "SELECT u.na";
-            let tokens = SqlLexer::default().tokenize(sql, sql.len());
-            let sql_context = SqlContext {
-                tables: vec![TableReference {
-                    schema: None,
-                    table: "users".to_string(),
-                    alias: Some("u".to_string()),
-                }],
-                ctes: vec![],
-                target_table: None,
-            };
-
-            let (token, ctx) = e.analyze_with_context(sql, 11, &sql_context, &tokens);
-
-            assert_eq!(token, "na");
-            assert_eq!(ctx, CompletionContext::AliasColumn("u".to_string()));
-        }
-
-        #[test]
-        fn table_name_dot_returns_alias_column_context() {
-            let e = engine();
-            let sql = "SELECT users.";
-            let tokens = SqlLexer::default().tokenize(sql, sql.len());
-            let sql_context = SqlContext {
-                tables: vec![TableReference {
-                    schema: None,
-                    table: "users".to_string(),
-                    alias: None,
-                }],
-                ctes: vec![],
-                target_table: None,
-            };
-
-            let (token, ctx) = e.analyze_with_context(sql, 13, &sql_context, &tokens);
-
-            assert_eq!(token, "");
-            assert_eq!(ctx, CompletionContext::AliasColumn("users".to_string()));
-        }
-
-        #[test]
         fn unknown_alias_dot_returns_schema_qualified() {
             let e = engine();
             let sql = "SELECT public.";
             let tokens = SqlLexer::default().tokenize(sql, sql.len());
-            let sql_context = SqlContext {
-                tables: vec![TableReference {
-                    schema: None,
-                    table: "users".to_string(),
-                    alias: Some("u".to_string()),
-                }],
-                ctes: vec![],
-                target_table: None,
-            };
+            let sql_context = users_context(None, Some("u"));
 
             let (token, ctx) = e.analyze_with_context(sql, 14, &sql_context, &tokens);
 
@@ -2907,6 +2522,27 @@ mod tests {
                 ctx,
                 CompletionContext::SchemaQualified("public".to_string())
             );
+        }
+
+        #[rstest::rstest]
+        #[case::alias_dot("SELECT u.", Some("u"), "", "u")]
+        #[case::alias_dot_partial_column("SELECT u.na", Some("u"), "na", "u")]
+        #[case::table_name_dot("SELECT users.", None, "", "users")]
+        fn known_qualifier_selects_columns_and_keeps_the_typed_prefix(
+            #[case] sql: &str,
+            #[case] alias: Option<&str>,
+            #[case] prefix: &str,
+            #[case] qualifier: &str,
+        ) {
+            let e = engine();
+            let end = sql.chars().count();
+            let tokens = SqlLexer::default().tokenize(sql, end);
+            let sql_context = users_context(None, alias);
+
+            let (token, ctx) = e.analyze_with_context(sql, end, &sql_context, &tokens);
+
+            assert_eq!(token, prefix);
+            assert_eq!(ctx, CompletionContext::AliasColumn(qualifier.to_string()));
         }
     }
 
@@ -2939,12 +2575,7 @@ mod tests {
                 target_table: None,
             };
 
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "public".to_string(),
-                "users".to_string(),
-                None,
-            )];
+            let metadata = table_metadata("test", &[("public", "users")]);
 
             let candidates = e.cte_or_table_candidates(&sql_context, Some(&metadata), "");
 
@@ -2994,22 +2625,9 @@ mod tests {
             cache.insert("public.users".to_string(), table);
             let e = CompletionEngine::new(&cache);
 
-            let sql_context = SqlContext {
-                tables: vec![TableReference {
-                    schema: Some("public".to_string()),
-                    table: "users".to_string(),
-                    alias: Some("u".to_string()),
-                }],
-                ctes: vec![],
-                target_table: None,
-            };
+            let sql_context = users_context(Some("public"), Some("u"));
 
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "public".to_string(),
-                "users".to_string(),
-                None,
-            )];
+            let metadata = table_metadata("test", &[("public", "users")]);
 
             let candidates = e.alias_column_candidates(
                 "u",
@@ -3028,15 +2646,7 @@ mod tests {
         fn non_cached_table_returns_empty() {
             let e = engine();
 
-            let sql_context = SqlContext {
-                tables: vec![TableReference {
-                    schema: None,
-                    table: "users".to_string(),
-                    alias: Some("u".to_string()),
-                }],
-                ctes: vec![],
-                target_table: None,
-            };
+            let sql_context = users_context(None, Some("u"));
 
             let candidates =
                 e.alias_column_candidates("u", &sql_context, None, "", DatabaseType::PostgreSQL);
@@ -3066,22 +2676,9 @@ mod tests {
             cache.insert("public.users".to_string(), table);
             let e = CompletionEngine::new(&cache);
 
-            let sql_context = SqlContext {
-                tables: vec![TableReference {
-                    schema: Some("public".to_string()),
-                    table: "users".to_string(),
-                    alias: Some("u".to_string()),
-                }],
-                ctes: vec![],
-                target_table: None,
-            };
+            let sql_context = users_context(Some("public"), Some("u"));
 
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "public".to_string(),
-                "users".to_string(),
-                None,
-            )];
+            let metadata = table_metadata("test", &[("public", "users")]);
 
             let candidates = e.alias_column_candidates(
                 "u",
@@ -3273,12 +2870,7 @@ mod tests {
         #[test]
         fn simple_from_returns_table() {
             let e = engine();
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "public".to_string(),
-                "users".to_string(),
-                None,
-            )];
+            let metadata = table_metadata("test", &[("public", "users")]);
 
             let missing = e.missing_tables("SELECT * FROM users", Some(&metadata));
 
@@ -3372,11 +2964,7 @@ mod tests {
         #[test]
         fn multiple_tables_returns_all() {
             let e = engine();
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![
-                TableSummary::new("public".to_string(), "users".to_string(), None),
-                TableSummary::new("public".to_string(), "orders".to_string(), None),
-            ];
+            let metadata = table_metadata("test", &[("public", "users"), ("public", "orders")]);
 
             let missing = e.missing_tables(
                 "SELECT * FROM users u JOIN orders o ON u.id = o.user_id",
@@ -3403,11 +2991,7 @@ mod tests {
             cache.insert("public.users".to_string(), table);
             let e = CompletionEngine::new(&cache);
 
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![
-                TableSummary::new("public".to_string(), "users".to_string(), None),
-                TableSummary::new("public".to_string(), "orders".to_string(), None),
-            ];
+            let metadata = table_metadata("test", &[("public", "users"), ("public", "orders")]);
 
             let missing = e.missing_tables(
                 "SELECT * FROM users u JOIN orders o ON u.id = o.user_id",
@@ -3422,12 +3006,7 @@ mod tests {
         #[test]
         fn cte_tables_are_excluded() {
             let e = engine();
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "public".to_string(),
-                "users".to_string(),
-                None,
-            )];
+            let metadata = table_metadata("test", &[("public", "users")]);
 
             let missing = e.missing_tables(
                 "WITH recent AS (SELECT * FROM users) SELECT * FROM recent",
@@ -3442,12 +3021,7 @@ mod tests {
         #[test]
         fn duplicate_tables_are_deduplicated() {
             let e = engine();
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "public".to_string(),
-                "users".to_string(),
-                None,
-            )];
+            let metadata = table_metadata("test", &[("public", "users")]);
 
             let missing = e.missing_tables(
                 "SELECT * FROM users u1 JOIN users u2 ON u1.id = u2.id",
@@ -3535,12 +3109,7 @@ mod tests {
             cache.insert("public.users".to_string(), table);
             let e = CompletionEngine::new(&cache);
 
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "public".to_string(),
-                "users".to_string(),
-                None,
-            )];
+            let metadata = table_metadata("test", &[("public", "users")]);
 
             // "u." should trigger alias column completion from cache
             let candidates =
@@ -3572,12 +3141,7 @@ mod tests {
         fn alias_completion_without_cache_falls_back_to_keywords() {
             let e = engine();
 
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "public".to_string(),
-                "users".to_string(),
-                None,
-            )];
+            let metadata = table_metadata("test", &[("public", "users")]);
 
             // "u." without cache should fallback to keywords
             let candidates =
@@ -3739,11 +3303,7 @@ mod tests {
             cache.insert("public.orders".to_string(), orders);
             let e = CompletionEngine::new(&cache);
 
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![
-                TableSummary::new("public".to_string(), "users".to_string(), None),
-                TableSummary::new("public".to_string(), "orders".to_string(), None),
-            ];
+            let metadata = table_metadata("test", &[("public", "users"), ("public", "orders")]);
 
             // UPDATE users with subquery referencing orders
             // Both tables are in SQL, but users is the target
@@ -3779,12 +3339,7 @@ mod tests {
             cache.insert("public.users".to_string(), users.clone());
             let e = CompletionEngine::new(&cache);
 
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![TableSummary::new(
-                "public".to_string(),
-                "users".to_string(),
-                None,
-            )];
+            let metadata = table_metadata("test", &[("public", "users")]);
 
             // SELECT has no target, so no boost
             let candidates = e.get_candidates("SELECT ", 7, Some(&metadata), Some(&users));
@@ -3842,11 +3397,7 @@ mod tests {
             cache.insert("public.users".to_string(), users);
             cache.insert("public.orders".to_string(), orders);
             let e = CompletionEngine::new(&cache);
-            let mut metadata = DatabaseMetadata::new("test".to_string());
-            metadata.table_summaries = vec![
-                TableSummary::new("public".to_string(), "users".to_string(), None),
-                TableSummary::new("public".to_string(), "orders".to_string(), None),
-            ];
+            let metadata = table_metadata("test", &[("public", "users"), ("public", "orders")]);
 
             let candidates = e.get_candidates("SELECT na FROM users", 9, Some(&metadata), None);
 

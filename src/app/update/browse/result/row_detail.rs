@@ -104,35 +104,30 @@ pub(in crate::update) fn scroll_row_detail(
 mod tests {
     use super::*;
     use crate::update::action::Action;
+    use crate::update::action::ScrollAmount::{FullPage, HalfPage, Line, ToEnd};
+    use crate::update::action::ScrollDirection::{Down, Right, Up};
+    use crate::update::test_fixtures::{
+        TestActions, preview_row, scroll_action, typed_preview_row,
+    };
     use std::sync::Arc;
-    use std::time::Instant;
 
     use crate::domain::{QueryResult, QuerySource, QueryValue};
     use crate::update::action::{ModalKind, ScrollTarget};
-    use crate::update::reducer::route;
 
     fn state_with_result() -> AppState {
         let mut state = AppState::new("test".to_string());
-        state
-            .query
-            .set_current_result(Arc::new(QueryResult::success(
-                "SELECT * FROM users".to_string(),
-                vec!["id".to_string(), "name".to_string()],
-                vec![vec!["1".to_string(), "alice".to_string()]],
-                1,
-                QuerySource::Preview,
-            )));
+        state.query.set_current_result(preview_row(
+            "SELECT * FROM users",
+            [("id", "1"), ("name", "alice")],
+            1,
+        ));
         state.result_interaction.activate_cell(0, 0);
         state
     }
 
     fn state_with_row_detail() -> AppState {
         let mut state = state_with_result();
-        route(
-            &mut state,
-            Action::OpenModal(ModalKind::RowDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::OpenModal(ModalKind::RowDetail));
         state
     }
 
@@ -140,11 +135,7 @@ mod tests {
     fn open_builds_row_detail() {
         let mut state = state_with_result();
 
-        route(
-            &mut state,
-            Action::OpenModal(ModalKind::RowDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::OpenModal(ModalKind::RowDetail));
 
         assert!(state.row_detail.is_active());
         assert_eq!(state.input_mode(), InputMode::RowDetail);
@@ -162,22 +153,14 @@ mod tests {
     #[test]
     fn open_builds_row_detail_from_typed_values() {
         let mut state = AppState::new("test".to_string());
-        state
-            .query
-            .set_current_result(Arc::new(QueryResult::success_with_values(
-                "SELECT payload".to_string(),
-                vec!["payload".to_string()],
-                vec![vec![QueryValue::Blob(vec![0xAB, 0xCD])]],
-                1,
-                QuerySource::Preview,
-            )));
+        state.query.set_current_result(typed_preview_row(
+            "SELECT payload",
+            [("payload", QueryValue::Blob(vec![0xAB, 0xCD]))],
+            1,
+        ));
         state.result_interaction.activate_cell(0, 0);
 
-        route(
-            &mut state,
-            Action::OpenModal(ModalKind::RowDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::OpenModal(ModalKind::RowDetail));
 
         assert!(state.row_detail.content().contains("BLOB (2 bytes) AB CD"));
         assert!(state.row_detail.json_for_yank().contains("X'ABCD'"));
@@ -188,19 +171,9 @@ mod tests {
         let mut state = AppState::new("test".to_string());
         state
             .query
-            .set_current_result(Arc::new(QueryResult::success(
-                "SELECT 1".to_string(),
-                vec!["id".to_string()],
-                vec![vec!["1".to_string()]],
-                1,
-                QuerySource::Preview,
-            )));
+            .set_current_result(preview_row("SELECT 1", [("id", "1")], 1));
 
-        route(
-            &mut state,
-            Action::OpenModal(ModalKind::RowDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::OpenModal(ModalKind::RowDetail));
 
         assert!(!state.row_detail.is_active());
         assert_eq!(state.input_mode(), InputMode::Normal);
@@ -209,18 +182,10 @@ mod tests {
     #[test]
     fn close_clears_state() {
         let mut state = state_with_result();
-        route(
-            &mut state,
-            Action::OpenModal(ModalKind::RowDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::OpenModal(ModalKind::RowDetail));
         assert!(state.row_detail.is_active());
 
-        route(
-            &mut state,
-            Action::CloseModal(ModalKind::RowDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::CloseModal(ModalKind::RowDetail));
 
         assert!(!state.row_detail.is_active());
         assert_eq!(state.input_mode(), InputMode::Normal);
@@ -230,7 +195,7 @@ mod tests {
     fn yank_display_text_returns_clipboard_effect() {
         let mut state = state_with_row_detail();
 
-        let effects = route(&mut state, Action::RowDetailYank, Instant::now());
+        let effects = state.route_now(Action::RowDetailYank);
 
         assert_eq!(effects.len(), 1);
         assert!(matches!(
@@ -244,7 +209,7 @@ mod tests {
     fn yank_json_returns_clipboard_effect() {
         let mut state = state_with_row_detail();
 
-        let effects = route(&mut state, Action::RowDetailYankJson, Instant::now());
+        let effects = state.route_now(Action::RowDetailYankJson);
 
         assert_eq!(effects.len(), 1);
         assert!(matches!(
@@ -262,15 +227,7 @@ mod tests {
         assert!(line_count > 3, "test content should span more than 3 lines");
         state.row_detail.scroll_down_by(line_count - 2, 1);
 
-        route(
-            &mut state,
-            Action::Scroll {
-                target: ScrollTarget::RowDetail,
-                direction: ScrollDirection::Down,
-                amount: ScrollAmount::Line,
-            },
-            Instant::now(),
-        );
+        state.route_now(scroll_action(ScrollTarget::RowDetail, Down, Line));
 
         assert_eq!(
             state.row_detail.scroll_offset(),
@@ -285,15 +242,7 @@ mod tests {
         let line_count = state.row_detail.line_count();
         assert!(line_count > 3, "test content should span more than 3 lines");
 
-        route(
-            &mut state,
-            Action::Scroll {
-                target: ScrollTarget::RowDetail,
-                direction: ScrollDirection::Down,
-                amount: ScrollAmount::ToEnd,
-            },
-            Instant::now(),
-        );
+        state.route_now(scroll_action(ScrollTarget::RowDetail, Down, ToEnd));
 
         assert_eq!(
             state.row_detail.scroll_offset(),
@@ -304,33 +253,17 @@ mod tests {
     #[test]
     fn horizontal_scroll_right_clamps_to_content_width() {
         let mut state = AppState::new("test".to_string());
-        state
-            .query
-            .set_current_result(Arc::new(QueryResult::success(
-                "SELECT * FROM users".to_string(),
-                vec!["note".to_string()],
-                vec![vec!["abcdefghijklmnopqrstuvwxyz".to_string()]],
-                1,
-                QuerySource::Preview,
-            )));
+        state.query.set_current_result(preview_row(
+            "SELECT * FROM users",
+            [("note", "abcdefghijklmnopqrstuvwxyz")],
+            1,
+        ));
         state.result_interaction.activate_cell(0, 0);
-        route(
-            &mut state,
-            Action::OpenModal(ModalKind::RowDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::OpenModal(ModalKind::RowDetail));
         state.ui.row_detail_content_visible_columns = 10;
 
         for _ in 0..100 {
-            route(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::RowDetail,
-                    direction: ScrollDirection::Right,
-                    amount: ScrollAmount::Line,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::RowDetail, Right, Line));
         }
 
         assert_eq!(
@@ -349,11 +282,7 @@ mod tests {
             QuerySource::Preview,
         )));
 
-        route(
-            &mut state,
-            Action::OpenModal(ModalKind::RowDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::OpenModal(ModalKind::RowDetail));
 
         assert!(!state.row_detail.is_active());
         assert_eq!(state.input_mode(), InputMode::Normal);
@@ -372,11 +301,7 @@ mod tests {
                 QuerySource::Preview,
             )));
 
-        route(
-            &mut state,
-            Action::OpenModal(ModalKind::RowDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::OpenModal(ModalKind::RowDetail));
 
         assert!(!state.row_detail.is_active());
         assert_eq!(state.input_mode(), InputMode::Normal);
@@ -389,15 +314,7 @@ mod tests {
         let line_count = state.row_detail.line_count();
         assert!(line_count > 3);
 
-        route(
-            &mut state,
-            Action::Scroll {
-                target: ScrollTarget::RowDetail,
-                direction: ScrollDirection::Down,
-                amount: ScrollAmount::FullPage,
-            },
-            Instant::now(),
-        );
+        state.route_now(scroll_action(ScrollTarget::RowDetail, Down, FullPage));
 
         assert_eq!(
             state.row_detail.scroll_offset(),
@@ -414,15 +331,7 @@ mod tests {
             .row_detail
             .scroll_down_by(line_count.saturating_sub(3), 3);
 
-        route(
-            &mut state,
-            Action::Scroll {
-                target: ScrollTarget::RowDetail,
-                direction: ScrollDirection::Up,
-                amount: ScrollAmount::FullPage,
-            },
-            Instant::now(),
-        );
+        state.route_now(scroll_action(ScrollTarget::RowDetail, Up, FullPage));
 
         assert_eq!(state.row_detail.scroll_offset(), 0);
     }
@@ -435,15 +344,7 @@ mod tests {
         let max_scroll = line_count.saturating_sub(3);
         state.row_detail.scroll_down_by(max_scroll, 3);
 
-        route(
-            &mut state,
-            Action::Scroll {
-                target: ScrollTarget::RowDetail,
-                direction: ScrollDirection::Down,
-                amount: ScrollAmount::HalfPage,
-            },
-            Instant::now(),
-        );
+        state.route_now(scroll_action(ScrollTarget::RowDetail, Down, HalfPage));
 
         assert_eq!(state.row_detail.scroll_offset(), max_scroll);
     }
@@ -453,15 +354,7 @@ mod tests {
         let mut state = state_with_row_detail();
         state.ui.row_detail_content_visible_rows = 2;
 
-        route(
-            &mut state,
-            Action::Scroll {
-                target: ScrollTarget::RowDetail,
-                direction: ScrollDirection::Down,
-                amount: ScrollAmount::HalfPage,
-            },
-            Instant::now(),
-        );
+        state.route_now(scroll_action(ScrollTarget::RowDetail, Down, HalfPage));
 
         assert_eq!(state.row_detail.scroll_offset(), 1);
     }
@@ -474,15 +367,7 @@ mod tests {
         state.row_detail.scroll_down_by(2, 1);
         state.ui.row_detail_content_visible_rows = 10;
 
-        route(
-            &mut state,
-            Action::Scroll {
-                target: ScrollTarget::RowDetail,
-                direction: ScrollDirection::Up,
-                amount: ScrollAmount::HalfPage,
-            },
-            Instant::now(),
-        );
+        state.route_now(scroll_action(ScrollTarget::RowDetail, Up, HalfPage));
 
         assert_eq!(state.row_detail.scroll_offset(), 0);
     }

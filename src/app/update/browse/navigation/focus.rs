@@ -21,8 +21,8 @@ pub(in crate::update) fn toggle_read_only(state: &mut AppState) -> Vec<Effect> {
 mod tests {
     use super::*;
     use crate::update::action::Action;
-    use crate::update::reducer::route;
-    use std::time::Instant;
+
+    use crate::update::test_fixtures::TestActions;
 
     mod toggle_read_only {
         use super::*;
@@ -32,7 +32,7 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             assert!(!state.session.is_read_only());
 
-            route(&mut state, Action::ToggleReadOnly, Instant::now());
+            state.route_now(Action::ToggleReadOnly);
 
             assert!(state.session.is_read_only());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -43,7 +43,7 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.session.enable_read_only();
 
-            route(&mut state, Action::ToggleReadOnly, Instant::now());
+            state.route_now(Action::ToggleReadOnly);
 
             assert!(state.session.is_read_only());
             assert_eq!(state.input_mode(), InputMode::ConfirmDialog);

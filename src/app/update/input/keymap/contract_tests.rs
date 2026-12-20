@@ -1,11 +1,12 @@
 use super::*;
-use crate::domain::{ConnectionId, DatabaseType, QueryResult, QuerySource};
+use crate::domain::{ConnectionId, DatabaseType};
 use crate::model::app_state::AppState;
 use crate::model::connection::error::test_support;
 use crate::model::shared::focused_pane::FocusedPane;
 use crate::model::shared::input_mode::InputMode;
 use crate::model::shared::key_sequence::KeySequenceState;
 use crate::model::sql_editor::modal::ConfirmationNotice;
+use crate::update::test_fixtures::{TestActions, preview_row};
 
 use crate::model::sql_editor::completion::{CompletionCandidate, CompletionKind};
 use crate::model::sql_editor::modal::SqlModalTab;
@@ -14,7 +15,6 @@ use crate::test_support::{begin_sql_confirmation, endpoint};
 use crate::update::action::ModalKind;
 use crate::update::input::handle_event;
 use crate::update::input::keymap::sql_edit_hints;
-use std::sync::Arc;
 
 fn check_state(state: &mut AppState) {
     let context = KeyContext::from_state(state);
@@ -252,15 +252,11 @@ fn visible_bindings_match_event_entry_in_representative_states() {
                         state.focus_pane(FocusedPane::Inspector);
                         check_state(&mut state);
                         state.focus_pane(FocusedPane::Result);
-                        state
-                            .query
-                            .set_current_result(Arc::new(QueryResult::success(
-                                "SELECT 1".to_string(),
-                                vec!["value".to_string()],
-                                vec![vec!["1".to_string()]],
-                                1,
-                                QuerySource::Preview,
-                            )));
+                        state.query.set_current_result(preview_row(
+                            "SELECT 1",
+                            [("value", "1")],
+                            1,
+                        ));
                         check_state(&mut state);
                         state.result_interaction.activate_cell(0, 0);
                         check_state(&mut state);
@@ -407,15 +403,26 @@ fn conditional_bindings_win_at_the_event_entry() {
     ));
 }
 
+#[rstest::rstest]
+#[case::sql_ctrl(InputMode::SqlModal, KeyCombo::ctrl(Key::Char('g')))]
+#[case::sql_alt(InputMode::SqlModal, KeyCombo::alt(Key::Char('g')))]
+#[case::json_ctrl(InputMode::JsonDetail, KeyCombo::ctrl(Key::Char('g')))]
+#[case::json_alt(InputMode::JsonDetail, KeyCombo::alt(Key::Char('g')))]
+fn modified_g_does_not_begin_document_navigation(#[case] mode: InputMode, #[case] key: KeyCombo) {
+    let view = state(DatabaseType::PostgreSQL, KeymapPreset::Default, mode);
+
+    let action = handle_event(InputEvent::Key(key), &view);
+
+    assert!(matches!(action, Action::None));
+}
+
 #[test]
 fn repeated_operators_and_prefixes_reach_their_state_transitions() {
     use crate::cmd::effect::Effect;
-    use crate::update::reducer::reduce;
-    use std::time::Instant;
 
     fn press(state: &mut AppState, key: char) -> Vec<Effect> {
         let action = handle_event(InputEvent::Key(KeyCombo::plain(Key::Char(key))), state);
-        reduce(state, action, Instant::now())
+        state.reduce_now(action)
     }
     let mut state = state(
         DatabaseType::PostgreSQL,
@@ -425,13 +432,7 @@ fn repeated_operators_and_prefixes_reach_their_state_transitions() {
     state.focus_pane(FocusedPane::Result);
     state
         .query
-        .set_current_result(Arc::new(QueryResult::success(
-            "SELECT 1".to_string(),
-            vec!["value".to_string()],
-            vec![vec!["1".to_string()]],
-            1,
-            QuerySource::Preview,
-        )));
+        .set_current_result(preview_row("SELECT 1", [("value", "1")], 1));
     state.result_interaction.activate_cell(0, 0);
 
     assert!(press(&mut state, 'y').is_empty());
@@ -460,12 +461,10 @@ fn repeated_operators_and_prefixes_reach_their_state_transitions() {
 #[test]
 fn confirmation_requires_a_fresh_y_press_in_both_presets() {
     use crate::cmd::effect::Effect;
-    use crate::update::reducer::route;
-    use std::time::Instant;
 
     fn dispatch(state: &mut AppState, event: InputEvent) -> Vec<Effect> {
         let action = handle_event(event, state);
-        route(state, action, Instant::now())
+        state.route_now(action)
     }
 
     for preset in [KeymapPreset::Default, KeymapPreset::Ide] {
@@ -520,9 +519,6 @@ fn confirmation_requires_a_fresh_y_press_in_both_presets() {
 
 #[test]
 fn confirmation_is_invalidated_when_query_or_connection_changes() {
-    use crate::update::reducer::route;
-    use std::time::Instant;
-
     for analyze in [false, true] {
         for change_connection in [false, true] {
             let mut state = state(
@@ -539,7 +535,7 @@ fn confirmation_is_invalidated_when_query_or_connection_changes() {
             } else {
                 Action::SqlModalSubmit
             };
-            assert!(route(&mut state, request, Instant::now()).is_empty());
+            assert!(state.route_now(request).is_empty());
             if change_connection {
                 state.session.activate_connection(
                     &ConnectionId::new(),
@@ -553,7 +549,7 @@ fn confirmation_is_invalidated_when_query_or_connection_changes() {
                     .set_content("DELETE FROM orders".into());
             }
             let confirm = handle_event(InputEvent::Key(KeyCombo::plain(Key::Char('y'))), &state);
-            assert!(route(&mut state, confirm, Instant::now()).is_empty());
+            assert!(state.route_now(confirm).is_empty());
             assert!(!state.query.is_running());
         }
     }

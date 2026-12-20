@@ -290,12 +290,8 @@ mod tests {
     use crate::update::action::InputTarget;
     use crate::update::action::TextKillDirection;
     use crate::update::action::{Action, ModalKind};
-    use crate::update::reducer::route;
-    use crate::update::test_fixtures;
-    use crate::update::test_fixtures::edit_text;
-    fn reduce(state: &mut AppState, action: &Action, now: Instant) -> Vec<Effect> {
-        route(state, action.clone(), now)
-    }
+
+    use crate::update::test_fixtures::{self, TestActions, preview_row};
 
     fn create_profile(name: &str) -> ConnectionProfile {
         ConnectionProfile::new_postgres(
@@ -312,6 +308,17 @@ mod tests {
 
     mod paste {
         use super::*;
+
+        fn paste(state: &mut AppState, text: impl Into<String>) {
+            state.route_now(Action::Paste {
+                target: InputTarget::ConnectionSetup,
+                text: text.into(),
+            });
+        }
+
+        fn value(state: &AppState, field: ConnectionField) -> &str {
+            state.connection_setup.input(field).unwrap().content()
+        }
 
         fn setup_state_with_field(field: ConnectionField) -> AppState {
             let mut state = AppState::new("test".to_string());
@@ -341,102 +348,38 @@ mod tests {
         fn port_filters_non_digits() {
             let mut state = setup_state_with_field(ConnectionField::Port);
 
-            reduce(
-                &mut state,
-                &Action::Paste {
-                    target: InputTarget::ConnectionSetup,
-                    text: "54ab32".to_string(),
-                },
-                Instant::now(),
-            );
+            paste(&mut state, "54ab32");
 
-            assert_eq!(
-                state
-                    .connection_setup
-                    .input(ConnectionField::Port)
-                    .unwrap()
-                    .content(),
-                "5432"
-            );
+            assert_eq!(value(&state, ConnectionField::Port), "5432");
         }
 
-        #[test]
-        fn port_respects_limit() {
+        #[rstest::rstest]
+        #[case::truncated("54", "321000", "54321")]
+        #[case::already_full("12345", "6", "12345")]
+        fn pasted_digits_fit_the_remaining_port_capacity(
+            #[case] current: &str,
+            #[case] input: &str,
+            #[case] expected: &str,
+        ) {
             let mut state = setup_state_with_field(ConnectionField::Port);
             state
                 .connection_setup
                 .input_mut(ConnectionField::Port)
                 .unwrap()
-                .set_content("54".to_string());
+                .set_content(current.to_string());
 
-            reduce(
-                &mut state,
-                &Action::Paste {
-                    target: InputTarget::ConnectionSetup,
-                    text: "321000".to_string(),
-                },
-                Instant::now(),
-            );
+            paste(&mut state, input);
 
-            assert_eq!(
-                state
-                    .connection_setup
-                    .input(ConnectionField::Port)
-                    .unwrap()
-                    .content(),
-                "54321"
-            );
-        }
-
-        #[test]
-        fn full_port_does_nothing() {
-            let mut state = setup_state_with_field(ConnectionField::Port);
-            state
-                .connection_setup
-                .input_mut(ConnectionField::Port)
-                .unwrap()
-                .set_content("12345".to_string());
-
-            reduce(
-                &mut state,
-                &Action::Paste {
-                    target: InputTarget::ConnectionSetup,
-                    text: "6".to_string(),
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(
-                state
-                    .connection_setup
-                    .input(ConnectionField::Port)
-                    .unwrap()
-                    .content(),
-                "12345"
-            );
+            assert_eq!(value(&state, ConnectionField::Port), expected);
         }
 
         #[test]
         fn strips_newlines() {
             let mut state = setup_state_with_field(ConnectionField::Host);
 
-            reduce(
-                &mut state,
-                &Action::Paste {
-                    target: InputTarget::ConnectionSetup,
-                    text: "local\nhost".to_string(),
-                },
-                Instant::now(),
-            );
+            paste(&mut state, "local\nhost");
 
-            assert_eq!(
-                state
-                    .connection_setup
-                    .input(ConnectionField::Host)
-                    .unwrap()
-                    .content(),
-                "localhost"
-            );
+            assert_eq!(value(&state, ConnectionField::Host), "localhost");
         }
 
         #[test]
@@ -444,14 +387,7 @@ mod tests {
             let mut state = setup_state_with_field(ConnectionField::SslMode);
             let ssl_mode_before = state.connection_setup.ssl_mode();
 
-            reduce(
-                &mut state,
-                &Action::Paste {
-                    target: InputTarget::ConnectionSetup,
-                    text: "disable".to_string(),
-                },
-                Instant::now(),
-            );
+            paste(&mut state, "disable");
 
             assert_eq!(state.connection_setup.ssl_mode(), ssl_mode_before);
         }
@@ -460,14 +396,7 @@ mod tests {
         fn host_paste_respects_limit() {
             let mut state = setup_state_with_field(ConnectionField::Host);
 
-            reduce(
-                &mut state,
-                &Action::Paste {
-                    target: InputTarget::ConnectionSetup,
-                    text: "a".repeat(300),
-                },
-                Instant::now(),
-            );
+            paste(&mut state, "a".repeat(300));
 
             assert_eq!(state.connection_setup.host.char_count(), 255);
         }
@@ -477,13 +406,9 @@ mod tests {
             let mut state = setup_state_with_field(ConnectionField::Port);
             state.record_kill("12x345678".to_string());
 
-            edit_text(
-                &mut state,
-                &Action::TextYank {
-                    target: InputTarget::ConnectionSetup,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextYank {
+                target: InputTarget::ConnectionSetup,
+            });
 
             assert_eq!(state.connection_setup.port.content(), "12345");
         }
@@ -497,14 +422,10 @@ mod tests {
                 .password
                 .set_content("secret".to_string());
 
-            edit_text(
-                &mut state,
-                &Action::TextKill {
-                    target: InputTarget::ConnectionSetup,
-                    direction: TextKillDirection::ToLineStart,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextKill {
+                target: InputTarget::ConnectionSetup,
+                direction: TextKillDirection::ToLineStart,
+            });
 
             assert_eq!(state.connection_setup.password.content(), "");
             assert_eq!(state.kill_buffer(), Some("safe-to-yank"));
@@ -513,41 +434,25 @@ mod tests {
 
     mod connection_save {
         use super::*;
-        use crate::domain::{MetadataState, QueryResult, QuerySource, TableSummary};
+        use crate::domain::{MetadataState, TableSummary};
         use crate::model::connection::cache::ConnectionCache;
         use crate::ports::outbound::{ConnectionFailureKind, DbOperationError};
 
         fn fill_valid_form(state: &mut AppState) {
-            state
-                .connection_setup
-                .input_mut(ConnectionField::Name)
-                .unwrap()
-                .set_content("test".to_string());
-            state
-                .connection_setup
-                .input_mut(ConnectionField::Host)
-                .unwrap()
-                .set_content("localhost".to_string());
-            state
-                .connection_setup
-                .input_mut(ConnectionField::Port)
-                .unwrap()
-                .set_content("5432".to_string());
-            state
-                .connection_setup
-                .input_mut(ConnectionField::Database)
-                .unwrap()
-                .set_content("db".to_string());
-            state
-                .connection_setup
-                .input_mut(ConnectionField::User)
-                .unwrap()
-                .set_content("user".to_string());
-            state
-                .connection_setup
-                .input_mut(ConnectionField::Password)
-                .unwrap()
-                .set_content("pass".to_string());
+            for (field, content) in [
+                (ConnectionField::Name, "test"),
+                (ConnectionField::Host, "localhost"),
+                (ConnectionField::Port, "5432"),
+                (ConnectionField::Database, "db"),
+                (ConnectionField::User, "user"),
+                (ConnectionField::Password, "pass"),
+            ] {
+                state
+                    .connection_setup
+                    .input_mut(field)
+                    .unwrap()
+                    .set_content(content.to_string());
+            }
         }
 
         #[test]
@@ -555,14 +460,14 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             fill_valid_form(&mut state);
 
-            reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
+            state.route_now(Action::ConnectionSetupSave);
             assert!(state.session.connection_state().is_connecting());
 
-            reduce(&mut state, &Action::ConnectionSetupCancel, Instant::now());
+            state.route_now(Action::ConnectionSetupCancel);
             assert!(state.session.connection_state().is_not_connected());
 
             state.modal.set_mode(InputMode::ConnectionSetup);
-            let effects = reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
+            let effects = state.route_now(Action::ConnectionSetupSave);
             assert!(
                 effects
                     .iter()
@@ -586,8 +491,8 @@ mod tests {
             state.connection_setup.set_first_run(false);
             fill_valid_form(&mut state);
 
-            reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
-            let effects = reduce(&mut state, &Action::ConnectionSetupCancel, Instant::now());
+            state.route_now(Action::ConnectionSetupSave);
+            let effects = state.route_now(Action::ConnectionSetupCancel);
 
             assert!(state.session.connection_state().is_connecting());
             assert_eq!(state.session.active_connection_id(), Some(&previous_id));
@@ -616,14 +521,10 @@ mod tests {
             };
             let run_id = state.session.begin_connection_save();
 
-            reduce(
-                &mut state,
-                &Action::ConnectionSaved {
-                    run_id,
-                    outcome: Err(ConnectionSaveError::Probe { error }),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionSaved {
+                run_id,
+                outcome: Err(ConnectionSaveError::Probe { error }),
+            });
 
             assert_eq!(state.modal.active_mode(), InputMode::ConnectionError);
             assert_eq!(
@@ -663,14 +564,10 @@ mod tests {
                     .set_database_type(DatabaseType::MySQL);
                 let run_id = state.session.begin_connection_save();
 
-                reduce(
-                    &mut state,
-                    &Action::ConnectionSaved {
-                        run_id,
-                        outcome: Err(ConnectionSaveError::Probe { error }),
-                    },
-                    Instant::now(),
-                );
+                state.route_now(Action::ConnectionSaved {
+                    run_id,
+                    outcome: Err(ConnectionSaveError::Probe { error }),
+                });
 
                 let error_info = state.connection_error.error_info().unwrap();
                 assert_eq!(error_info.summary(), expected);
@@ -707,16 +604,12 @@ mod tests {
             );
 
             fill_valid_form(&mut state);
-            reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
-            route(
-                &mut state,
-                Action::MySqlConnectionProbed {
-                    target,
-                    run_id: probe_run_id,
-                    outcome: Ok(0),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionSetupSave);
+            state.route_now(Action::MySqlConnectionProbed {
+                target,
+                run_id: probe_run_id,
+                outcome: Ok(0),
+            });
 
             assert_eq!(state.session.active_connection_id(), Some(&current_id));
             assert!(state.session.pending_mysql_connection_probe().is_none());
@@ -726,7 +619,7 @@ mod tests {
         fn cancelled_save_completion_is_ignored() {
             let mut state = AppState::new("test".to_string());
             fill_valid_form(&mut state);
-            let effects = reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
+            let effects = state.route_now(Action::ConnectionSetupSave);
             let run_id = effects
                 .iter()
                 .find_map(|effect| match effect {
@@ -735,25 +628,21 @@ mod tests {
                 })
                 .expect("save run id");
 
-            reduce(&mut state, &Action::ConnectionSetupCancel, Instant::now());
+            state.route_now(Action::ConnectionSetupCancel);
             assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
 
-            reduce(
-                &mut state,
-                &Action::ConnectionSaved {
-                    run_id,
-                    outcome: Ok(SavedConnection {
-                        target: ConnectionTarget {
-                            id: ConnectionId::new(),
-                            name: "stale".to_string(),
-                            endpoint: endpoint::postgres("postgres://localhost/stale"),
-                        },
-                        mysql_lower_case_table_names: None,
-                        metadata: None,
-                    }),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionSaved {
+                run_id,
+                outcome: Ok(SavedConnection {
+                    target: ConnectionTarget {
+                        id: ConnectionId::new(),
+                        name: "stale".to_string(),
+                        endpoint: endpoint::postgres("postgres://localhost/stale"),
+                    },
+                    mysql_lower_case_table_names: None,
+                    metadata: None,
+                }),
+            });
 
             assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
             assert!(state.session.active_connection_id().is_none());
@@ -773,22 +662,18 @@ mod tests {
             };
 
             test_fixtures::switch_connection(&mut state, target.clone());
-            reduce(
-                &mut state,
-                &Action::ConnectionSaved {
-                    run_id: save_run_id,
-                    outcome: Ok(SavedConnection {
-                        target: ConnectionTarget {
-                            id: ConnectionId::new(),
-                            name: "stale".to_string(),
-                            endpoint: endpoint::postgres("postgres://localhost/stale"),
-                        },
-                        mysql_lower_case_table_names: None,
-                        metadata: None,
-                    }),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionSaved {
+                run_id: save_run_id,
+                outcome: Ok(SavedConnection {
+                    target: ConnectionTarget {
+                        id: ConnectionId::new(),
+                        name: "stale".to_string(),
+                        endpoint: endpoint::postgres("postgres://localhost/stale"),
+                    },
+                    mysql_lower_case_table_names: None,
+                    metadata: None,
+                }),
+            });
 
             assert_eq!(
                 state
@@ -813,24 +698,20 @@ mod tests {
                 .set_connection_state(ConnectionState::Connected);
             let run_id = state.session.begin_connection_save();
 
-            reduce(
-                &mut state,
-                &Action::ConnectionSaved {
-                    run_id,
-                    outcome: Err(ConnectionSaveError::Probe {
-                        error: DbOperationError::ConnectionFailed("connection refused".to_string()),
-                    }),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionSaved {
+                run_id,
+                outcome: Err(ConnectionSaveError::Probe {
+                    error: DbOperationError::ConnectionFailed("connection refused".to_string()),
+                }),
+            });
 
             assert!(state.connection_error.is_save_and_connect_failure());
             assert!(state.connection_error.has_destination());
-            let effects = reduce(&mut state, &Action::RetryConnection, Instant::now());
+            let effects = state.route_now(Action::RetryConnection);
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::ConnectionError);
 
-            reduce(&mut state, &Action::ReenterConnectionSetup, Instant::now());
+            state.route_now(Action::ReenterConnectionSetup);
             assert_eq!(state.input_mode(), InputMode::ConnectionSetup);
         }
 
@@ -852,14 +733,10 @@ mod tests {
                 let run_id = state.session.begin_connection_save();
                 let expected = error.user_message();
 
-                reduce(
-                    &mut state,
-                    &Action::ConnectionSaved {
-                        run_id,
-                        outcome: Err(ConnectionSaveError::Metadata(error)),
-                    },
-                    Instant::now(),
-                );
+                state.route_now(Action::ConnectionSaved {
+                    run_id,
+                    outcome: Err(ConnectionSaveError::Metadata(error)),
+                });
 
                 assert_eq!(state.messages.last_error(), Some(expected.as_str()));
                 assert!(!state.messages.last_error().unwrap().contains("secret"));
@@ -872,7 +749,7 @@ mod tests {
             fill_valid_form(&mut state);
             let stale_run_id = state.query.begin_running(Instant::now());
 
-            reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
+            state.route_now(Action::ConnectionSetupSave);
 
             assert!(!state.query.is_running());
             assert!(!state.query.is_current_run(stale_run_id));
@@ -895,7 +772,7 @@ mod tests {
                 .unwrap()
                 .set_content("/tmp/app.db".to_string());
 
-            let effects = reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
+            let effects = state.route_now(Action::ConnectionSetupSave);
 
             assert_eq!(
                 state.session.connection_state(),
@@ -913,7 +790,7 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             fill_valid_form(&mut state);
 
-            let first_effects = reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
+            let first_effects = state.route_now(Action::ConnectionSetupSave);
             assert!(matches!(
                 first_effects.as_slice(),
                 [Effect::CancelTrackedTasks, Effect::SaveAndConnect { .. }]
@@ -922,7 +799,7 @@ mod tests {
             assert!(state.session.connection_state().is_connecting());
             assert_eq!(state.session.metadata_state(), &MetadataState::Loading);
 
-            let effects = reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
+            let effects = state.route_now(Action::ConnectionSetupSave);
 
             assert!(effects.is_empty());
             assert!(state.session.connection_state().is_connecting());
@@ -941,7 +818,7 @@ mod tests {
                 state.connection_setup.dropdown_next();
             }
 
-            let effects = reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
+            let effects = state.route_now(Action::ConnectionSetupSave);
 
             assert_eq!(state.connection_setup.ssl_mode, SslMode::Require);
             assert!(!state.connection_setup.has_open_dropdown());
@@ -979,7 +856,7 @@ mod tests {
                 .password
                 .set_content("  pass  ".to_string());
 
-            let effects = reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
+            let effects = state.route_now(Action::ConnectionSetupSave);
 
             assert!(matches!(
                 effects.as_slice(),
@@ -1013,7 +890,7 @@ mod tests {
                     metadata: None,
                 }),
             };
-            reduce(&mut state, &action, Instant::now());
+            state.route_now(action);
 
             assert!(!state.session.is_read_only());
         }
@@ -1037,13 +914,7 @@ mod tests {
                 .select_table("public", "users", &mut state.query);
             state
                 .query
-                .set_current_result(Arc::new(QueryResult::success(
-                    "SELECT 1".to_string(),
-                    vec!["col".to_string()],
-                    vec![vec!["val".to_string()]],
-                    10,
-                    QuerySource::Preview,
-                )));
+                .set_current_result(preview_row("SELECT 1", [("col", "val")], 10));
 
             let run_id = state.session.begin_connection_save();
             let action = Action::ConnectionSaved {
@@ -1059,7 +930,7 @@ mod tests {
                 }),
             };
             test_fixtures::seed_table_detail_cache(&mut state, "public.cached");
-            let effects = reduce(&mut state, &action, Instant::now());
+            let effects = state.route_now(action);
 
             assert!(state.session.metadata().is_none());
             assert!(state.session.tables().is_empty());
@@ -1100,7 +971,7 @@ mod tests {
             state.ui.set_explorer_selected_raw(4);
             fill_valid_form(&mut state);
 
-            reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
+            state.route_now(Action::ConnectionSetupSave);
 
             let saved = &state.connection_caches[&current_id];
             assert_eq!(saved.explorer_selected, 4);
@@ -1140,7 +1011,7 @@ mod tests {
                     metadata: None,
                 }),
             };
-            reduce(&mut state, &action, Instant::now());
+            state.route_now(action);
 
             assert!(!state.connection_caches.contains_key(&saved_id));
         }
@@ -1167,7 +1038,7 @@ mod tests {
                     metadata: None,
                 }),
             };
-            reduce(&mut state, &action, Instant::now());
+            state.route_now(action);
 
             assert!(!state.ui.pending_er_picker());
             assert_eq!(state.er_preparation.status(), ErStatus::Idle);
@@ -1191,7 +1062,7 @@ mod tests {
                 }),
             };
 
-            let effects = reduce(&mut state, &action, Instant::now());
+            let effects = state.route_now(action);
 
             assert!(effects.iter().any(|effect| matches!(
                 effect,
@@ -1212,7 +1083,7 @@ mod tests {
             fill_valid_form(&mut state);
             state.connection_setup.host.set_content("a".repeat(256));
 
-            reduce(&mut state, &Action::ConnectionSetupSave, Instant::now());
+            state.route_now(Action::ConnectionSetupSave);
 
             assert_eq!(
                 state
@@ -1283,11 +1154,7 @@ mod tests {
         fn opening_setup_clears_pending_probe() {
             let mut state = state_with_pending_mysql_probe();
 
-            let effects = reduce(
-                &mut state,
-                &Action::OpenModal(ModalKind::ConnectionSetup),
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::OpenModal(ModalKind::ConnectionSetup));
 
             assert!(state.session.pending_mysql_connection_probe().is_none());
             assert!(matches!(effects.as_slice(), [Effect::CancelConnectionTask]));
@@ -1297,11 +1164,7 @@ mod tests {
         fn opening_setup_retries_interrupted_table_detail() {
             let mut state = state_with_interrupted_table_detail();
 
-            let effects = reduce(
-                &mut state,
-                &Action::OpenModal(ModalKind::ConnectionSetup),
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::OpenModal(ModalKind::ConnectionSetup));
 
             assert!(state.session.pending_mysql_connection_probe().is_none());
             assert_table_detail_retry(&effects);
@@ -1311,11 +1174,9 @@ mod tests {
         fn loading_edit_clears_pending_probe() {
             let mut state = state_with_pending_mysql_probe();
 
-            let effects = reduce(
-                &mut state,
-                &Action::ConnectionEditLoaded(Ok(Box::new(create_profile("edited")))),
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::ConnectionEditLoaded(Ok(Box::new(
+                create_profile("edited"),
+            ))));
 
             assert!(state.session.pending_mysql_connection_probe().is_none());
             assert!(matches!(effects.as_slice(), [Effect::CancelConnectionTask]));
@@ -1325,11 +1186,9 @@ mod tests {
         fn loading_edit_retries_interrupted_table_detail() {
             let mut state = state_with_interrupted_table_detail();
 
-            let effects = reduce(
-                &mut state,
-                &Action::ConnectionEditLoaded(Ok(Box::new(create_profile("edited")))),
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::ConnectionEditLoaded(Ok(Box::new(
+                create_profile("edited"),
+            ))));
 
             assert!(state.session.pending_mysql_connection_probe().is_none());
             assert_table_detail_retry(&effects);
@@ -1340,11 +1199,7 @@ mod tests {
             let mut state = state_with_pending_mysql_probe();
             state.modal.set_mode(InputMode::ConnectionSetup);
 
-            let effects = reduce(
-                &mut state,
-                &Action::CloseModal(ModalKind::ConnectionSetup),
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::CloseModal(ModalKind::ConnectionSetup));
 
             assert!(state.session.pending_mysql_connection_probe().is_none());
             assert!(matches!(effects.as_slice(), [Effect::CancelConnectionTask]));
@@ -1355,11 +1210,7 @@ mod tests {
             let mut state = state_with_interrupted_table_detail();
             state.modal.set_mode(InputMode::ConnectionSetup);
 
-            let effects = reduce(
-                &mut state,
-                &Action::CloseModal(ModalKind::ConnectionSetup),
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::CloseModal(ModalKind::ConnectionSetup));
 
             assert!(state.session.pending_mysql_connection_probe().is_none());
             assert_table_detail_retry(&effects);
@@ -1373,11 +1224,7 @@ mod tests {
         fn is_first_run_true_when_no_connections() {
             let mut state = AppState::new("test".to_string());
 
-            reduce(
-                &mut state,
-                &Action::OpenModal(ModalKind::ConnectionSetup),
-                Instant::now(),
-            );
+            state.route_now(Action::OpenModal(ModalKind::ConnectionSetup));
 
             assert!(state.connection_setup.is_first_run());
         }
@@ -1388,11 +1235,7 @@ mod tests {
             let profile = create_profile("test");
             state.set_connections(vec![profile]);
 
-            reduce(
-                &mut state,
-                &Action::OpenModal(ModalKind::ConnectionSetup),
-                Instant::now(),
-            );
+            state.route_now(Action::OpenModal(ModalKind::ConnectionSetup));
 
             assert!(!state.connection_setup.is_first_run());
         }
@@ -1402,11 +1245,7 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/db");
 
-            reduce(
-                &mut state,
-                &Action::OpenModal(ModalKind::ConnectionSetup),
-                Instant::now(),
-            );
+            state.route_now(Action::OpenModal(ModalKind::ConnectionSetup));
 
             assert!(!state.connection_setup.is_first_run());
         }

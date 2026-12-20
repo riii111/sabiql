@@ -38,11 +38,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
             )],
             "Cancel",
             "Cancel",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::ModalBasics,
-            ],
+            HintSurface::BORDER_MODAL_BASICS,
         ),
     ]
 });

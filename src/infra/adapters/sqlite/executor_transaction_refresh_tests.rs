@@ -5,13 +5,9 @@ mod command_tags {
 
     #[tokio::test]
     async fn values_result_does_not_get_select_command_tag() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
 
-        let result = adapter
-            .execute_adhoc(&dsn, "VALUES (1)", AccessMode::ReadOnly)
-            .await
-            .unwrap();
+        let result = db.read_only("VALUES (1)").await.unwrap();
 
         assert_eq!(test_support::display_row(&result, 0), vec!["1".to_string()]);
         assert_eq!(result.command_tag, None);
@@ -19,20 +15,10 @@ mod command_tags {
 
     #[tokio::test]
     async fn dml_returns_affected_rows_command_tag() {
-        let (_dir, dsn) = test_support::make_sqlite_db(
-            r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a'), (2, 'b');
-            ",
-        );
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::two_users();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "UPDATE users SET name = 'x' WHERE id = 1",
-                AccessMode::ReadWrite,
-            )
+        let result = db
+            .read_write("UPDATE users SET name = 'x' WHERE id = 1")
             .await
             .unwrap();
 
@@ -42,20 +28,10 @@ mod command_tags {
 
     #[tokio::test]
     async fn replace_into_returns_insert_refresh_tag() {
-        let (_dir, dsn) = test_support::make_sqlite_db(
-            r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a');
-            ",
-        );
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::one_user();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "REPLACE INTO users(id, name) VALUES (1, 'z')",
-                AccessMode::ReadWrite,
-            )
+        let result = db
+            .read_write("REPLACE INTO users(id, name) VALUES (1, 'z')")
             .await
             .unwrap();
 
@@ -65,20 +41,10 @@ mod command_tags {
 
     #[tokio::test]
     async fn dml_with_following_select_uses_trailing_changes_result() {
-        let (_dir, dsn) = test_support::make_sqlite_db(
-            r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a');
-            ",
-        );
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::one_user();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "UPDATE users SET name = 'x' WHERE id = 1; SELECT 42",
-                AccessMode::ReadWrite,
-            )
+        let result = db
+            .read_write("UPDATE users SET name = 'x' WHERE id = 1; SELECT 42")
             .await
             .unwrap();
 
@@ -88,20 +54,10 @@ mod command_tags {
 
     #[tokio::test]
     async fn dml_with_following_select_preserves_result_set_and_refresh_tag() {
-        let (_dir, dsn) = test_support::make_sqlite_db(
-            r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a');
-            ",
-        );
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::one_user();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "UPDATE users SET name = 'x' WHERE id = 1; SELECT name FROM users",
-                AccessMode::ReadWrite,
-            )
+        let result = db
+            .read_write("UPDATE users SET name = 'x' WHERE id = 1; SELECT name FROM users")
             .await
             .unwrap();
 
@@ -112,21 +68,13 @@ mod command_tags {
 
     #[tokio::test]
     async fn multi_dml_uses_last_effective_refresh_tag() {
-        let (_dir, dsn) = test_support::make_sqlite_db(
-            r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a');
-            ",
-        );
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::one_user();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
+        let result = db
+            .read_write(
                 "INSERT INTO users(id, name) VALUES (2, 'b'), (3, 'c');
                      UPDATE users SET name = 'z' WHERE id IN (1, 2);
                      DELETE FROM users WHERE id = 3",
-                AccessMode::ReadWrite,
             )
             .await
             .unwrap();
@@ -137,15 +85,12 @@ mod command_tags {
 
     #[tokio::test]
     async fn ddl_wins_over_later_dml_for_refresh_tag() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
+        let result = db
+            .read_write(
                 "CREATE TABLE users(id INTEGER PRIMARY KEY);
                      INSERT INTO users(id) VALUES (1)",
-                AccessMode::ReadWrite,
             )
             .await
             .unwrap();
@@ -166,26 +111,19 @@ mod transaction_execution {
 
         #[tokio::test]
         async fn ddl_and_dml_still_roll_back_as_one_auto_transaction() {
-            let (_dir, dsn) = test_support::make_sqlite_db("");
-            let adapter = SqliteAdapter::new();
+            let db = TestDatabase::new("");
 
-            let result = adapter
-                .execute_adhoc(
-                    &dsn,
+            let result = db
+                .read_write(
                     "CREATE TABLE users(id INTEGER PRIMARY KEY);\
                      INSERT INTO users(id) VALUES (1);\
                      INSERT INTO missing(id) VALUES (2)",
-                    AccessMode::ReadWrite,
                 )
                 .await;
 
             assert!(matches!(result, Err(DbOperationError::ObjectMissing(_))));
-            let tables = adapter
-                .execute_adhoc(
-                    &dsn,
-                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'",
-                    AccessMode::ReadOnly,
-                )
+            let tables = db
+                .read_only("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'")
                 .await
                 .unwrap();
             assert_eq!(tables.data_row_count(), 0);
@@ -201,25 +139,17 @@ mod transaction_execution {
                 ),
                 ("PRAGMA [main].[application_id](7)", "PRAGMA application_id"),
             ] {
-                let (_dir, dsn) = test_support::make_sqlite_db("");
-                let adapter = SqliteAdapter::new();
+                let db = TestDatabase::new("");
 
-                let result = adapter
-                    .execute_adhoc(
-                        &dsn,
-                        &format!("{write}; SELECT * FROM missing_table"),
-                        AccessMode::ReadWrite,
-                    )
+                let result = db
+                    .read_write(&format!("{write}; SELECT * FROM missing_table"))
                     .await;
 
                 assert!(
                     matches!(result, Err(DbOperationError::ObjectMissing(_))),
                     "{write}"
                 );
-                let value = adapter
-                    .execute_adhoc(&dsn, read, AccessMode::ReadOnly)
-                    .await
-                    .unwrap();
+                let value = db.read_only(read).await.unwrap();
                 assert_eq!(
                     test_support::display_row(&value, 0),
                     vec!["0".to_string()],
@@ -230,12 +160,9 @@ mod transaction_execution {
 
         #[tokio::test]
         async fn vacuum_is_rejected_in_safe_mode() {
-            let (_dir, dsn) = test_support::make_sqlite_db("");
-            let adapter = SqliteAdapter::new();
+            let db = TestDatabase::new("");
 
-            let result = adapter
-                .execute_adhoc(&dsn, "VACUUM", AccessMode::ReadWrite)
-                .await;
+            let result = db.read_write("VACUUM").await;
 
             // VACUUM internally attaches a temporary database, so safe mode reports ATTACH.
             assert!(matches!(
@@ -247,39 +174,29 @@ mod transaction_execution {
 
         #[tokio::test]
         async fn journal_mode_change_in_mixed_sql_runs_outside_auto_transaction() {
-            let (_dir, dsn) = test_support::make_sqlite_db("");
-            let adapter = SqliteAdapter::new();
+            let db = TestDatabase::new("");
 
-            adapter
-                .execute_adhoc(
-                    &dsn,
-                    "PRAGMA journal_mode = WAL;\
+            db.read_write(
+                "PRAGMA journal_mode = WAL;\
                      CREATE TABLE users(id INTEGER PRIMARY KEY);\
                      INSERT INTO users(id) VALUES (1)",
-                    AccessMode::ReadWrite,
-                )
-                .await
-                .unwrap();
-            let rows = adapter
-                .execute_adhoc(&dsn, "SELECT id FROM users", AccessMode::ReadOnly)
-                .await
-                .unwrap();
+            )
+            .await
+            .unwrap();
+            let rows = db.read_only("SELECT id FROM users").await.unwrap();
 
             assert_eq!(test_support::display_row(&rows, 0), vec!["1".to_string()]);
         }
 
         #[tokio::test]
         async fn foreign_keys_change_in_mixed_sql_is_not_a_transaction_noop() {
-            let (_dir, dsn) = test_support::make_sqlite_db("");
-            let adapter = SqliteAdapter::new();
+            let db = TestDatabase::new("");
 
-            let result = adapter
-                .execute_adhoc(
-                    &dsn,
+            let result = db
+                .read_write(
                     "PRAGMA foreign_keys = ON;
                      CREATE TABLE parent(id INTEGER PRIMARY KEY);
                      PRAGMA foreign_keys",
-                    AccessMode::ReadWrite,
                 )
                 .await
                 .unwrap();
@@ -292,23 +209,27 @@ mod transaction_execution {
         use super::*;
 
         #[tokio::test]
-        async fn rolled_back_dml_returns_rollback_tag() {
-            let (_dir, dsn) =
-                test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-            let adapter = SqliteAdapter::new();
-
-            let result = adapter
-                .execute_adhoc(
-                    &dsn,
-                    "BEGIN; INSERT INTO users(id) VALUES (1); ROLLBACK",
-                    AccessMode::ReadWrite,
+        async fn rollback_is_visible_before_the_session_ends() {
+            let db = TestDatabase::empty_users();
+            let result = db
+                .read_write(
+                    "BEGIN; INSERT INTO users(id) VALUES (1); ROLLBACK; SELECT count(*) FROM users",
                 )
                 .await
                 .unwrap();
-            let rows = adapter
-                .execute_adhoc(&dsn, "SELECT id FROM users", AccessMode::ReadOnly)
+
+            assert_eq!(test_support::display_row(&result, 0), ["0"]);
+        }
+
+        #[tokio::test]
+        async fn rolled_back_dml_returns_rollback_tag() {
+            let db = TestDatabase::empty_users();
+
+            let result = db
+                .read_write("BEGIN; INSERT INTO users(id) VALUES (1); ROLLBACK")
                 .await
                 .unwrap();
+            let rows = db.read_only("SELECT id FROM users").await.unwrap();
 
             assert_eq!(result.command_tag, Some(CommandTag::Rollback));
             assert_eq!(rows.data_row_count(), 0);
@@ -316,69 +237,36 @@ mod transaction_execution {
 
         #[tokio::test]
         async fn full_rollback_inside_savepoint_discards_outer_dml() {
-            let (_dir, dsn) =
-                test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-            let adapter = SqliteAdapter::new();
+            let db = TestDatabase::empty_users();
 
-            let result = adapter
-                .execute_adhoc(
-                    &dsn,
+            let result = db
+                .read_write(
                     "BEGIN;
                      INSERT INTO users(id) VALUES (1);
                      SAVEPOINT sp;
                      INSERT INTO users(id) VALUES (2);
                      ROLLBACK",
-                    AccessMode::ReadWrite,
                 )
                 .await
                 .unwrap();
-            let rows = adapter
-                .execute_adhoc(&dsn, "SELECT id FROM users", AccessMode::ReadOnly)
-                .await
-                .unwrap();
+            let rows = db.read_only("SELECT id FROM users").await.unwrap();
 
             assert_eq!(result.command_tag, Some(CommandTag::Rollback));
             assert_eq!(rows.data_row_count(), 0);
         }
 
-        #[tokio::test]
-        async fn savepoint_rollback_discards_inner_dml_only() {
-            let (_dir, dsn) =
-                test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-            let adapter = SqliteAdapter::new();
-
-            let result = adapter
-                .execute_adhoc(
-                    &dsn,
-                    "BEGIN;
+        #[rstest::rstest]
+        #[case::inner_write(
+            "BEGIN;
                      INSERT INTO users(id) VALUES (1);
                      SAVEPOINT sp;
                      INSERT INTO users(id) VALUES (2);
                      ROLLBACK TO sp;
                      COMMIT",
-                    AccessMode::ReadWrite,
-                )
-                .await
-                .unwrap();
-            let rows = adapter
-                .execute_adhoc(&dsn, "SELECT id FROM users", AccessMode::ReadOnly)
-                .await
-                .unwrap();
-
-            assert_eq!(result.command_tag, Some(CommandTag::Insert(1)));
-            assert_eq!(test_support::display_row(&rows, 0), vec!["1".to_string()]);
-        }
-
-        #[tokio::test]
-        async fn rollback_to_keeps_savepoint_for_later_rollback() {
-            let (_dir, dsn) =
-                test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-            let adapter = SqliteAdapter::new();
-
-            let result = adapter
-                .execute_adhoc(
-                    &dsn,
-                    "BEGIN;
+            "1"
+        )]
+        #[case::repeated_rollback(
+            "BEGIN;
                      INSERT INTO users(id) VALUES (1);
                      SAVEPOINT sp;
                      INSERT INTO users(id) VALUES (2);
@@ -386,29 +274,10 @@ mod transaction_execution {
                      INSERT INTO users(id) VALUES (3);
                      ROLLBACK TO sp;
                      COMMIT",
-                    AccessMode::ReadWrite,
-                )
-                .await
-                .unwrap();
-            let rows = adapter
-                .execute_adhoc(&dsn, "SELECT id FROM users", AccessMode::ReadOnly)
-                .await
-                .unwrap();
-
-            assert_eq!(result.command_tag, Some(CommandTag::Insert(1)));
-            assert_eq!(test_support::display_row(&rows, 0), vec!["1".to_string()]);
-        }
-
-        #[tokio::test]
-        async fn rollback_to_named_outer_savepoint_discards_nested_frames() {
-            let (_dir, dsn) =
-                test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-            let adapter = SqliteAdapter::new();
-
-            let result = adapter
-                .execute_adhoc(
-                    &dsn,
-                    "BEGIN;
+            "1"
+        )]
+        #[case::named_outer_frame(
+            "BEGIN;
                      INSERT INTO users(id) VALUES (1);
                      SAVEPOINT outer_sp;
                      INSERT INTO users(id) VALUES (2);
@@ -416,83 +285,54 @@ mod transaction_execution {
                      INSERT INTO users(id) VALUES (3);
                      ROLLBACK TO outer_sp;
                      COMMIT",
-                    AccessMode::ReadWrite,
-                )
-                .await
-                .unwrap();
-            let rows = adapter
-                .execute_adhoc(&dsn, "SELECT id FROM users", AccessMode::ReadOnly)
-                .await
-                .unwrap();
-
-            assert_eq!(result.command_tag, Some(CommandTag::Insert(1)));
-            assert_eq!(test_support::display_row(&rows, 0), vec!["1".to_string()]);
-        }
-
-        #[tokio::test]
-        async fn top_level_savepoint_rollback_to_discards_inner_dml_only() {
-            let (_dir, dsn) =
-                test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-            let adapter = SqliteAdapter::new();
-
-            let result = adapter
-                .execute_adhoc(
-                    &dsn,
-                    "SAVEPOINT sp;
+            "1"
+        )]
+        #[case::top_level_savepoint(
+            "SAVEPOINT sp;
                      INSERT INTO users(id) VALUES (1);
                      INSERT INTO users(id) VALUES (2);
                      ROLLBACK TO sp;
                      INSERT INTO users(id) VALUES (3);
                      RELEASE sp",
-                    AccessMode::ReadWrite,
-                )
-                .await
-                .unwrap();
-            let rows = adapter
-                .execute_adhoc(&dsn, "SELECT id FROM users", AccessMode::ReadOnly)
-                .await
-                .unwrap();
+            "3"
+        )]
+        #[tokio::test]
+        async fn rollback_to_preserves_the_surviving_insert_and_its_tag(
+            #[case] sql: &str,
+            #[case] expected_id: &str,
+        ) {
+            let db = TestDatabase::empty_users();
+
+            let result = db.read_write(sql).await.unwrap();
+            let rows = db.read_only("SELECT id FROM users").await.unwrap();
 
             assert_eq!(result.command_tag, Some(CommandTag::Insert(1)));
-            assert_eq!(test_support::display_row(&rows, 0), vec!["3".to_string()]);
+            assert_eq!(
+                test_support::display_row(&rows, 0),
+                vec![expected_id.to_string()]
+            );
         }
 
         #[tokio::test]
         async fn top_level_savepoint_multi_write_rolls_back_when_later_statement_fails() {
-            let (_dir, dsn) =
-                test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-            let adapter = SqliteAdapter::new();
+            let db = TestDatabase::empty_users();
 
-            let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "SAVEPOINT sp; INSERT INTO users(id) VALUES (1); INSERT INTO missing(id) VALUES (2)", AccessMode::ReadWrite)
+            let result = db.read_write("SAVEPOINT sp; INSERT INTO users(id) VALUES (1); INSERT INTO missing(id) VALUES (2)")
             .await;
 
             assert!(matches!(result, Err(DbOperationError::ObjectMissing(_))));
-            let rows = adapter
-                .execute_adhoc(&dsn, "SELECT id FROM users", AccessMode::ReadOnly)
-                .await
-                .unwrap();
+            let rows = db.read_only("SELECT id FROM users").await.unwrap();
             assert_eq!(rows.data_row_count(), 0);
         }
 
         #[tokio::test]
         async fn top_level_savepoint_without_release_does_not_persist_on_success() {
-            let (_dir, dsn) =
-                test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-            let adapter = SqliteAdapter::new();
+            let db = TestDatabase::empty_users();
 
-            let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "SAVEPOINT sp; INSERT INTO users(id) VALUES (1); INSERT INTO users(id) VALUES (2)", AccessMode::ReadWrite)
+            let result = db.read_write("SAVEPOINT sp; INSERT INTO users(id) VALUES (1); INSERT INTO users(id) VALUES (2)")
             .await
             .unwrap();
-            let rows = adapter
-                .execute_adhoc(&dsn, "SELECT id FROM users", AccessMode::ReadOnly)
-                .await
-                .unwrap();
+            let rows = db.read_only("SELECT id FROM users").await.unwrap();
 
             assert_eq!(result.command_tag, Some(CommandTag::Rollback));
             assert_eq!(rows.data_row_count(), 0);
@@ -542,16 +382,10 @@ mod returning_results {
 
     #[tokio::test]
     async fn dml_returning_preserves_returned_rows() {
-        let (_dir, dsn) =
-            test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);");
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "INSERT INTO users(name) VALUES ('a') RETURNING id, name",
-                AccessMode::ReadWrite,
-            )
+        let result = db
+            .read_write("INSERT INTO users(name) VALUES ('a') RETURNING id, name")
             .await
             .unwrap();
 
@@ -565,16 +399,10 @@ mod returning_results {
 
     #[tokio::test]
     async fn dml_returning_preserves_empty_suffix_column() {
-        let (_dir, dsn) =
-            test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);");
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "INSERT INTO users(name) VALUES ('a') RETURNING id AS value_empty",
-                AccessMode::ReadWrite,
-            )
+        let result = db
+            .read_write("INSERT INTO users(name) VALUES ('a') RETURNING id AS value_empty")
             .await
             .unwrap();
 
@@ -585,20 +413,10 @@ mod returning_results {
 
     #[tokio::test]
     async fn update_returning_preserves_returned_rows() {
-        let (_dir, dsn) = test_support::make_sqlite_db(
-            r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a'), (2, 'b');
-            ",
-        );
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::two_users();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "UPDATE users SET name = 'x' RETURNING id, name",
-                AccessMode::ReadWrite,
-            )
+        let result = db
+            .read_write("UPDATE users SET name = 'x' RETURNING id, name")
             .await
             .unwrap();
 
@@ -608,20 +426,10 @@ mod returning_results {
 
     #[tokio::test]
     async fn delete_returning_preserves_returned_rows() {
-        let (_dir, dsn) = test_support::make_sqlite_db(
-            r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a'), (2, 'b');
-            ",
-        );
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::two_users();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "DELETE FROM users WHERE id = 1 RETURNING id, name",
-                AccessMode::ReadWrite,
-            )
+        let result = db
+            .read_write("DELETE FROM users WHERE id = 1 RETURNING id, name")
             .await
             .unwrap();
 
@@ -638,20 +446,10 @@ mod dml_command_tags {
 
     #[tokio::test]
     async fn dml_with_trailing_line_comment_returns_affected_rows() {
-        let (_dir, dsn) = test_support::make_sqlite_db(
-            r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a');
-            ",
-        );
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::one_user();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "DELETE FROM users WHERE id = 1 -- cleanup selected row",
-                AccessMode::ReadWrite,
-            )
+        let result = db
+            .read_write("DELETE FROM users WHERE id = 1 -- cleanup selected row")
             .await
             .unwrap();
 
@@ -661,16 +459,12 @@ mod dml_command_tags {
 
     #[tokio::test]
     async fn with_insert_reports_affected_rows_command_tag() {
-        let (_dir, dsn) =
-            test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::empty_users();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
+        let result = db
+            .read_write(
                 "WITH payload(id) AS (VALUES (1), (2))
                      INSERT INTO users(id) SELECT id FROM payload",
-                AccessMode::ReadWrite,
             )
             .await
             .unwrap();
@@ -709,15 +503,10 @@ mod ddl_command_tags {
 
     #[tokio::test]
     async fn ddl_returns_schema_refresh_command_tag() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "CREATE TABLE users(id INTEGER PRIMARY KEY)",
-                AccessMode::ReadWrite,
-            )
+        let result = db
+            .read_write("CREATE TABLE users(id INTEGER PRIMARY KEY)")
             .await
             .unwrap();
 

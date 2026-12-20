@@ -186,13 +186,14 @@ pub(in crate::update) fn scroll_to_cursor_result(
 
 #[cfg(test)]
 mod tests {
+    use crate::update::test_fixtures::TestActions;
     use std::sync::Arc;
 
     use super::*;
     use crate::domain::QuerySource;
     use crate::model::shared::key_sequence::Prefix;
     use crate::update::action::{Action, ScrollTarget, ScrollToCursorTarget};
-    use crate::update::reducer::{reduce, route};
+    use crate::update::reducer::reduce;
     use std::time::Instant;
 
     fn state_with_result_rows(rows: usize, pane_height: u16) -> AppState {
@@ -254,6 +255,14 @@ mod tests {
     mod page_scroll {
         use super::*;
 
+        fn scroll(state: &mut AppState, direction: ScrollDirection, amount: ScrollAmount) {
+            state.route_now(Action::Scroll {
+                target: ScrollTarget::Result,
+                direction,
+                amount,
+            });
+        }
+
         mod scroll_mode {
             use super::*;
 
@@ -261,15 +270,7 @@ mod tests {
             fn half_page_down_from_top() {
                 let mut state = state_with_result_rows(100, 25);
                 // visible = 25 - 5 = 20, half = 10
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::HalfPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Down, ScrollAmount::HalfPage);
 
                 assert_eq!(state.result_interaction.scroll_offset(), 10);
             }
@@ -279,15 +280,7 @@ mod tests {
                 let mut state = state_with_result_rows(100, 25);
                 state.result_interaction.set_scroll_offset(50);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Up,
-                        amount: ScrollAmount::HalfPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Up, ScrollAmount::HalfPage);
 
                 assert_eq!(state.result_interaction.scroll_offset(), 40);
             }
@@ -298,15 +291,7 @@ mod tests {
                 // visible = 20, max_scroll = 30-20 = 10
                 state.result_interaction.set_scroll_offset(5);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::FullPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Down, ScrollAmount::FullPage);
 
                 assert_eq!(state.result_interaction.scroll_offset(), 10);
             }
@@ -316,15 +301,7 @@ mod tests {
                 let mut state = state_with_result_rows(100, 25);
                 state.result_interaction.set_scroll_offset(5);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Up,
-                        amount: ScrollAmount::FullPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Up, ScrollAmount::FullPage);
 
                 assert_eq!(state.result_interaction.scroll_offset(), 0);
             }
@@ -339,14 +316,10 @@ mod tests {
                 // visible = 20, mid_viewport = 10, target = 0 + 10 = 10
                 state.result_interaction.activate_cell(0, 0);
 
-                route(
+                scroll(
                     &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Up,
-                        amount: ScrollAmount::ViewportMiddle,
-                    },
-                    Instant::now(),
+                    ScrollDirection::Up,
+                    ScrollAmount::ViewportMiddle,
                 );
 
                 assert_eq!(state.result_interaction.selection().row(), Some(10));
@@ -356,14 +329,10 @@ mod tests {
             fn scroll_middle_is_noop_in_scroll_mode() {
                 let mut state = state_with_result_rows(100, 25);
 
-                route(
+                scroll(
                     &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Up,
-                        amount: ScrollAmount::ViewportMiddle,
-                    },
-                    Instant::now(),
+                    ScrollDirection::Up,
+                    ScrollAmount::ViewportMiddle,
                 );
 
                 assert_eq!(state.result_interaction.scroll_offset(), 0);
@@ -379,15 +348,7 @@ mod tests {
                 state.result_interaction.activate_cell(30, 0);
                 state.result_interaction.set_scroll_offset(25);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Up,
-                        amount: ScrollAmount::HalfPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Up, ScrollAmount::HalfPage);
 
                 assert_eq!(state.result_interaction.selection().row(), Some(20));
                 assert_eq!(state.result_interaction.scroll_offset(), 15);
@@ -399,15 +360,7 @@ mod tests {
                 state.result_interaction.activate_cell(15, 3);
                 state.result_interaction.set_scroll_offset(10);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::HalfPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Down, ScrollAmount::HalfPage);
 
                 assert_eq!(state.result_interaction.selection().row(), Some(25));
                 assert_eq!(state.result_interaction.selection().cell(), Some(3));
@@ -423,15 +376,7 @@ mod tests {
                 state.result_interaction.activate_cell(10, 3);
                 state.result_interaction.set_scroll_offset(5);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::HalfPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Down, ScrollAmount::HalfPage);
 
                 assert_eq!(state.result_interaction.selection().row(), Some(20));
                 assert_eq!(state.result_interaction.selection().cell(), Some(3));
@@ -444,15 +389,7 @@ mod tests {
                 state.result_interaction.activate_cell(10, 0);
                 state.result_interaction.set_scroll_offset(5);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::FullPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Down, ScrollAmount::FullPage);
 
                 assert_eq!(state.result_interaction.selection().row(), Some(30));
                 assert_eq!(state.result_interaction.scroll_offset(), 25);
@@ -464,15 +401,7 @@ mod tests {
                 state.result_interaction.activate_cell(40, 0);
                 state.result_interaction.set_scroll_offset(30);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Up,
-                        amount: ScrollAmount::FullPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Up, ScrollAmount::FullPage);
 
                 assert_eq!(state.result_interaction.selection().row(), Some(20));
                 assert_eq!(state.result_interaction.scroll_offset(), 10);
@@ -481,82 +410,15 @@ mod tests {
 
         mod boundary_conditions {
             use super::*;
+            use ScrollAmount::{FullPage, HalfPage};
+            use ScrollDirection::{Down, Up};
 
             #[test]
             fn zero_height_scroll_mode_is_noop() {
                 let mut state = state_with_result_rows(100, 0);
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::HalfPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Down, ScrollAmount::HalfPage);
 
                 assert_eq!(state.result_interaction.scroll_offset(), 0);
-            }
-
-            #[test]
-            fn half_page_down_clamps_near_bottom() {
-                let mut state = state_with_result_rows(100, 25);
-                state.result_interaction.activate_cell(95, 0);
-                state.result_interaction.set_scroll_offset(75);
-
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::HalfPage,
-                    },
-                    Instant::now(),
-                );
-
-                assert_eq!(state.result_interaction.selection().row(), Some(99));
-                assert_eq!(state.result_interaction.scroll_offset(), 80);
-            }
-
-            #[test]
-            fn half_page_up_clamps_near_top() {
-                let mut state = state_with_result_rows(100, 25);
-                state.result_interaction.activate_cell(5, 0);
-                state.result_interaction.set_scroll_offset(3);
-
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Up,
-                        amount: ScrollAmount::HalfPage,
-                    },
-                    Instant::now(),
-                );
-
-                assert_eq!(state.result_interaction.selection().row(), Some(0));
-                assert_eq!(state.result_interaction.scroll_offset(), 0);
-            }
-
-            #[test]
-            fn visible_zero_cell_active_is_noop() {
-                let mut state = state_with_result_rows(100, 0);
-                state.result_interaction.activate_cell(5, 1);
-                state.result_interaction.set_scroll_offset(3);
-
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::HalfPage,
-                    },
-                    Instant::now(),
-                );
-
-                assert_eq!(state.result_interaction.selection().row(), Some(5));
-                assert_eq!(state.result_interaction.selection().cell(), Some(1));
-                assert_eq!(state.result_interaction.scroll_offset(), 3);
             }
 
             #[test]
@@ -564,75 +426,42 @@ mod tests {
                 let mut state = state_with_result_rows(10, 25);
                 state.result_interaction.activate_cell(3, 0);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::HalfPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Down, ScrollAmount::HalfPage);
 
                 assert_eq!(state.result_interaction.selection().row(), Some(9));
                 assert_eq!(state.result_interaction.scroll_offset(), 0);
             }
 
-            #[test]
-            fn full_page_down_clamps_near_bottom() {
+            #[rstest::rstest]
+            #[case::half_down(HalfPage, Down, (95, 75), (99, 80))]
+            #[case::half_up(HalfPage, Up, (5, 3), (0, 0))]
+            #[case::full_down(FullPage, Down, (90, 75), (99, 80))]
+            #[case::full_up(FullPage, Up, (10, 5), (0, 0))]
+            fn page_motion_clamps_selected_row_and_offset(
+                #[case] amount: ScrollAmount,
+                #[case] direction: ScrollDirection,
+                #[case] start: (usize, usize),
+                #[case] expected: (usize, usize),
+            ) {
                 let mut state = state_with_result_rows(100, 25);
-                state.result_interaction.activate_cell(90, 0);
-                state.result_interaction.set_scroll_offset(75);
+                state.result_interaction.activate_cell(start.0, 0);
+                state.result_interaction.set_scroll_offset(start.1);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::FullPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, direction, amount);
 
-                assert_eq!(state.result_interaction.selection().row(), Some(99));
-                assert_eq!(state.result_interaction.scroll_offset(), 80);
+                assert_eq!(state.result_interaction.selection().row(), Some(expected.0));
+                assert_eq!(state.result_interaction.scroll_offset(), expected.1);
             }
 
-            #[test]
-            fn full_page_up_clamps_near_top() {
-                let mut state = state_with_result_rows(100, 25);
-                state.result_interaction.activate_cell(10, 0);
-                state.result_interaction.set_scroll_offset(5);
-
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Up,
-                        amount: ScrollAmount::FullPage,
-                    },
-                    Instant::now(),
-                );
-
-                assert_eq!(state.result_interaction.selection().row(), Some(0));
-                assert_eq!(state.result_interaction.scroll_offset(), 0);
-            }
-
-            #[test]
-            fn visible_zero_cell_active_full_page_is_noop() {
+            #[rstest::rstest]
+            #[case::half(HalfPage)]
+            #[case::full(FullPage)]
+            fn zero_visible_rows_leave_the_cell_and_offset_unchanged(#[case] amount: ScrollAmount) {
                 let mut state = state_with_result_rows(100, 0);
                 state.result_interaction.activate_cell(5, 1);
                 state.result_interaction.set_scroll_offset(3);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Result,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::FullPage,
-                    },
-                    Instant::now(),
-                );
+                scroll(&mut state, ScrollDirection::Down, amount);
 
                 assert_eq!(state.result_interaction.selection().row(), Some(5));
                 assert_eq!(state.result_interaction.selection().cell(), Some(1));
@@ -644,66 +473,28 @@ mod tests {
     mod result_scroll_to_cursor {
         use super::*;
 
-        #[test]
-        fn scroll_cursor_center_centers_on_selected_row() {
+        #[rstest::rstest]
+        #[case::center(CursorPosition::Center, 50, 50, 40)]
+        #[case::top(CursorPosition::Top, 30, 20, 30)]
+        #[case::bottom(CursorPosition::Bottom, 30, 30, 11)]
+        #[case::clamp_top(CursorPosition::Top, 95, 80, 80)]
+        fn positions_selected_row_and_consumes_z(
+            #[case] position: CursorPosition,
+            #[case] row: usize,
+            #[case] offset: usize,
+            #[case] expected: usize,
+        ) {
             let mut state = state_with_result_rows(100, 25);
-            // visible = 20
-            state.result_interaction.activate_cell(50, 0);
-            state.result_interaction.set_scroll_offset(50);
+            state.result_interaction.activate_cell(row, 0);
+            state.result_interaction.set_scroll_offset(offset);
             state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::Z);
 
-            route(
-                &mut state,
-                Action::ScrollToCursor {
-                    target: ScrollToCursorTarget::Result,
-                    position: CursorPosition::Center,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ScrollToCursor {
+                target: ScrollToCursorTarget::Result,
+                position,
+            });
 
-            // row=50, visible=20, offset=50-10=40, max=80 → 40
-            assert_eq!(state.result_interaction.scroll_offset(), 40);
-            assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
-        }
-
-        #[test]
-        fn scroll_cursor_top_puts_row_at_top() {
-            let mut state = state_with_result_rows(100, 25);
-            state.result_interaction.activate_cell(30, 0);
-            state.result_interaction.set_scroll_offset(20);
-            state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::Z);
-
-            route(
-                &mut state,
-                Action::ScrollToCursor {
-                    target: ScrollToCursorTarget::Result,
-                    position: CursorPosition::Top,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.result_interaction.scroll_offset(), 30);
-            assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
-        }
-
-        #[test]
-        fn scroll_cursor_bottom_puts_row_at_bottom() {
-            let mut state = state_with_result_rows(100, 25);
-            state.result_interaction.activate_cell(30, 0);
-            state.result_interaction.set_scroll_offset(30);
-            state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::Z);
-
-            route(
-                &mut state,
-                Action::ScrollToCursor {
-                    target: ScrollToCursorTarget::Result,
-                    position: CursorPosition::Bottom,
-                },
-                Instant::now(),
-            );
-
-            // row=30, visible=20, offset=30-19=11, max=80 → 11
-            assert_eq!(state.result_interaction.scroll_offset(), 11);
+            assert_eq!(state.result_interaction.scroll_offset(), expected);
             assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
         }
 
@@ -713,39 +504,13 @@ mod tests {
             state.result_interaction.set_scroll_offset(20);
             state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::Z);
 
-            route(
-                &mut state,
-                Action::ScrollToCursor {
-                    target: ScrollToCursorTarget::Result,
-                    position: CursorPosition::Center,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ScrollToCursor {
+                target: ScrollToCursorTarget::Result,
+                position: CursorPosition::Center,
+            });
 
             // No row selected, offset unchanged
             assert_eq!(state.result_interaction.scroll_offset(), 20);
-            assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
-        }
-
-        #[test]
-        fn scroll_cursor_top_clamps_to_max_scroll() {
-            let mut state = state_with_result_rows(100, 25);
-            // visible=20, max_scroll=80
-            state.result_interaction.activate_cell(95, 0);
-            state.result_interaction.set_scroll_offset(80);
-            state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::Z);
-
-            route(
-                &mut state,
-                Action::ScrollToCursor {
-                    target: ScrollToCursorTarget::Result,
-                    position: CursorPosition::Top,
-                },
-                Instant::now(),
-            );
-
-            // row=95, clamped to max_scroll=80
-            assert_eq!(state.result_interaction.scroll_offset(), 80);
             assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
         }
     }

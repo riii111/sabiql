@@ -16,11 +16,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
             )],
             "Copy",
             "Copy displayed text to clipboard",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::Advanced,
-            ],
+            HintSurface::BORDER_ADVANCED,
         ),
         Row::new(
             vec![Binding::action(
@@ -29,11 +25,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
             )],
             "Copy JSON",
             "Copy row as JSON to clipboard",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::Advanced,
-            ],
+            HintSurface::BORDER_ADVANCED,
         ),
     ];
     rows.extend(scroll_rows(
@@ -51,11 +43,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
         )],
         "Close",
         "Close Row Detail modal",
-        &[
-            HintSurface::Border,
-            HintSurface::Current,
-            HintSurface::Advanced,
-        ],
+        HintSurface::BORDER_ADVANCED,
     ));
     rows
 });

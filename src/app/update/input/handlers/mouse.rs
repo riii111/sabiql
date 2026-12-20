@@ -117,15 +117,14 @@ fn scrolls_like_arrow_keys(state: &AppState) -> bool {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use std::time::Instant;
 
     use crate::domain::{DatabaseMetadata, TableSummary};
     use crate::model::shared::render_output::{PaneArea, PaneAreas};
     use crate::model::sql_editor::modal::SqlModalTab;
     use crate::update::action::ListMotion;
     use crate::update::action::ListTarget;
-    use crate::update::reducer::reduce;
-    use crate::update::test_fixtures;
+
+    use crate::update::test_fixtures::{self, TestActions};
     use rstest::rstest;
 
     const EXPLORER_CELL: (u16, u16) = (5, 5);
@@ -239,7 +238,7 @@ mod tests {
         state.focus_pane(FocusedPane::Result);
 
         let action = handle_mouse_event(mouse(kind, EXPLORER_CELL), &state);
-        reduce(&mut state, action, Instant::now());
+        state.reduce_now(action);
 
         assert_eq!(state.ui.explorer_selected(), expected);
         assert_eq!(state.ui.focused_pane(), FocusedPane::Result);

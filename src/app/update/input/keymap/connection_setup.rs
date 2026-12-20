@@ -24,11 +24,7 @@ fn open_dropdown(context: &KeyContext) -> bool {
 }
 
 fn rows(submit: &'static str) -> Vec<Row> {
-    let border = &[
-        HintSurface::Border,
-        HintSurface::Current,
-        HintSurface::Connections,
-    ];
+    let border = HintSurface::BORDER_CONNECTIONS;
     let mut rows = vec![
         Row::new(
             vec![

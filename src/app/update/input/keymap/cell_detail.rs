@@ -28,31 +28,19 @@ pub(super) static VIEWING: LazyLock<Vec<Row>> = LazyLock::new(|| {
             )],
             "Copy",
             "Copy full cell text",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::Advanced,
-            ],
+            HintSurface::BORDER_ADVANCED,
         ),
         Row::new(
             vec![search(SearchStep::Enter, '/')],
             "Search",
             "Search cell text",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::Advanced,
-            ],
+            HintSurface::BORDER_ADVANCED,
         ),
         Row::new(
             vec![search(SearchStep::Next, 'n'), search(SearchStep::Prev, 'N')],
             "Next/Prev",
             "Jump to next / previous search result",
-            &[
-                HintSurface::Footer,
-                HintSurface::Current,
-                HintSurface::Advanced,
-            ],
+            HintSurface::FOOTER_ADVANCED,
         ),
     ];
     let mut scrolling = scroll_rows(
@@ -77,11 +65,7 @@ pub(super) static VIEWING: LazyLock<Vec<Row>> = LazyLock::new(|| {
         )],
         "Close",
         "Close cell detail",
-        &[
-            HintSurface::Border,
-            HintSurface::Current,
-            HintSurface::Advanced,
-        ],
+        HintSurface::BORDER_ADVANCED,
     ));
     rows
 });

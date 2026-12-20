@@ -51,11 +51,7 @@ pub(super) fn detail_search(
             )],
             "Confirm",
             "Confirm search",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::SearchFilter,
-            ],
+            HintSurface::BORDER_SEARCH_FILTER,
         ),
         Row::new(
             vec![Binding::action(
@@ -67,11 +63,7 @@ pub(super) fn detail_search(
             )],
             "Cancel",
             "Cancel search",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::SearchFilter,
-            ],
+            HintSurface::BORDER_SEARCH_FILTER,
         ),
     ];
     rows.extend(if any_modifiers {
@@ -200,11 +192,7 @@ pub(super) fn document_navigation(target: InputTarget, shifted_prefix: bool) -> 
             ],
             "Left/Right",
             "Move cursor left / right",
-            &[
-                HintSurface::Footer,
-                HintSurface::Current,
-                HintSurface::Advanced,
-            ],
+            HintSurface::FOOTER_ADVANCED,
         ),
         Row::new(
             vec![
@@ -213,11 +201,7 @@ pub(super) fn document_navigation(target: InputTarget, shifted_prefix: bool) -> 
             ],
             "Down/Up",
             "Move cursor down / up",
-            &[
-                HintSurface::Footer,
-                HintSurface::Current,
-                HintSurface::Advanced,
-            ],
+            HintSurface::FOOTER_ADVANCED,
         ),
         Row::new(
             jumps,
@@ -284,11 +268,7 @@ pub(super) fn text_field_with_navigation(target: InputTarget) -> (Vec<Row>, Vec<
             ],
             "Move",
             "Move cursor",
-            &[
-                HintSurface::Footer,
-                HintSurface::Current,
-                HintSurface::Editing,
-            ],
+            HintSurface::FOOTER_EDITING,
         ),
         group(
             &[

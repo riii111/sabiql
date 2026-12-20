@@ -24,21 +24,13 @@ fn rows(analyze: bool) -> Vec<Row> {
             vec![Binding::action(confirm, &[KeyCombo::plain(Key::Char('y'))])],
             "Execute",
             "Execute the confirmed statement",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::Editing,
-            ],
+            HintSurface::BORDER_EDITING,
         ),
         Row::new(
             vec![Binding::any_modifiers(cancel, Key::Esc)],
             "Back",
             "Cancel and return to editor",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::Editing,
-            ],
+            HintSurface::BORDER_EDITING,
         ),
         Row::new(
             vec![

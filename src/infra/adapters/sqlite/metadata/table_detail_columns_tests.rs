@@ -1,3 +1,4 @@
+use crate::adapters::sqlite::test_support::TestDatabase;
 use crate::adapters::test_support;
 use crate::app::policy::column::column_read_only_reason;
 
@@ -5,13 +6,9 @@ use super::SqliteAdapter;
 
 #[tokio::test]
 async fn without_primary_key_sets_primary_key_none() {
-    let (_dir, dsn) = test_support::make_sqlite_db("CREATE TABLE logs(message TEXT);");
-    let adapter = SqliteAdapter::new();
+    let db = TestDatabase::new("CREATE TABLE logs(message TEXT);");
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "logs")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "logs").await.unwrap();
 
     assert_eq!(detail.primary_key, None);
     assert_eq!(detail.columns.len(), 1);
@@ -19,22 +16,15 @@ async fn without_primary_key_sets_primary_key_none() {
 
 #[tokio::test]
 async fn primary_key_nullability_matches_sqlite_metadata() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         CREATE TABLE regular(key TEXT PRIMARY KEY, value TEXT);
         CREATE TABLE without_rowid(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let regular = adapter
-        .fetch_table_detail(&dsn, "main", "regular")
-        .await
-        .unwrap();
-    let without_rowid = adapter
-        .fetch_table_detail(&dsn, "main", "without_rowid")
-        .await
-        .unwrap();
+    let regular = db.detail("main", "regular").await.unwrap();
+    let without_rowid = db.detail("main", "without_rowid").await.unwrap();
 
     let regular_key = regular
         .columns
@@ -75,7 +65,7 @@ async fn columns_and_fks_preserves_unique_column_attributes_without_returning_in
 
 #[tokio::test]
 async fn generated_and_hidden_columns_are_read_only() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         CREATE TABLE users(
             id INTEGER PRIMARY KEY,
@@ -85,12 +75,8 @@ async fn generated_and_hidden_columns_are_read_only() {
         CREATE VIRTUAL TABLE notes_fts USING fts5(body);
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let users = adapter
-        .fetch_table_detail(&dsn, "main", "users")
-        .await
-        .unwrap();
+    let users = db.detail("main", "users").await.unwrap();
     let generated = users
         .columns
         .iter()
@@ -100,10 +86,7 @@ async fn generated_and_hidden_columns_are_read_only() {
     assert!(generated.is_generated());
     assert_eq!(column_read_only_reason(generated), Some("generated"));
 
-    let fts = adapter
-        .fetch_table_detail(&dsn, "main", "notes_fts")
-        .await
-        .unwrap();
+    let fts = db.detail("main", "notes_fts").await.unwrap();
     let hidden = fts
         .columns
         .iter()

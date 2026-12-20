@@ -44,7 +44,6 @@ fn three_connections() -> (ConnectionId, Vec<ConnectionProfile>) {
 #[test]
 fn connection_selector_with_multiple_connections() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     let (active_id, connections) = three_connections();
     state.set_connections(connections);
@@ -56,7 +55,7 @@ fn connection_selector_with_multiple_connections() {
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -64,7 +63,6 @@ fn connection_selector_with_multiple_connections() {
 #[test]
 fn connection_selector_with_service_entries() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     let (active_id, connections) = three_connections();
     state.set_connections_and_services(
@@ -86,7 +84,7 @@ fn connection_selector_with_service_entries() {
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -94,7 +92,6 @@ fn connection_selector_with_service_entries() {
 #[test]
 fn connection_selector_with_long_service_name() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.set_service_entries(vec![
         ServiceEntry {
@@ -107,7 +104,7 @@ fn connection_selector_with_long_service_name() {
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -115,7 +112,6 @@ fn connection_selector_with_long_service_name() {
 #[test]
 fn connection_selector_with_active_service() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.set_service_entries(vec![
         ServiceEntry {
@@ -134,7 +130,7 @@ fn connection_selector_with_active_service() {
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -144,7 +140,6 @@ fn connection_selector_with_multibyte_service_name() {
     use sabiql_domain::connection::ServiceEntry;
 
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.set_service_entries(vec![ServiceEntry {
         service_name: "本番データベース接続".to_string(),
@@ -152,7 +147,7 @@ fn connection_selector_with_multibyte_service_name() {
     state.modal.set_mode(InputMode::ConnectionSelector);
     state.ui.set_connection_list_selection(Some(0));
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -160,7 +155,6 @@ fn connection_selector_with_multibyte_service_name() {
 #[test]
 fn confirm_dialog_delete_active_connection() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     let connection_id = ConnectionId::new();
     state.modal.set_mode(InputMode::ConfirmDialog);
@@ -170,7 +164,7 @@ fn confirm_dialog_delete_active_connection() {
         ConfirmIntent::DeleteConnection(connection_id),
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -178,7 +172,6 @@ fn confirm_dialog_delete_active_connection() {
 #[test]
 fn confirm_dialog_delete_inactive_connection() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     let target_id = ConnectionId::new();
     state.modal.set_mode(InputMode::ConfirmDialog);
@@ -188,7 +181,7 @@ fn confirm_dialog_delete_inactive_connection() {
         ConfirmIntent::DeleteConnection(target_id),
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }

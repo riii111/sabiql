@@ -66,11 +66,7 @@ pub(super) static EDITING: LazyLock<Vec<Row>> = LazyLock::new(|| {
         )],
         "Browse",
         "Return to help browsing",
-        &[
-            HintSurface::Border,
-            HintSurface::Current,
-            HintSurface::SearchFilter,
-        ],
+        HintSurface::BORDER_SEARCH_FILTER,
     )];
     rows.extend(text_field(InputTarget::HelpFilter, false));
     rows.push(Row::new(

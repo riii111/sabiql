@@ -69,17 +69,9 @@ fn rows(picker: Picker) -> Vec<Row> {
         ),
     };
     let button_surfaces: &'static [HintSurface] = if matches!(picker, Picker::Er) {
-        &[
-            HintSurface::Border,
-            HintSurface::Current,
-            HintSurface::Advanced,
-        ]
+        HintSurface::BORDER_ADVANCED
     } else {
-        &[
-            HintSurface::Border,
-            HintSurface::Current,
-            HintSurface::ModalBasics,
-        ]
+        HintSurface::BORDER_MODAL_BASICS
     };
     let mut rows = vec![Row::new(
         vec![Binding::action(confirm, &[KeyCombo::plain(Key::Enter)])],

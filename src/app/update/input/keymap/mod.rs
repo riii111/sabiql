@@ -73,6 +73,18 @@ pub enum HintSurface {
     FooterQuit,
 }
 
+impl HintSurface {
+    const BORDER_ADVANCED: &'static [Self] = &[Self::Border, Self::Current, Self::Advanced];
+    const BORDER_CONNECTIONS: &'static [Self] = &[Self::Border, Self::Current, Self::Connections];
+    const BORDER_EDITING: &'static [Self] = &[Self::Border, Self::Current, Self::Editing];
+    const BORDER_MODAL_BASICS: &'static [Self] = &[Self::Border, Self::Current, Self::ModalBasics];
+    const BORDER_SEARCH_FILTER: &'static [Self] =
+        &[Self::Border, Self::Current, Self::SearchFilter];
+    const FOOTER_ADVANCED: &'static [Self] = &[Self::Footer, Self::Current, Self::Advanced];
+    const FOOTER_EDITING: &'static [Self] = &[Self::Footer, Self::Current, Self::Editing];
+    const FOOTER_MODAL_BASICS: &'static [Self] = &[Self::Footer, Self::Current, Self::ModalBasics];
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hint {
     pub key: String,

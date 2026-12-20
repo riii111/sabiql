@@ -322,3 +322,17 @@ mod error_paths {
         assert!(result.is_err(), "Expected error for bad DSN");
     }
 }
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL, tracked: #133"]
+async fn insert_reports_the_actual_number_of_rows() {
+    let result = PostgresAdapter::new()
+        .execute_write(
+            &postgres_integration_dsn(),
+            "CREATE TEMP TABLE count_probe(v int); INSERT INTO count_probe VALUES (1), (2)",
+            AccessMode::ReadWrite,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.affected_rows, 2);
+}

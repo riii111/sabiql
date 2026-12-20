@@ -5,9 +5,8 @@ use sabiql_domain::connection::{ConnectionEndpoint, MySqlConnectionConfig, MySql
 #[test]
 fn initial_state_no_metadata() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -16,9 +15,8 @@ fn initial_state_no_metadata() {
 fn explorer_shows_retry_when_metadata_reload_fails() {
     let mut state = postgres_connected_state();
     state.session.mark_connection_failed();
-    let mut terminal = create_test_terminal();
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -27,9 +25,8 @@ fn explorer_shows_retry_when_metadata_reload_fails() {
 fn explorer_shows_not_connected_when_no_active_connection() {
     let mut state = create_test_state();
     state.session.clear_connection();
-    let mut terminal = create_test_terminal();
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -45,9 +42,8 @@ fn header_shows_effective_user_at_normal_width() {
     state
         .session
         .mark_effective_user_loaded(Some("app_user".to_string()));
-    let mut terminal = create_test_terminal();
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -70,9 +66,8 @@ fn mysql_header_shows_effective_user_without_dsn_password() {
     state
         .session
         .mark_effective_user_loaded(Some("app@%".to_string()));
-    let mut terminal = create_test_terminal();
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     assert!(output.contains("user: app@%"));
     assert!(!output.contains("header-secret"));

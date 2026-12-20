@@ -570,285 +570,80 @@ mod tests {
         }
     }
 
-    mod insert_char_tests {
+    mod editing {
         use super::*;
 
-        #[test]
-        fn insert_at_empty() {
-            let mut s = TextInputState::default();
+        #[rstest]
+        #[case::empty(TextInputState::default(), 'a', "a", 1)]
+        #[case::end(state_with("ab", 2), 'c', "abc", 3)]
+        #[case::start(state_with("bc", 0), 'a', "abc", 1)]
+        #[case::middle(state_with("ac", 1), 'b', "abc", 2)]
+        #[case::multibyte(state_with("あう", 1), 'い', "あいう", 2)]
+        fn insert_char_updates_content_and_cursor(
+            #[case] mut input: TextInputState,
+            #[case] value: char,
+            #[case] expected: &str,
+            #[case] cursor: usize,
+        ) {
+            input.insert_char(value);
 
-            s.insert_char('a');
-
-            assert_eq!(s.content(), "a");
-            assert_eq!(s.cursor(), 1);
+            assert_eq!(input.content(), expected);
+            assert_eq!(input.cursor(), cursor);
         }
 
-        #[test]
-        fn insert_at_end() {
-            let mut s = state_with("ab", 2);
+        #[rstest]
+        #[case::start(state_with("cd", 0), "ab", "abcd", 2)]
+        #[case::middle(state_with("ad", 1), "bc", "abcd", 3)]
+        #[case::multibyte(state_with("あえ", 1), "いう", "あいうえ", 3)]
+        fn insert_str_updates_content_and_cursor(
+            #[case] mut input: TextInputState,
+            #[case] value: &str,
+            #[case] expected: &str,
+            #[case] cursor: usize,
+        ) {
+            input.insert_str(value);
 
-            s.insert_char('c');
-
-            assert_eq!(s.content(), "abc");
-            assert_eq!(s.cursor(), 3);
+            assert_eq!(input.content(), expected);
+            assert_eq!(input.cursor(), cursor);
         }
 
-        #[test]
-        fn insert_at_beginning() {
-            let mut s = state_with("bc", 0);
+        #[rstest]
+        #[case::start(state_with("abc", 0), "abc", 0)]
+        #[case::end(state_with("abc", 3), "ab", 2)]
+        #[case::middle(state_with("abc", 2), "ac", 1)]
+        #[case::empty(TextInputState::default(), "", 0)]
+        #[case::multibyte(state_with("あいう", 2), "あう", 1)]
+        fn backspace_updates_content_and_cursor(
+            #[case] mut input: TextInputState,
+            #[case] expected: &str,
+            #[case] cursor: usize,
+        ) {
+            input.backspace();
 
-            s.insert_char('a');
-
-            assert_eq!(s.content(), "abc");
-            assert_eq!(s.cursor(), 1);
+            assert_eq!(input.content(), expected);
+            assert_eq!(input.cursor(), cursor);
         }
 
-        #[test]
-        fn insert_at_middle() {
-            let mut s = state_with("ac", 1);
+        #[rstest]
+        #[case::end(state_with("abc", 3), "abc", 3)]
+        #[case::start(state_with("abc", 0), "bc", 0)]
+        #[case::middle(state_with("abc", 1), "ac", 1)]
+        #[case::empty(TextInputState::default(), "", 0)]
+        #[case::multibyte(state_with("あいう", 1), "あう", 1)]
+        fn delete_updates_content_and_cursor(
+            #[case] mut input: TextInputState,
+            #[case] expected: &str,
+            #[case] cursor: usize,
+        ) {
+            input.delete();
 
-            s.insert_char('b');
-
-            assert_eq!(s.content(), "abc");
-            assert_eq!(s.cursor(), 2);
-        }
-
-        #[test]
-        fn insert_multibyte() {
-            let mut s = state_with("あう", 1);
-
-            s.insert_char('い');
-
-            assert_eq!(s.content(), "あいう");
-            assert_eq!(s.cursor(), 2);
-        }
-    }
-
-    mod insert_str_tests {
-        use super::*;
-
-        #[test]
-        fn inserts_at_beginning() {
-            let mut s = state_with("cd", 0);
-
-            s.insert_str("ab");
-
-            assert_eq!(s.content(), "abcd");
-            assert_eq!(s.cursor(), 2);
-        }
-
-        #[test]
-        fn inserts_at_middle() {
-            let mut s = state_with("ad", 1);
-
-            s.insert_str("bc");
-
-            assert_eq!(s.content(), "abcd");
-            assert_eq!(s.cursor(), 3);
-        }
-
-        #[test]
-        fn inserts_multibyte() {
-            let mut s = state_with("あえ", 1);
-
-            s.insert_str("いう");
-
-            assert_eq!(s.content(), "あいうえ");
-            assert_eq!(s.cursor(), 3);
-        }
-    }
-
-    mod backspace_tests {
-        use super::*;
-
-        #[test]
-        fn at_start_is_noop() {
-            let mut s = state_with("abc", 0);
-
-            s.backspace();
-
-            assert_eq!(s.content(), "abc");
-            assert_eq!(s.cursor(), 0);
-        }
-
-        #[test]
-        fn at_end() {
-            let mut s = state_with("abc", 3);
-
-            s.backspace();
-
-            assert_eq!(s.content(), "ab");
-            assert_eq!(s.cursor(), 2);
-        }
-
-        #[test]
-        fn at_middle() {
-            let mut s = state_with("abc", 2);
-
-            s.backspace();
-
-            assert_eq!(s.content(), "ac");
-            assert_eq!(s.cursor(), 1);
-        }
-
-        #[test]
-        fn on_empty_string() {
-            let mut s = TextInputState::default();
-
-            s.backspace();
-
-            assert_eq!(s.content(), "");
-            assert_eq!(s.cursor(), 0);
-        }
-
-        #[test]
-        fn multibyte() {
-            let mut s = state_with("あいう", 2);
-
-            s.backspace();
-
-            assert_eq!(s.content(), "あう");
-            assert_eq!(s.cursor(), 1);
-        }
-    }
-
-    mod delete_tests {
-        use super::*;
-
-        #[test]
-        fn at_end_is_noop() {
-            let mut s = state_with("abc", 3);
-
-            s.delete();
-
-            assert_eq!(s.content(), "abc");
-            assert_eq!(s.cursor(), 3);
-        }
-
-        #[test]
-        fn at_beginning() {
-            let mut s = state_with("abc", 0);
-
-            s.delete();
-
-            assert_eq!(s.content(), "bc");
-            assert_eq!(s.cursor(), 0);
-        }
-
-        #[test]
-        fn at_middle() {
-            let mut s = state_with("abc", 1);
-
-            s.delete();
-
-            assert_eq!(s.content(), "ac");
-            assert_eq!(s.cursor(), 1);
-        }
-
-        #[test]
-        fn on_empty_string() {
-            let mut s = TextInputState::default();
-
-            s.delete();
-
-            assert_eq!(s.content(), "");
-            assert_eq!(s.cursor(), 0);
-        }
-
-        #[test]
-        fn multibyte() {
-            let mut s = state_with("あいう", 1);
-
-            s.delete();
-
-            assert_eq!(s.content(), "あう");
-            assert_eq!(s.cursor(), 1);
+            assert_eq!(input.content(), expected);
+            assert_eq!(input.cursor(), cursor);
         }
     }
 
     mod move_cursor_tests {
         use super::*;
-
-        #[test]
-        fn move_left() {
-            let mut s = state_with("abc", 2);
-
-            s.move_cursor(CursorMove::Left);
-
-            assert_eq!(s.cursor(), 1);
-        }
-
-        #[test]
-        fn move_left_at_start_stays() {
-            let mut s = state_with("abc", 0);
-
-            s.move_cursor(CursorMove::Left);
-
-            assert_eq!(s.cursor(), 0);
-        }
-
-        #[test]
-        fn move_right() {
-            let mut s = state_with("abc", 1);
-
-            s.move_cursor(CursorMove::Right);
-
-            assert_eq!(s.cursor(), 2);
-        }
-
-        #[test]
-        fn move_right_at_end_stays() {
-            let mut s = state_with("abc", 3);
-
-            s.move_cursor(CursorMove::Right);
-
-            assert_eq!(s.cursor(), 3);
-        }
-
-        #[test]
-        fn move_home() {
-            let mut s = state_with("abc", 2);
-
-            s.move_cursor(CursorMove::LineStart);
-
-            assert_eq!(s.cursor(), 0);
-        }
-
-        #[test]
-        fn move_end() {
-            let mut s = state_with("abc", 0);
-
-            s.move_cursor(CursorMove::LineEnd);
-
-            assert_eq!(s.cursor(), 3);
-        }
-
-        #[test]
-        fn move_last_line_moves_to_end() {
-            let mut s = state_with("abc", 0);
-
-            s.move_cursor(CursorMove::LastLine);
-
-            assert_eq!(s.cursor(), 3);
-        }
-
-        #[test]
-        fn move_up_is_noop() {
-            let mut s = state_with("abc", 1);
-
-            s.move_cursor(CursorMove::Up);
-
-            assert_eq!(s.cursor(), 1);
-        }
-
-        #[test]
-        fn move_down_is_noop() {
-            let mut s = state_with("abc", 1);
-
-            s.move_cursor(CursorMove::Down);
-
-            assert_eq!(s.cursor(), 1);
-        }
 
         #[rstest]
         #[case("foo bar", 0, CursorMove::WordForward, 4)]
@@ -919,6 +714,28 @@ mod tests {
 
             assert_eq!(s.cursor(), expected);
         }
+
+        #[rstest::rstest]
+        #[case::left(2, CursorMove::Left, 1)]
+        #[case::left_at_start_stays(0, CursorMove::Left, 0)]
+        #[case::right(1, CursorMove::Right, 2)]
+        #[case::right_at_end_stays(3, CursorMove::Right, 3)]
+        #[case::home(2, CursorMove::LineStart, 0)]
+        #[case::end(0, CursorMove::LineEnd, 3)]
+        #[case::last_line_moves_to_end(0, CursorMove::LastLine, 3)]
+        #[case::up_stays(1, CursorMove::Up, 1)]
+        #[case::down_stays(1, CursorMove::Down, 1)]
+        fn cursor_motion_stays_on_the_line(
+            #[case] start: usize,
+            #[case] motion: CursorMove,
+            #[case] expected: usize,
+        ) {
+            let mut input = state_with("abc", start);
+
+            input.move_cursor(motion);
+
+            assert_eq!(input.cursor(), expected);
+        }
     }
 
     mod grapheme_editing {
@@ -949,33 +766,6 @@ mod tests {
 
     mod viewport_tests {
         use super::*;
-
-        #[test]
-        fn cursor_within_viewport_no_change() {
-            let mut s = state_with_viewport("abcdef", 2, 0);
-
-            s.update_viewport(5);
-
-            assert_eq!(s.viewport_offset(), 0);
-        }
-
-        #[test]
-        fn cursor_past_right_edge_scrolls() {
-            let mut s = state_with_viewport("abcdefgh", 7, 0);
-
-            s.update_viewport(5);
-
-            assert_eq!(s.viewport_offset(), 3);
-        }
-
-        #[test]
-        fn cursor_before_viewport_scrolls_left() {
-            let mut s = state_with_viewport("abcdefgh", 1, 4);
-
-            s.update_viewport(5);
-
-            assert_eq!(s.viewport_offset(), 1);
-        }
 
         #[test]
         fn wide_input_keeps_end_cursor_in_the_cell_viewport() {
@@ -1009,34 +799,25 @@ mod tests {
             assert_eq!(input_viewport_offset("日本", 2, 0, 4, true), 1);
         }
 
-        #[test]
-        fn cursor_at_end_reserves_space_for_block_cursor() {
-            let mut s = state_with_viewport("abcde", 5, 0);
+        #[rstest::rstest]
+        #[case::within_viewport_no_change("abcdef", 2, 0, 5, 0)]
+        #[case::past_right_edge_scrolls("abcdefgh", 7, 0, 5, 3)]
+        #[case::before_viewport_scrolls_left("abcdefgh", 1, 4, 5, 1)]
+        #[case::at_end_reserves_space_for_block_cursor("abcde", 5, 0, 5, 1)]
+        #[case::zero_visible_width("abc", 1, 2, 0, 0)]
+        #[case::on_last_char_no_extra_reserve("abcde", 4, 0, 5, 0)]
+        fn viewport_offsets_keep_the_block_cursor_visible(
+            #[case] text: &str,
+            #[case] cursor: usize,
+            #[case] offset: usize,
+            #[case] width: usize,
+            #[case] expected: usize,
+        ) {
+            let mut input = state_with_viewport(text, cursor, offset);
 
-            s.update_viewport(5);
+            input.update_viewport(width);
 
-            // The cursor itself occupies the final cell.
-            assert_eq!(s.viewport_offset(), 1);
-        }
-
-        #[test]
-        fn zero_visible_width() {
-            let mut s = state_with_viewport("abc", 1, 2);
-
-            s.update_viewport(0);
-
-            assert_eq!(s.viewport_offset(), 0);
-        }
-
-        #[test]
-        fn cursor_on_last_char_no_extra_reserve() {
-            let mut s = state_with_viewport("abcde", 4, 0);
-
-            s.update_viewport(5);
-
-            // cursor(4) is on last char (not at end), effective_width = 5
-            // cursor(4) < viewport(0) + effective(5), no scroll needed
-            assert_eq!(s.viewport_offset(), 0);
+            assert_eq!(input.viewport_offset(), expected);
         }
     }
 

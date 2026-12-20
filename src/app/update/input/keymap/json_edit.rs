@@ -20,11 +20,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
         ],
         "Normal",
         "Return to Normal mode",
-        &[
-            HintSurface::Border,
-            HintSurface::Current,
-            HintSurface::Editing,
-        ],
+        HintSurface::BORDER_EDITING,
     )];
     rows.extend(consume_readline(target));
     rows.push(Row::new(
@@ -41,11 +37,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
         .collect(),
         "Move",
         "Move cursor",
-        &[
-            HintSurface::Footer,
-            HintSurface::Current,
-            HintSurface::Editing,
-        ],
+        HintSurface::FOOTER_EDITING,
     ));
     rows.push(Row::new(
         [
@@ -59,11 +51,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
         .collect(),
         "Line",
         "Line start/end",
-        &[
-            HintSurface::Footer,
-            HintSurface::Current,
-            HintSurface::Editing,
-        ],
+        HintSurface::FOOTER_EDITING,
     ));
     for (key, action) in [
         (Key::Backspace, Action::TextBackspace { target }),

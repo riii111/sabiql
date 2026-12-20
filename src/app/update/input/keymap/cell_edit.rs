@@ -27,11 +27,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
         vec![Binding::text(InputTarget::ResultCellEdit)],
         "Edit",
         "Edit cell value",
-        &[
-            HintSurface::Footer,
-            HintSurface::Current,
-            HintSurface::Editing,
-        ],
+        HintSurface::FOOTER_EDITING,
     ));
     rows.extend(navigation);
     rows.push(Row::new(
@@ -41,11 +37,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
         )],
         "Normal",
         "Exit to Cell Active (draft preserved)",
-        &[
-            HintSurface::Footer,
-            HintSurface::Current,
-            HintSurface::Editing,
-        ],
+        HintSurface::FOOTER_EDITING,
     ));
     rows
 });

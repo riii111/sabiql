@@ -129,8 +129,8 @@ mod tests {
     use crate::update::action::DetailTarget;
     use crate::update::action::InputTarget;
     use crate::update::action::SearchStep;
-    use crate::update::reducer::route;
-    use crate::update::test_fixtures::edit_text;
+
+    use crate::update::test_fixtures::{self, TestActions, preview_row, typed_preview_row};
     use std::sync::Arc;
 
     fn state_with_cell(data_type: &str, cell_value: &str) -> AppState {
@@ -142,13 +142,7 @@ mod tests {
         );
         state
             .query
-            .set_current_result(Arc::new(QueryResult::success(
-                String::new(),
-                vec!["id".to_string(), "body".to_string()],
-                vec![vec!["1".to_string(), cell_value.to_string()]],
-                1,
-                QuerySource::Preview,
-            )));
+            .set_current_result(preview_row("", [("id", "1"), ("body", cell_value)], 1));
         state.query.pagination.reset_for_table("public", "notes");
         state.session.set_table_detail_raw(Some(Table {
             schema: "public".to_string(),
@@ -171,7 +165,7 @@ mod tests {
     fn long_text_cell_opens_read_only_detail() {
         let mut state = state_with_cell("text", &"a".repeat(60));
 
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert!(state.cell_detail.is_active());
@@ -182,7 +176,7 @@ mod tests {
     fn short_text_cell_opens_detail() {
         let mut state = state_with_cell("text", "short");
 
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), "short");
@@ -192,7 +186,7 @@ mod tests {
     fn json_column_opens_read_only_pretty_detail() {
         let mut state = state_with_cell("json", r#"{"b":2,"a":1}"#);
 
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), "{\n  \"a\": 1,\n  \"b\": 2\n}");
@@ -206,13 +200,9 @@ mod tests {
     #[test]
     fn sqlite_json_declared_type_shows_raw_detail() {
         let mut state = state_with_cell("json", r#"{"b":2,"a":1}"#);
-        state.session.activate_connection(
-            &ConnectionId::from_string("sqlite-test"),
-            "sqlite",
-            &endpoint::sqlite("sqlite:///tmp/app.db"),
-        );
+        test_fixtures::activate_fixed_sqlite(&mut state);
 
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), r#"{"b":2,"a":1}"#);
@@ -222,13 +212,9 @@ mod tests {
     #[test]
     fn sqlite_text_json_container_opens_pretty_detail() {
         let mut state = state_with_cell("TEXT", r#"{"items":["admin","writer"]}"#);
-        state.session.activate_connection(
-            &ConnectionId::from_string("sqlite-test"),
-            "sqlite",
-            &endpoint::sqlite("sqlite:///tmp/app.db"),
-        );
+        test_fixtures::activate_fixed_sqlite(&mut state);
 
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(
@@ -248,13 +234,9 @@ mod tests {
     #[test]
     fn sqlite_text_non_json_stays_raw_detail() {
         let mut state = state_with_cell("TEXT", "hello");
-        state.session.activate_connection(
-            &ConnectionId::from_string("sqlite-test"),
-            "sqlite",
-            &endpoint::sqlite("sqlite:///tmp/app.db"),
-        );
+        test_fixtures::activate_fixed_sqlite(&mut state);
 
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), "hello");
@@ -264,13 +246,9 @@ mod tests {
     #[test]
     fn sqlite_text_json_scalar_marks_formatted_detail() {
         let mut state = state_with_cell("TEXT", "42");
-        state.session.activate_connection(
-            &ConnectionId::from_string("sqlite-test"),
-            "sqlite",
-            &endpoint::sqlite("sqlite:///tmp/app.db"),
-        );
+        test_fixtures::activate_fixed_sqlite(&mut state);
 
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), "42");
@@ -284,13 +262,9 @@ mod tests {
     #[test]
     fn sqlite_text_affinity_declared_type_opens_pretty_detail() {
         let mut state = state_with_cell("varchar(255)", r#"{"a":1}"#);
-        state.session.activate_connection(
-            &ConnectionId::from_string("sqlite-test"),
-            "sqlite",
-            &endpoint::sqlite("sqlite:///tmp/app.db"),
-        );
+        test_fixtures::activate_fixed_sqlite(&mut state);
 
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), "{\n  \"a\": 1\n}");
@@ -305,7 +279,7 @@ mod tests {
     fn text_json_container_opens_read_only_pretty_detail() {
         let mut state = state_with_cell("text", r#"{"items":["admin","writer"]}"#);
 
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(
@@ -325,13 +299,9 @@ mod tests {
     #[test]
     fn yank_all_copies_displayed_cell_value() {
         let mut state = state_with_cell("json", r#"{"b":2,"a":1}"#);
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
 
-        let result = route(
-            &mut state,
-            Action::DetailYankAll(DetailTarget::CellDetail),
-            Instant::now(),
-        );
+        let result = state.route_now(Action::DetailYankAll(DetailTarget::CellDetail));
 
         assert!(matches!(
             result.as_slice(),
@@ -342,13 +312,9 @@ mod tests {
     #[test]
     fn sqlite_json_cell_opens_raw_cell_detail() {
         let mut state = state_with_cell("jsonb", r#"{"a":1}"#);
-        state.session.activate_connection(
-            &ConnectionId::from_string("sqlite-test"),
-            "sqlite",
-            &endpoint::sqlite("sqlite:///tmp/app.db"),
-        );
+        test_fixtures::activate_fixed_sqlite(&mut state);
 
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
 
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert!(state.cell_detail.is_active());
@@ -361,7 +327,7 @@ mod tests {
     fn json_cell_opens_existing_json_modal() {
         let mut state = state_with_cell("jsonb", r#"{"a":1}"#);
 
-        let result = route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        let result = state.route_now(Action::ResultOpenCellDetail);
 
         assert!(result.is_empty());
         assert_eq!(state.input_mode(), InputMode::JsonDetail);
@@ -372,7 +338,7 @@ mod tests {
     fn json_document_null_opens_existing_json_modal() {
         let mut state = state_with_cell("jsonb", "null");
 
-        let result = route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        let result = state.route_now(Action::ResultOpenCellDetail);
 
         assert!(result.is_empty());
         assert_eq!(state.input_mode(), InputMode::JsonDetail);
@@ -382,22 +348,14 @@ mod tests {
     #[test]
     fn mysql_json_sql_null_opens_read_only_cell_detail() {
         let mut state = state_with_cell("json", "");
-        state.session.activate_connection(
-            &ConnectionId::from_string("mysql-test"),
-            "mysql",
-            &endpoint::mysql("mysql://localhost/test", None),
-        );
-        state
-            .query
-            .set_current_result(Arc::new(QueryResult::success_with_values(
-                String::new(),
-                vec!["id".to_string(), "body".to_string()],
-                vec![vec![QueryValue::text("1"), QueryValue::Null]],
-                1,
-                QuerySource::Preview,
-            )));
+        test_fixtures::activate_fixed_mysql(&mut state);
+        state.query.set_current_result(typed_preview_row(
+            "",
+            [("id", QueryValue::text("1")), ("body", QueryValue::Null)],
+            1,
+        ));
 
-        let result = route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        let result = state.route_now(Action::ResultOpenCellDetail);
 
         assert!(result.is_empty());
         assert_eq!(state.input_mode(), InputMode::CellDetail);
@@ -411,11 +369,7 @@ mod tests {
         let mut state = state_with_cell("jsonb", r#"{"a":1}"#);
         let mut table = state.session.table_detail().expect("table detail").clone();
         table.columns[1].data_type = "json".to_string();
-        state.session.activate_connection(
-            &ConnectionId::from_string("mysql-test"),
-            "mysql",
-            &endpoint::mysql("mysql://localhost/test", None),
-        );
+        test_fixtures::activate_fixed_mysql(&mut state);
         state.session.set_table_detail_raw(Some(table));
         state
             .query
@@ -427,7 +381,7 @@ mod tests {
                 QuerySource::Adhoc,
             )));
 
-        let effects = route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        let effects = state.route_now(Action::ResultOpenCellDetail);
 
         assert!(effects.is_empty());
         assert_eq!(state.input_mode(), InputMode::CellDetail);
@@ -440,24 +394,16 @@ mod tests {
     #[test]
     fn search_input_tracks_matches_case_insensitively() {
         let mut state = state_with_cell("text", "Alpha\nalpha");
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
-        route(
-            &mut state,
-            Action::DetailSearch {
-                target: DetailTarget::CellDetail,
-                step: SearchStep::Enter,
-            },
-            Instant::now(),
-        );
+        state.route_now(Action::ResultOpenCellDetail);
+        state.route_now(Action::DetailSearch {
+            target: DetailTarget::CellDetail,
+            step: SearchStep::Enter,
+        });
 
-        edit_text(
-            &mut state,
-            &Action::TextInput {
-                target: InputTarget::CellDetailSearch,
-                ch: 'p',
-            },
-            Instant::now(),
-        );
+        state.route_now(Action::TextInput {
+            target: InputTarget::CellDetailSearch,
+            ch: 'p',
+        });
 
         assert_eq!(state.cell_detail.search().matches(), &[2, 8]);
     }
@@ -465,38 +411,26 @@ mod tests {
     #[test]
     fn next_search_match_scrolls_cell_detail_to_match() {
         let mut state = state_with_cell("text", "a\nneedle\nz\nneedle");
-        route(&mut state, Action::ResultOpenCellDetail, Instant::now());
+        state.route_now(Action::ResultOpenCellDetail);
         state.cell_detail.set_viewport_metrics(1, 4);
-        route(
-            &mut state,
-            Action::DetailSearch {
-                target: DetailTarget::CellDetail,
-                step: SearchStep::Enter,
-            },
-            Instant::now(),
-        );
+        state.route_now(Action::DetailSearch {
+            target: DetailTarget::CellDetail,
+            step: SearchStep::Enter,
+        });
 
         for ch in "needle".chars() {
-            edit_text(
-                &mut state,
-                &Action::TextInput {
-                    target: InputTarget::CellDetailSearch,
-                    ch,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextInput {
+                target: InputTarget::CellDetailSearch,
+                ch,
+            });
         }
 
         assert_eq!(state.cell_detail.search().matches(), &[2, 11]);
         for step in [SearchStep::Submit, SearchStep::Next] {
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::CellDetail,
-                    step,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::DetailSearch {
+                target: DetailTarget::CellDetail,
+                step,
+            });
         }
 
         assert_eq!(state.cell_detail.search().current_match(), 1);

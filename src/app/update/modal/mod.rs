@@ -18,13 +18,15 @@ mod tests {
     use crate::model::shared::settings::{IconMode, KeymapPreset};
     use crate::ports::outbound::AppSettings;
     use crate::test_support::endpoint;
+    use crate::update::action::ScrollAmount::Line;
+    use crate::update::action::ScrollDirection::{Down, Up};
     use crate::update::action::{
-        Action, CursorMove, InputTarget, ListMotion, ListTarget, ModalKind, ScrollAmount,
-        ScrollDirection, ScrollTarget, TextKillDirection,
+        Action, CursorMove, InputTarget, ListMotion, ListTarget, ModalKind, ScrollTarget,
+        TextKillDirection,
     };
     use crate::update::reducer::{reduce, route};
-    use crate::update::test_fixtures;
-    use crate::update::test_fixtures::edit_text;
+
+    use crate::update::test_fixtures::{self, TestActions, scroll_action};
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -40,7 +42,7 @@ mod tests {
             let mut state = create_test_state();
             state.modal.set_mode(InputMode::ConnectionSelector);
 
-            let effects = route(&mut state, Action::Escape, Instant::now());
+            let effects = state.route_now(Action::Escape);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(effects.is_empty());
@@ -51,7 +53,7 @@ mod tests {
             let mut state = create_test_state();
             state.modal.set_mode(InputMode::SqlModal);
 
-            route(&mut state, Action::Escape, Instant::now());
+            state.route_now(Action::Escape);
 
             assert_eq!(state.input_mode(), InputMode::SqlModal);
         }
@@ -62,12 +64,8 @@ mod tests {
         use crate::model::shared::text_input::TextEdit;
 
         fn open_help(state: &mut AppState) {
-            route(
-                state,
-                Action::OpenModal(ModalKind::CommandPalette),
-                Instant::now(),
-            );
-            route(state, Action::ToggleHelp, Instant::now());
+            state.route_now(Action::OpenModal(ModalKind::CommandPalette));
+            state.route_now(Action::ToggleHelp);
             assert_eq!(state.input_mode(), InputMode::Help);
         }
 
@@ -80,11 +78,7 @@ mod tests {
                 .help_mut()
                 .apply_filter_edit(TextEdit::Insert('c'), None);
 
-            let effects = route(
-                &mut state,
-                Action::CloseModal(ModalKind::Help),
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::CloseModal(ModalKind::Help));
 
             assert_eq!(state.input_mode(), InputMode::CommandPalette);
             assert!(state.ui.help().filter().content().is_empty());
@@ -96,21 +90,13 @@ mod tests {
             let mut state = create_test_state();
             open_help(&mut state);
 
-            let input_effects = edit_text(
-                &mut state,
-                &Action::TextInput {
-                    target: InputTarget::HelpFilter,
-                    ch: 'k',
-                },
-                Instant::now(),
-            );
-            let backspace_effects = edit_text(
-                &mut state,
-                &Action::TextBackspace {
-                    target: InputTarget::HelpFilter,
-                },
-                Instant::now(),
-            );
+            let input_effects = state.route_now(Action::TextInput {
+                target: InputTarget::HelpFilter,
+                ch: 'k',
+            });
+            let backspace_effects = state.route_now(Action::TextBackspace {
+                target: InputTarget::HelpFilter,
+            });
 
             assert!(state.ui.help().filter().content().is_empty());
             assert!(input_effects.is_empty());
@@ -122,38 +108,22 @@ mod tests {
             let mut state = create_test_state();
             open_help(&mut state);
 
-            route(&mut state, Action::EnterHelpFilter, Instant::now());
-            edit_text(
-                &mut state,
-                &Action::TextInput {
-                    target: InputTarget::HelpFilter,
-                    ch: 'x',
-                },
-                Instant::now(),
-            );
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::HelpFilter,
-                    direction: CursorMove::LineStart,
-                },
-                Instant::now(),
-            );
-            edit_text(
-                &mut state,
-                &Action::TextKill {
-                    target: InputTarget::HelpFilter,
-                    direction: TextKillDirection::ToLineEnd,
-                },
-                Instant::now(),
-            );
-            edit_text(
-                &mut state,
-                &Action::TextYank {
-                    target: InputTarget::HelpFilter,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::EnterHelpFilter);
+            state.route_now(Action::TextInput {
+                target: InputTarget::HelpFilter,
+                ch: 'x',
+            });
+            state.route_now(Action::TextMoveCursor {
+                target: InputTarget::HelpFilter,
+                direction: CursorMove::LineStart,
+            });
+            state.route_now(Action::TextKill {
+                target: InputTarget::HelpFilter,
+                direction: TextKillDirection::ToLineEnd,
+            });
+            state.route_now(Action::TextYank {
+                target: InputTarget::HelpFilter,
+            });
 
             assert_eq!(state.ui.help().mode(), HelpMode::EditingFilter);
             assert_eq!(state.ui.help().filter().content(), "x");
@@ -164,9 +134,9 @@ mod tests {
         fn exiting_help_filter_keeps_the_help_modal_open() {
             let mut state = create_test_state();
             open_help(&mut state);
-            route(&mut state, Action::EnterHelpFilter, Instant::now());
+            state.route_now(Action::EnterHelpFilter);
 
-            route(&mut state, Action::ExitHelpFilter, Instant::now());
+            state.route_now(Action::ExitHelpFilter);
 
             assert_eq!(state.input_mode(), InputMode::Help);
             assert_eq!(state.ui.help().mode(), HelpMode::Viewing);
@@ -186,11 +156,7 @@ mod tests {
                 let mut state = create_test_state();
                 state.ui.theme_id = ThemeId::Light;
 
-                let effects = route(
-                    &mut state,
-                    Action::OpenModal(ModalKind::Settings),
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::OpenModal(ModalKind::Settings));
 
                 assert_eq!(state.input_mode(), InputMode::Settings);
                 assert_eq!(state.settings.previous_theme(), ThemeId::Light);
@@ -201,13 +167,9 @@ mod tests {
             #[test]
             fn navigates_without_applying() {
                 let mut state = create_test_state();
-                route(
-                    &mut state,
-                    Action::OpenModal(ModalKind::Settings),
-                    Instant::now(),
-                );
+                state.route_now(Action::OpenModal(ModalKind::Settings));
 
-                route(&mut state, Action::SettingsSelectNext, Instant::now());
+                state.route_now(Action::SettingsSelectNext);
 
                 assert_eq!(state.settings.selected_theme(), ThemeId::Light);
                 assert_eq!(state.ui.theme_id, ThemeId::Default);
@@ -218,14 +180,10 @@ mod tests {
             #[case(Action::CloseModal(ModalKind::Settings))]
             fn cancel_discards_selection(#[case] action: Action) {
                 let mut state = create_test_state();
-                route(
-                    &mut state,
-                    Action::OpenModal(ModalKind::Settings),
-                    Instant::now(),
-                );
-                route(&mut state, Action::SettingsSelectNext, Instant::now());
+                state.route_now(Action::OpenModal(ModalKind::Settings));
+                state.route_now(Action::SettingsSelectNext);
 
-                let effects = route(&mut state, action, Instant::now());
+                let effects = state.route_now(action);
 
                 assert_eq!(state.input_mode(), InputMode::Normal);
                 assert_eq!(state.settings.selected_theme(), ThemeId::Default);
@@ -236,17 +194,13 @@ mod tests {
             #[test]
             fn apply_emits_settings_save_effect() {
                 let mut state = create_test_state();
-                route(
-                    &mut state,
-                    Action::OpenModal(ModalKind::Settings),
-                    Instant::now(),
-                );
-                route(&mut state, Action::SettingsSelectNext, Instant::now());
+                state.route_now(Action::OpenModal(ModalKind::Settings));
+                state.route_now(Action::SettingsSelectNext);
 
-                route(&mut state, Action::SettingsPreviousSection, Instant::now());
-                route(&mut state, Action::SettingsSelectNext, Instant::now());
+                state.route_now(Action::SettingsPreviousSection);
+                state.route_now(Action::SettingsSelectNext);
 
-                let effects = route(&mut state, Action::SettingsApply, Instant::now());
+                let effects = state.route_now(Action::SettingsApply);
 
                 assert_eq!(state.input_mode(), InputMode::Settings);
                 assert_eq!(state.ui.theme_id, ThemeId::Default);
@@ -261,24 +215,16 @@ mod tests {
             #[test]
             fn save_success_commits_pending_settings() {
                 let mut state = create_test_state();
-                route(
-                    &mut state,
-                    Action::OpenModal(ModalKind::Settings),
-                    Instant::now(),
-                );
-                route(&mut state, Action::SettingsSelectNext, Instant::now());
-                route(&mut state, Action::SettingsNextSection, Instant::now());
-                route(&mut state, Action::SettingsSelectNext, Instant::now());
+                state.route_now(Action::OpenModal(ModalKind::Settings));
+                state.route_now(Action::SettingsSelectNext);
+                state.route_now(Action::SettingsNextSection);
+                state.route_now(Action::SettingsSelectNext);
 
-                let effects = route(
-                    &mut state,
-                    Action::SettingsSaved(Ok(AppSettings {
-                        theme_id: ThemeId::Light,
-                        icon_mode: IconMode::Unicode,
-                        keymap_preset: KeymapPreset::Ide,
-                    })),
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::SettingsSaved(Ok(AppSettings {
+                    theme_id: ThemeId::Light,
+                    icon_mode: IconMode::Unicode,
+                    keymap_preset: KeymapPreset::Ide,
+                })));
 
                 assert_eq!(state.ui.theme_id, ThemeId::Light);
                 assert_eq!(state.settings.previous_theme(), ThemeId::Light);
@@ -321,11 +267,9 @@ mod tests {
         fn save_failed_sets_error_message() {
             let mut state = create_test_state();
 
-            let effects = route(
-                &mut state,
-                Action::SettingsSaved(Err("I/O error: disk full".to_string())),
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::SettingsSaved(Err(
+                "I/O error: disk full".to_string()
+            )));
 
             assert!(state.messages.last_error.as_deref().is_some_and(|message| {
                 message.contains("Failed to save settings") && message.contains("disk full")
@@ -383,11 +327,11 @@ mod tests {
         }
 
         fn confirm_effects(state: &mut AppState) -> Vec<Effect> {
-            route(state, Action::ConfirmDialogConfirm, Instant::now())
+            state.route_now(Action::ConfirmDialogConfirm)
         }
 
         fn cancel_effects(state: &mut AppState) -> Vec<Effect> {
-            route(state, Action::ConfirmDialogCancel, Instant::now())
+            state.route_now(Action::ConfirmDialogCancel)
         }
 
         fn assert_cached_export_effect(effect: &Effect, run_id: u64) {
@@ -429,7 +373,7 @@ mod tests {
                     .confirm_dialog
                     .open("", "", ConfirmIntent::DeleteConnection(id.clone()));
 
-                let effects = route(&mut state, Action::ConfirmDialogConfirm, Instant::now());
+                let effects = state.route_now(Action::ConfirmDialogConfirm);
 
                 assert_eq!(state.input_mode(), InputMode::ConnectionSelector);
                 assert!(state.session.pending_mysql_connection_probe().is_none());
@@ -496,7 +440,7 @@ mod tests {
                     },
                 );
 
-                let effects = route(&mut state, Action::ConfirmDialogConfirm, Instant::now());
+                let effects = state.route_now(Action::ConfirmDialogConfirm);
 
                 assert!(effects.is_empty());
                 assert_eq!(
@@ -532,7 +476,7 @@ mod tests {
                     },
                 );
 
-                let effects = route(&mut state, Action::ConfirmDialogConfirm, Instant::now());
+                let effects = state.route_now(Action::ConfirmDialogConfirm);
 
                 assert!(state.result_interaction.pending_write_preview().is_none());
                 assert!(state.query.pending_delete_refresh_target().is_none());
@@ -571,7 +515,7 @@ mod tests {
                     },
                 );
 
-                let effects = route(&mut state, Action::ConfirmDialogConfirm, Instant::now());
+                let effects = state.route_now(Action::ConfirmDialogConfirm);
 
                 assert!(effects.is_empty());
             }
@@ -594,7 +538,7 @@ mod tests {
                     .confirm_dialog
                     .open("", "", ConfirmIntent::DisableReadOnly);
 
-                let effects = route(&mut state, Action::ConfirmDialogConfirm, Instant::now());
+                let effects = state.route_now(Action::ConfirmDialogConfirm);
 
                 assert!(!state.session.is_read_only());
                 assert_eq!(state.input_mode(), InputMode::Normal);
@@ -606,7 +550,7 @@ mod tests {
                 let mut state = create_test_state();
                 enter_confirm_dialog(&mut state, InputMode::Normal);
 
-                let effects = route(&mut state, Action::ConfirmDialogConfirm, Instant::now());
+                let effects = state.route_now(Action::ConfirmDialogConfirm);
 
                 assert!(effects.is_empty());
             }
@@ -635,15 +579,7 @@ mod tests {
             fn down_increments_offset() {
                 let mut state = state_with_scrollable_preview();
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::ConfirmDialog,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::Line,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(scroll_action(ScrollTarget::ConfirmDialog, Down, Line));
 
                 assert_eq!(state.confirm_dialog.preview_scroll(), 1);
             }
@@ -653,15 +589,7 @@ mod tests {
                 let mut state = state_with_scrollable_preview();
                 state.confirm_dialog.preview_scroll.set(5);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::ConfirmDialog,
-                        direction: ScrollDirection::Up,
-                        amount: ScrollAmount::Line,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(scroll_action(ScrollTarget::ConfirmDialog, Up, Line));
 
                 assert_eq!(state.confirm_dialog.preview_scroll(), 4);
             }
@@ -671,15 +599,7 @@ mod tests {
                 let mut state = state_with_scrollable_preview();
                 state.confirm_dialog.preview_scroll.set(0);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::ConfirmDialog,
-                        direction: ScrollDirection::Up,
-                        amount: ScrollAmount::Line,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(scroll_action(ScrollTarget::ConfirmDialog, Up, Line));
 
                 assert_eq!(state.confirm_dialog.preview_scroll(), 0);
             }
@@ -689,15 +609,7 @@ mod tests {
                 let mut state = state_with_scrollable_preview();
                 state.confirm_dialog.preview_scroll.set(15);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::ConfirmDialog,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::Line,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(scroll_action(ScrollTarget::ConfirmDialog, Down, Line));
 
                 assert_eq!(state.confirm_dialog.preview_scroll(), 15);
             }
@@ -741,7 +653,7 @@ mod tests {
                     },
                 );
 
-                let effects = route(&mut state, Action::ConfirmDialogCancel, Instant::now());
+                let effects = state.route_now(Action::ConfirmDialogCancel);
 
                 assert_eq!(state.input_mode(), InputMode::CellEdit);
                 assert!(effects.is_empty());
@@ -810,7 +722,7 @@ mod tests {
                 let mut state = create_test_state();
                 enter_confirm_dialog(&mut state, InputMode::Normal);
 
-                let effects = route(&mut state, Action::ConfirmDialogCancel, Instant::now());
+                let effects = state.route_now(Action::ConfirmDialogCancel);
 
                 assert!(effects.is_empty());
             }
@@ -872,11 +784,7 @@ mod tests {
                 let mut state = create_test_state();
                 state.session.clear_connection();
 
-                let effects = route(
-                    &mut state,
-                    Action::OpenModal(ModalKind::QueryHistoryPicker),
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::OpenModal(ModalKind::QueryHistoryPicker));
 
                 assert_eq!(state.input_mode(), InputMode::Normal);
                 assert!(effects.is_empty());
@@ -887,11 +795,7 @@ mod tests {
                 let mut state = connected_state();
                 let _ = state.query.begin_running(Instant::now());
 
-                let effects = route(
-                    &mut state,
-                    Action::OpenModal(ModalKind::QueryHistoryPicker),
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::OpenModal(ModalKind::QueryHistoryPicker));
 
                 assert_eq!(state.input_mode(), InputMode::Normal);
                 assert!(effects.is_empty());
@@ -905,11 +809,7 @@ mod tests {
             fn open_from_normal_sets_mode_and_emits_load_effect() {
                 let mut state = connected_state();
 
-                let effects = route(
-                    &mut state,
-                    Action::OpenModal(ModalKind::QueryHistoryPicker),
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::OpenModal(ModalKind::QueryHistoryPicker));
 
                 assert_eq!(state.input_mode(), InputMode::QueryHistoryPicker);
                 assert_eq!(state.modal.return_destination(), InputMode::Normal);
@@ -922,11 +822,7 @@ mod tests {
                 let mut state = connected_state();
                 state.modal.push_mode(InputMode::QueryHistoryPicker);
 
-                let effects = route(
-                    &mut state,
-                    Action::OpenModal(ModalKind::QueryHistoryPicker),
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::OpenModal(ModalKind::QueryHistoryPicker));
 
                 assert_eq!(state.input_mode(), InputMode::QueryHistoryPicker);
                 assert_eq!(state.modal.return_destination(), InputMode::Normal);
@@ -937,11 +833,7 @@ mod tests {
             fn open_for_mysql_captures_selected_database_in_scope() {
                 let mut state = mysql_connected_state("analytics");
 
-                let effects = route(
-                    &mut state,
-                    Action::OpenModal(ModalKind::QueryHistoryPicker),
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::OpenModal(ModalKind::QueryHistoryPicker));
 
                 assert!(matches!(
                     &effects[0],
@@ -956,11 +848,7 @@ mod tests {
                 state.modal.set_mode(InputMode::SqlModal);
                 state.modal.push_mode(InputMode::QueryHistoryPicker);
 
-                let effects = route(
-                    &mut state,
-                    Action::CloseModal(ModalKind::QueryHistoryPicker),
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::CloseModal(ModalKind::QueryHistoryPicker));
 
                 assert_eq!(state.input_mode(), InputMode::SqlModal);
                 assert!(effects.is_empty());
@@ -977,11 +865,10 @@ mod tests {
                 let conn_id = ConnectionId::from_string("test-conn");
                 let entries = vec![make_entry("SELECT 1", &conn_id)];
 
-                let effects = route(
-                    &mut state,
-                    Action::QueryHistoryLoaded(scope(&conn_id, None), Ok(entries)),
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::QueryHistoryLoaded(
+                    scope(&conn_id, None),
+                    Ok(entries),
+                ));
 
                 assert_eq!(state.query_history_picker.entries().len(), 1);
                 assert!(effects.is_empty());
@@ -994,11 +881,10 @@ mod tests {
                 let stale_conn = ConnectionId::from_string("old-conn");
                 let entries = vec![make_entry("SELECT 1", &stale_conn)];
 
-                route(
-                    &mut state,
-                    Action::QueryHistoryLoaded(scope(&stale_conn, None), Ok(entries)),
-                    Instant::now(),
-                );
+                state.route_now(Action::QueryHistoryLoaded(
+                    scope(&stale_conn, None),
+                    Ok(entries),
+                ));
 
                 assert!(state.query_history_picker.entries().is_empty());
             }
@@ -1018,11 +904,7 @@ mod tests {
                     None,
                 )];
 
-                route(
-                    &mut state,
-                    Action::QueryHistoryLoaded(stale_scope, Ok(entries)),
-                    Instant::now(),
-                );
+                state.route_now(Action::QueryHistoryLoaded(stale_scope, Ok(entries)));
 
                 assert!(state.query_history_picker.entries().is_empty());
             }
@@ -1033,11 +915,10 @@ mod tests {
                 let conn_id = ConnectionId::from_string("test-conn");
                 let entries = vec![make_entry("SELECT 1", &conn_id)];
 
-                route(
-                    &mut state,
-                    Action::QueryHistoryLoaded(scope(&conn_id, None), Ok(entries)),
-                    Instant::now(),
-                );
+                state.route_now(Action::QueryHistoryLoaded(
+                    scope(&conn_id, None),
+                    Ok(entries),
+                ));
 
                 assert!(state.query_history_picker.entries().is_empty());
             }
@@ -1046,16 +927,11 @@ mod tests {
             fn load_failed_sets_persistent_error() {
                 let mut state = connected_state();
                 state.modal.set_mode(InputMode::QueryHistoryPicker);
-                let now = Instant::now();
 
-                route(
-                    &mut state,
-                    Action::QueryHistoryLoaded(
-                        scope(&ConnectionId::from_string("test-conn"), None),
-                        Err("IO error: disk error".to_string()),
-                    ),
-                    now,
-                );
+                state.route_now(Action::QueryHistoryLoaded(
+                    scope(&ConnectionId::from_string("test-conn"), None),
+                    Err("IO error: disk error".to_string()),
+                ));
 
                 assert_eq!(
                     state.messages.last_error.as_deref(),
@@ -1067,16 +943,11 @@ mod tests {
             #[test]
             fn load_failed_ignored_when_picker_not_active() {
                 let mut state = connected_state();
-                let now = Instant::now();
 
-                route(
-                    &mut state,
-                    Action::QueryHistoryLoaded(
-                        scope(&ConnectionId::from_string("test-conn"), None),
-                        Err("IO error: stale error".to_string()),
-                    ),
-                    now,
-                );
+                state.route_now(Action::QueryHistoryLoaded(
+                    scope(&ConnectionId::from_string("test-conn"), None),
+                    Err("IO error: stale error".to_string()),
+                ));
 
                 assert!(state.messages.last_error.is_none());
             }
@@ -1085,16 +956,11 @@ mod tests {
             fn load_failed_ignored_when_connection_mismatches() {
                 let mut state = connected_state();
                 state.modal.set_mode(InputMode::QueryHistoryPicker);
-                let now = Instant::now();
 
-                route(
-                    &mut state,
-                    Action::QueryHistoryLoaded(
-                        scope(&ConnectionId::from_string("old-conn"), None),
-                        Err("IO error: stale error".to_string()),
-                    ),
-                    now,
-                );
+                state.route_now(Action::QueryHistoryLoaded(
+                    scope(&ConnectionId::from_string("old-conn"), None),
+                    Err("IO error: stale error".to_string()),
+                ));
 
                 assert!(state.messages.last_error.is_none());
             }
@@ -1111,14 +977,10 @@ mod tests {
                 state.query_history_picker.set_selection_for_test(5);
                 assert_eq!(state.query_history_picker.scroll_offset(), 4);
 
-                let effects = edit_text(
-                    &mut state,
-                    &Action::TextInput {
-                        target: InputTarget::QueryHistoryFilter,
-                        ch: 'a',
-                    },
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::TextInput {
+                    target: InputTarget::QueryHistoryFilter,
+                    ch: 'a',
+                });
 
                 assert_eq!(state.query_history_picker.selected(), 0);
                 assert_eq!(state.query_history_picker.scroll_offset(), 0);
@@ -1147,14 +1009,10 @@ mod tests {
                     .query_history_picker
                     .set_selection_for_test(initial_selection);
 
-                route(
-                    &mut state,
-                    Action::ListSelect {
-                        target: ListTarget::QueryHistory,
-                        motion,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(Action::ListSelect {
+                    target: ListTarget::QueryHistory,
+                    motion,
+                });
 
                 assert_eq!(state.query_history_picker.selected(), expected_selection);
             }
@@ -1178,11 +1036,7 @@ mod tests {
                     .query_history_picker
                     .replace_entries(&[make_entry(&query, &test_conn)]);
 
-                route(
-                    &mut state,
-                    Action::QueryHistoryConfirmSelection,
-                    Instant::now(),
-                );
+                state.route_now(Action::QueryHistoryConfirmSelection);
 
                 assert_eq!(state.sql_modal.editor.cursor(), expected_chars);
             }
@@ -1196,11 +1050,7 @@ mod tests {
                     .query_history_picker
                     .replace_entries(&[make_entry("SELECT * FROM users", &test_conn)]);
 
-                let effects = route(
-                    &mut state,
-                    Action::QueryHistoryConfirmSelection,
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::QueryHistoryConfirmSelection);
 
                 assert_eq!(state.input_mode(), InputMode::SqlModal);
                 assert_eq!(state.sql_modal.editor.content(), "SELECT * FROM users");
@@ -1236,11 +1086,7 @@ mod tests {
                     .query_history_picker
                     .replace_entries(&[make_entry("new query", &test_conn)]);
 
-                route(
-                    &mut state,
-                    Action::QueryHistoryConfirmSelection,
-                    Instant::now(),
-                );
+                state.route_now(Action::QueryHistoryConfirmSelection);
 
                 assert_eq!(state.input_mode(), InputMode::SqlModal);
                 assert_eq!(state.sql_modal.editor.content(), "new query");
@@ -1255,11 +1101,7 @@ mod tests {
                 let mut state = connected_state();
                 enter_query_history(&mut state, InputMode::Normal);
 
-                route(
-                    &mut state,
-                    Action::QueryHistoryConfirmSelection,
-                    Instant::now(),
-                );
+                state.route_now(Action::QueryHistoryConfirmSelection);
 
                 assert_eq!(state.input_mode(), InputMode::Normal);
             }
@@ -1279,11 +1121,7 @@ mod tests {
                     &endpoint::mysql("mysql://localhost/app", Some("app")),
                 );
 
-                let effects = route(
-                    &mut state,
-                    Action::QueryHistoryConfirmSelection,
-                    Instant::now(),
-                );
+                let effects = state.route_now(Action::QueryHistoryConfirmSelection);
 
                 assert_eq!(state.input_mode(), InputMode::QueryHistoryPicker);
                 assert_eq!(state.query_history_picker.entries().len(), 1);

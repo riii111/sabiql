@@ -1,7 +1,7 @@
 use crate::model::sql_editor::modal::SqlModalStatus;
 use crate::test_support::endpoint;
+use crate::update::test_fixtures::TestActions;
 use std::sync::Arc;
-use std::time::Instant;
 
 use crate::domain::{ConnectionId, DatabaseMetadata};
 use crate::model::app_state::AppState;
@@ -12,7 +12,6 @@ use crate::model::shared::input_mode::InputMode;
 use crate::update::action::DetailTarget;
 use crate::update::action::SearchStep;
 use crate::update::action::{Action, CursorMove, InputTarget, ModalKind, TextKillDirection};
-use crate::update::reducer::reduce;
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -144,7 +143,7 @@ const TARGETS: [InputTarget; 11] = [
 ];
 
 fn dispatch(state: &mut AppState, action: Action) {
-    let _ = reduce(state, action, Instant::now());
+    let _ = state.reduce_now(action);
 }
 
 fn type_text(state: &mut AppState, target: InputTarget, text: &str) {

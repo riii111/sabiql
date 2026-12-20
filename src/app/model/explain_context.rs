@@ -319,14 +319,23 @@ pub mod test_support {
 mod tests {
     use super::*;
 
+    fn set_postgres_plan(ctx: &mut ExplainContext, plan: &str, elapsed: u64, query: &str) {
+        ctx.set_plan(
+            plan.to_string(),
+            DatabaseType::PostgreSQL,
+            false,
+            elapsed,
+            query,
+        );
+    }
+
     #[test]
     fn first_explain_sets_right_only() {
         let mut ctx = ExplainContext::default();
 
-        ctx.set_plan(
-            "Seq Scan  (cost=0.00..100.00 rows=10 width=32)".to_string(),
-            DatabaseType::PostgreSQL,
-            false,
+        set_postgres_plan(
+            &mut ctx,
+            "Seq Scan  (cost=0.00..100.00 rows=10 width=32)",
             42,
             "SELECT * FROM users",
         );
@@ -383,18 +392,16 @@ mod tests {
     #[test]
     fn second_explain_auto_advances_right_to_left() {
         let mut ctx = ExplainContext::default();
-        ctx.set_plan(
-            "Seq Scan  (cost=0.00..100.00 rows=10 width=32)".to_string(),
-            DatabaseType::PostgreSQL,
-            false,
+        set_postgres_plan(
+            &mut ctx,
+            "Seq Scan  (cost=0.00..100.00 rows=10 width=32)",
             0,
             "SELECT * FROM users",
         );
 
-        ctx.set_plan(
-            "Index Scan  (cost=0.00..5.00 rows=1 width=32)".to_string(),
-            DatabaseType::PostgreSQL,
-            false,
+        set_postgres_plan(
+            &mut ctx,
+            "Index Scan  (cost=0.00..5.00 rows=1 width=32)",
             0,
             "SELECT * FROM users WHERE id = 1",
         );
@@ -409,20 +416,8 @@ mod tests {
     #[test]
     fn reset_preserves_compare_state() {
         let mut ctx = ExplainContext::default();
-        ctx.set_plan(
-            "A  (cost=0.00..100.00 rows=10 width=32)".to_string(),
-            DatabaseType::PostgreSQL,
-            false,
-            0,
-            "A",
-        );
-        ctx.set_plan(
-            "B  (cost=0.00..50.00 rows=5 width=32)".to_string(),
-            DatabaseType::PostgreSQL,
-            false,
-            0,
-            "B",
-        );
+        set_postgres_plan(&mut ctx, "A  (cost=0.00..100.00 rows=10 width=32)", 0, "A");
+        set_postgres_plan(&mut ctx, "B  (cost=0.00..50.00 rows=5 width=32)", 0, "B");
         ctx.scroll_offset.set(10);
         ctx.compare_scroll_offset.set(5);
 
@@ -440,20 +435,8 @@ mod tests {
     #[test]
     fn connection_change_reset_clears_plan_and_compare() {
         let mut ctx = ExplainContext::default();
-        ctx.set_plan(
-            "A  (cost=0.00..100.00 rows=10 width=32)".to_string(),
-            DatabaseType::PostgreSQL,
-            false,
-            0,
-            "A",
-        );
-        ctx.set_plan(
-            "B  (cost=0.00..50.00 rows=5 width=32)".to_string(),
-            DatabaseType::PostgreSQL,
-            false,
-            0,
-            "B",
-        );
+        set_postgres_plan(&mut ctx, "A  (cost=0.00..100.00 rows=10 width=32)", 0, "A");
+        set_postgres_plan(&mut ctx, "B  (cost=0.00..50.00 rows=5 width=32)", 0, "B");
         ctx.set_error("stale error".to_string());
         assert!(ctx.plan_text().is_none());
         assert!(ctx.error().is_some());
@@ -471,13 +454,7 @@ mod tests {
     #[test]
     fn set_error_does_not_affect_compare_slots() {
         let mut ctx = ExplainContext::default();
-        ctx.set_plan(
-            "A  (cost=0.00..10.00 rows=1 width=32)".to_string(),
-            DatabaseType::PostgreSQL,
-            false,
-            0,
-            "A",
-        );
+        set_postgres_plan(&mut ctx, "A  (cost=0.00..10.00 rows=1 width=32)", 0, "A");
 
         ctx.set_error("some error".to_string());
 
@@ -490,10 +467,9 @@ mod tests {
     fn current_surface_derives_query_snippet_from_full_query_first_line() {
         let mut ctx = ExplainContext::default();
 
-        ctx.set_plan(
-            "Seq Scan  (cost=0.00..10.00 rows=1 width=32)".to_string(),
-            DatabaseType::PostgreSQL,
-            false,
+        set_postgres_plan(
+            &mut ctx,
+            "Seq Scan  (cost=0.00..10.00 rows=1 width=32)",
             0,
             "SELECT *\nFROM users\nWHERE id = 1",
         );
@@ -504,13 +480,7 @@ mod tests {
     #[test]
     fn line_count_with_plan() {
         let mut ctx = ExplainContext::default();
-        ctx.set_plan(
-            "line1\nline2\nline3".to_string(),
-            DatabaseType::PostgreSQL,
-            false,
-            0,
-            "Q",
-        );
+        set_postgres_plan(&mut ctx, "line1\nline2\nline3", 0, "Q");
 
         assert_eq!(ctx.line_count(), 3);
     }

@@ -986,18 +986,6 @@ mod tests {
                 assert!(matches!(result.confirmation, ConfirmationType::Immediate));
             }
 
-            #[rstest]
-            #[case::drop_multiple(StatementKind::Drop, "DROP TABLE a, b")]
-            #[case::truncate_multiple(StatementKind::Truncate, "TRUNCATE a, b")]
-            fn multiple_targets_require_acknowledgment(
-                #[case] kind: StatementKind,
-                #[case] sql: &str,
-            ) {
-                let result = evaluate_sql_risk(&kind, sql);
-
-                assert!(matches!(result.confirmation, ConfirmationType::Acknowledge));
-            }
-
             #[test]
             fn data_modifying_cte_blocks_read_only() {
                 let sql = "WITH x AS (UPDATE users SET name='a' RETURNING *) SELECT * FROM x";
@@ -1025,6 +1013,8 @@ mod tests {
             #[case::delete_no_where(StatementKind::Delete { has_where: false }, "DELETE FROM users")]
             #[case::drop(StatementKind::Drop, "DROP TABLE users")]
             #[case::truncate(StatementKind::Truncate, "TRUNCATE users")]
+            #[case::drop_multiple(StatementKind::Drop, "DROP TABLE a, b")]
+            #[case::truncate_multiple(StatementKind::Truncate, "TRUNCATE a, b")]
             fn destructive_statements_require_confirmation(
                 #[case] kind: StatementKind,
                 #[case] sql: &str,
@@ -1297,39 +1287,6 @@ mod tests {
                 }
             }
 
-            #[test]
-            fn single_insert_passthrough() {
-                let result = evaluate_multi_statement("INSERT INTO users VALUES (1)");
-                match result {
-                    MultiStatementDecision::Allow { risk, .. } => {
-                        assert!(matches!(risk.confirmation, ConfirmationType::Immediate));
-                    }
-                    _ => panic!("expected Allow"),
-                }
-            }
-
-            #[test]
-            fn single_drop_passthrough() {
-                let result = evaluate_multi_statement("DROP TABLE users");
-                match result {
-                    MultiStatementDecision::Allow { risk, .. } => {
-                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
-                    }
-                    _ => panic!("expected Allow"),
-                }
-            }
-
-            #[test]
-            fn tcl_only_multi_returns_immediate() {
-                let result = evaluate_multi_statement("BEGIN; COMMIT");
-                match result {
-                    MultiStatementDecision::Allow { risk, .. } => {
-                        assert_eq!(risk.confirmation, ConfirmationType::Immediate);
-                    }
-                    _ => panic!("expected Allow"),
-                }
-            }
-
             #[rstest]
             #[case::postgres(DatabaseType::PostgreSQL)]
             #[case::sqlite(DatabaseType::SQLite)]
@@ -1350,38 +1307,37 @@ mod tests {
                 }
             }
 
-            #[test]
-            fn select_into_requires_acknowledgment() {
-                let result = evaluate_multi_statement("SELECT * INTO backup FROM users");
-                match result {
-                    MultiStatementDecision::Allow { risk, .. } => {
-                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
-                    }
-                    _ => panic!("expected Allow"),
-                }
+            #[rstest::rstest]
+            #[case::insert("INSERT INTO users VALUES (1)")]
+            #[case::transaction_control("BEGIN; COMMIT")]
+            #[case::select_and_insert("SELECT 1; INSERT INTO users VALUES (1)")]
+            #[case::filtered_update("SELECT 1; UPDATE users SET x = 1 WHERE id = 1")]
+            #[case::insert_then_select("INSERT INTO users VALUES (1); SELECT 1")]
+            #[case::postgres_drop_index("DROP INDEX my_index")]
+            #[case::drop_owned_by("DROP OWNED BY role")]
+            fn allows_execution_without_confirmation(#[case] sql: &str) {
+                let result = evaluate_multi_statement(sql);
+
+                let MultiStatementDecision::Allow { risk, .. } = result else {
+                    panic!("expected Allow")
+                };
+                assert_eq!(risk.confirmation, ConfirmationType::Immediate);
             }
 
-            #[test]
-            fn select_and_insert_execute_immediately() {
-                let result = evaluate_multi_statement("SELECT 1; INSERT INTO users VALUES (1)");
-                match result {
-                    MultiStatementDecision::Allow { risk, .. } => {
-                        assert!(matches!(risk.confirmation, ConfirmationType::Immediate));
-                    }
-                    _ => panic!("expected Allow"),
-                }
-            }
+            #[rstest::rstest]
+            #[case::drop("DROP TABLE users")]
+            #[case::select_into("SELECT * INTO backup FROM users")]
+            #[case::do_block("DO $$ BEGIN RAISE NOTICE 'hi'; END $$")]
+            #[case::copy("COPY users FROM '/tmp/data.csv'")]
+            #[case::do_after_select("SELECT 1; DO $$ BEGIN DELETE FROM users; END $$")]
+            #[case::drop_multiple_targets("DROP TABLE a, b")]
+            fn requires_acknowledgment_before_execution(#[case] sql: &str) {
+                let result = evaluate_multi_statement(sql);
 
-            #[test]
-            fn select_and_filtered_update_execute_immediately() {
-                let result =
-                    evaluate_multi_statement("SELECT 1; UPDATE users SET x = 1 WHERE id = 1");
-                match result {
-                    MultiStatementDecision::Allow { risk, .. } => {
-                        assert_eq!(risk.confirmation, ConfirmationType::Immediate);
-                    }
-                    _ => panic!("expected Allow"),
-                }
+                let MultiStatementDecision::Allow { risk, .. } = result else {
+                    panic!("expected Allow")
+                };
+                assert_eq!(risk.confirmation, ConfirmationType::Acknowledge);
             }
         }
 
@@ -1420,51 +1376,6 @@ mod tests {
             }
 
             #[test]
-            fn sqlite_incompatible_transaction_preserves_confirmation() {
-                let result = evaluate_multi_statement_for_database(
-                    DatabaseType::SQLite,
-                    "PRAGMA foreign_keys = OFF; CREATE TABLE users(id INTEGER)",
-                );
-
-                match result {
-                    MultiStatementDecision::Allow { risk, .. } => {
-                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
-                    }
-                    _ => panic!("expected Allow"),
-                }
-            }
-
-            #[test]
-            fn sqlite_incompatible_transaction_preserves_commented_confirmation() {
-                let result = evaluate_multi_statement_for_database(
-                    DatabaseType::SQLite,
-                    "PRAGMA foreign_keys = /* comment */ OFF; CREATE TABLE users(id INTEGER)",
-                );
-
-                match result {
-                    MultiStatementDecision::Allow { risk, .. } => {
-                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
-                    }
-                    _ => panic!("expected Allow"),
-                }
-            }
-
-            #[test]
-            fn sqlite_foreign_keys_no_in_incompatible_transaction_preserves_confirmation() {
-                let result = evaluate_multi_statement_for_database(
-                    DatabaseType::SQLite,
-                    "PRAGMA foreign_keys = ON; PRAGMA foreign_keys = NO; PRAGMA foreign_keys;",
-                );
-
-                match result {
-                    MultiStatementDecision::Allow { risk, .. } => {
-                        assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
-                    }
-                    _ => panic!("expected Allow"),
-                }
-            }
-
-            #[test]
             fn sqlite_side_effect_without_transactional_write_requires_non_atomic_acknowledgement()
             {
                 for sql in [
@@ -1487,6 +1398,23 @@ mod tests {
                         "{sql}"
                     );
                 }
+            }
+
+            #[rstest::rstest]
+            #[case::foreign_keys_off("PRAGMA foreign_keys = OFF; CREATE TABLE users(id INTEGER)")]
+            #[case::comment_before_off(
+                "PRAGMA foreign_keys = /* comment */ OFF; CREATE TABLE users(id INTEGER)"
+            )]
+            #[case::foreign_keys_no(
+                "PRAGMA foreign_keys = ON; PRAGMA foreign_keys = NO; PRAGMA foreign_keys;"
+            )]
+            fn incompatible_batches_keep_the_acknowledgment(#[case] sql: &str) {
+                let result = evaluate_multi_statement_for_database(DatabaseType::SQLite, sql);
+
+                let MultiStatementDecision::Allow { risk, .. } = result else {
+                    panic!("expected Allow")
+                };
+                assert_eq!(risk.confirmation, ConfirmationType::Acknowledge);
             }
         }
 
@@ -1567,6 +1495,7 @@ mod tests {
             #[case::delete_bracket_quoted_dot("DELETE FROM [main.users]")]
             #[case::drop_table_backtick_qualified("DROP TABLE main.`my.table`")]
             #[case::drop_table_bracket_reserved_word("DROP TABLE [select]")]
+            #[case::quoted_where("DELETE FROM \"where\"")]
             fn sqlite_quoted_targets_require_confirmation(#[case] sql: &str) {
                 let result = evaluate_multi_statement_for_database(DatabaseType::SQLite, sql);
 
@@ -1584,40 +1513,6 @@ mod tests {
 
             mod acknowledgments {
                 use super::*;
-
-                #[test]
-                fn do_block_requires_acknowledgment() {
-                    let result = evaluate_multi_statement("DO $$ BEGIN RAISE NOTICE 'hi'; END $$");
-                    match result {
-                        MultiStatementDecision::Allow { risk, .. } => {
-                            assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
-                        }
-                        _ => panic!("expected Allow"),
-                    }
-                }
-
-                #[test]
-                fn copy_requires_acknowledgment() {
-                    let result = evaluate_multi_statement("COPY users FROM '/tmp/data.csv'");
-                    match result {
-                        MultiStatementDecision::Allow { risk, .. } => {
-                            assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
-                        }
-                        _ => panic!("expected Allow"),
-                    }
-                }
-
-                #[test]
-                fn do_block_after_select_requires_acknowledgment() {
-                    let result =
-                        evaluate_multi_statement("SELECT 1; DO $$ BEGIN DELETE FROM users; END $$");
-                    match result {
-                        MultiStatementDecision::Allow { risk, .. } => {
-                            assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
-                        }
-                        _ => panic!("expected Allow"),
-                    }
-                }
 
                 #[rstest]
                 #[case::do_block_with_drop(
@@ -1647,54 +1542,6 @@ mod tests {
                             ..
                         }
                     ));
-                }
-
-                #[test]
-                fn drop_multiple_targets_requires_acknowledgment() {
-                    let result = evaluate_multi_statement("DROP TABLE a, b");
-                    match result {
-                        MultiStatementDecision::Allow { risk, .. } => {
-                            assert!(matches!(risk.confirmation, ConfirmationType::Acknowledge));
-                        }
-                        _ => panic!("expected Allow"),
-                    }
-                }
-            }
-
-            mod immediate_execution {
-                use super::*;
-
-                #[test]
-                fn insert_then_select_returns_immediate() {
-                    let result = evaluate_multi_statement("INSERT INTO users VALUES (1); SELECT 1");
-                    match result {
-                        MultiStatementDecision::Allow { risk, .. } => {
-                            assert!(matches!(risk.confirmation, ConfirmationType::Immediate));
-                        }
-                        _ => panic!("expected Allow"),
-                    }
-                }
-
-                #[test]
-                fn drop_index_returns_immediate_for_postgres() {
-                    let result = evaluate_multi_statement("DROP INDEX my_index");
-                    match result {
-                        MultiStatementDecision::Allow { risk, .. } => {
-                            assert!(matches!(risk.confirmation, ConfirmationType::Immediate));
-                        }
-                        _ => panic!("expected Allow"),
-                    }
-                }
-
-                #[test]
-                fn drop_owned_by_returns_immediate() {
-                    let result = evaluate_multi_statement("DROP OWNED BY role");
-                    match result {
-                        MultiStatementDecision::Allow { risk, .. } => {
-                            assert!(matches!(risk.confirmation, ConfirmationType::Immediate));
-                        }
-                        _ => panic!("expected Allow"),
-                    }
                 }
             }
 

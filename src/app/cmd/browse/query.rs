@@ -232,6 +232,7 @@ pub(in crate::cmd) async fn export_csv(
 
 #[cfg(test)]
 mod tests {
+    use crate::cmd::test_fixtures::RunnerFixture;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -242,20 +243,17 @@ mod tests {
     use crate::domain::{DatabaseDiagnostic, DiagnosticLevel, WriteExecutionResult};
     use crate::model::app_state::AppState;
     use crate::ports::outbound::AccessMode;
-    use crate::ports::outbound::connection_store::MockConnectionStore;
-    use crate::ports::outbound::metadata::MockMetadataProvider;
     use crate::ports::outbound::query_executor::MockQueryExecutor;
     use crate::test_support::endpoint;
     use crate::update::action::Action;
 
     async fn run_effect(effect: Effect, executor: MockQueryExecutor) -> Action {
         let (tx, mut rx) = mpsc::channel(8);
-        let runner = test_fixtures::make_runner(
-            Arc::new(MockMetadataProvider::new()),
-            Arc::new(executor),
-            Arc::new(MockConnectionStore::new()),
-            tx,
-        );
+        let runner = RunnerFixture {
+            query_executor: Arc::new(executor),
+            ..RunnerFixture::default()
+        }
+        .build(tx);
         let run = test_fixtures::run_one_effect(
             &runner,
             effect,
@@ -270,13 +268,13 @@ mod tests {
     }
 
     mod query_history_append {
-        use crate::update::action::WriteOutcome;
+        use crate::domain::QueryResult;
         use tokio::sync::{Barrier, Mutex, oneshot};
 
         use super::*;
         use crate::cmd::browse::query::{QueryHistoryTarget, execute_adhoc, execute_write};
         use crate::domain::CommandTag;
-        use crate::domain::connection::ConnectionId;
+        use crate::domain::connection::{ConnectionEndpoint, ConnectionId};
         use crate::domain::query_history::{
             QueryHistoryEntry, QueryHistoryScope, QueryResultStatus,
         };
@@ -366,11 +364,9 @@ mod tests {
             effect: Effect,
             executor: MockQueryExecutor,
             state: AppState,
-            store: RecordingQueryHistoryStore,
-            append_started_rx: oneshot::Receiver<()>,
-            append_finished_rx: oneshot::Receiver<()>,
             expect_append: bool,
         ) -> (Action, Vec<HistoryCall>) {
+            let (store, append_started_rx, append_finished_rx) = history_store();
             let query_executor: Arc<dyn QueryExecutor> = Arc::new(executor);
             let query_history_store: Arc<dyn QueryHistoryStore> = Arc::new(store.clone());
             let history = QueryHistoryTarget::for_state(&query_history_store, &state);
@@ -436,9 +432,12 @@ mod tests {
         fn assert_history_call(
             calls: &[HistoryCall],
             query: &str,
-            result_status: QueryResultStatus,
-            affected_rows: Option<u64>,
+            expected: Option<(QueryResultStatus, Option<u64>)>,
         ) {
+            let Some((result_status, affected_rows)) = expected else {
+                assert!(calls.is_empty());
+                return;
+            };
             assert_eq!(calls.len(), 1);
             let call = &calls[0];
             assert_eq!(call.project_name, "test");
@@ -451,312 +450,154 @@ mod tests {
             assert_eq!(call.entry.affected_rows, affected_rows);
         }
 
-        #[tokio::test(start_paused = true)]
-        async fn adhoc_success_appends_query_history_after_execution() {
-            let mut executor = MockQueryExecutor::new();
-            executor.expect_execute_adhoc().once().returning(|_, _, _| {
-                Ok(test_fixtures::sample_query_result().with_command_tag(CommandTag::Update(7)))
-            });
-            let (store, append_started_rx, append_rx) = history_store();
+        use DbOperationError::QueryFailed;
+        use History::{Disabled, Enabled};
+        use QueryResultStatus::{Failed, Success};
+        use rstest::rstest;
+        const UPDATE: &str = "UPDATE users SET active = true";
+        const FAILED_UPDATE: &str = "UPDATE users SET active = false";
 
-            let (action, calls) = run_with_history(
-                Effect::ExecuteAdhoc {
-                    endpoint: endpoint::mysql("dsn://test", Some("analytics")),
-                    run_id: 1,
-                    query: "UPDATE users SET active = true".to_string(),
-                    access_mode: AccessMode::ReadOnly,
-                },
-                executor,
-                connected_state(),
-                store,
-                append_started_rx,
-                append_rx,
-                true,
-            )
-            .await;
-
-            assert!(matches!(
-                action,
-                Action::QueryCompleted {
-                    run_id: 1,
-                    outcome: Ok(_),
-                    ..
-                }
-            ));
-            assert_history_call(
-                &calls,
-                "UPDATE users SET active = true",
-                QueryResultStatus::Success,
-                Some(7),
-            );
+        #[derive(Debug, Clone, Copy)]
+        enum History {
+            Enabled,
+            Disabled,
         }
 
-        #[tokio::test(start_paused = true)]
-        async fn adhoc_failure_appends_failed_query_history() {
-            let mut executor = MockQueryExecutor::new();
-            executor.expect_execute_adhoc().once().returning(|_, _, _| {
-                Err(DbOperationError::QueryFailed("syntax error".to_string()))
-            });
-            let (store, append_started_rx, append_rx) = history_store();
-
-            let (action, calls) = run_with_history(
-                Effect::ExecuteAdhoc {
-                    endpoint: endpoint::mysql("dsn://test", Some("analytics")),
-                    run_id: 2,
-                    query: "SELECT broken".to_string(),
-                    access_mode: AccessMode::ReadOnly,
-                },
-                executor,
-                connected_state(),
-                store,
-                append_started_rx,
-                append_rx,
-                true,
-            )
-            .await;
-
-            assert!(matches!(
-                action,
-                Action::QueryCompleted {
-                    run_id: 2,
-                    outcome: Err(_),
-                    ..
+        impl History {
+            fn state(self) -> AppState {
+                match self {
+                    Self::Enabled => connected_state(),
+                    Self::Disabled => AppState::new("test".to_string()),
                 }
-            ));
-            assert_history_call(&calls, "SELECT broken", QueryResultStatus::Failed, None);
+            }
+
+            fn endpoint(self) -> Arc<ConnectionEndpoint> {
+                match self {
+                    Self::Enabled => endpoint::mysql("dsn://test", Some("analytics")),
+                    Self::Disabled => endpoint::postgres("dsn://test"),
+                }
+            }
         }
 
+        #[rstest]
+        #[case::success(
+            Enabled, 1, UPDATE,
+            Ok(test_fixtures::sample_query_result().with_command_tag(CommandTag::Update(7))),
+            true, Some((Success, Some(7)))
+        )]
+        #[case::failure(
+            Enabled, 2, "SELECT broken",
+            Err(QueryFailed("syntax error".into())),
+            false, Some((Failed, None))
+        )]
+        #[case::disabled_success(
+            Disabled,
+            5,
+            "SELECT 1",
+            Ok(test_fixtures::sample_query_result()),
+            true,
+            None
+        )]
+        #[case::disabled_failure(
+            Disabled, 8, "SELECT broken",
+            Err(QueryFailed("syntax error".into())),
+            false, None
+        )]
         #[tokio::test(start_paused = true)]
-        async fn write_success_appends_affected_rows_to_query_history() {
-            let mut executor = MockQueryExecutor::new();
-            executor.expect_execute_write().once().returning(|_, _, _| {
-                Ok(WriteExecutionResult {
-                    affected_rows: 7,
-                    diagnostics: Vec::new(),
-                })
-            });
-            let (store, append_started_rx, append_rx) = history_store();
-
-            let (action, calls) = run_with_history(
-                Effect::ExecuteWrite {
-                    endpoint: endpoint::mysql("dsn://test", Some("analytics")),
-                    run_id: 3,
-                    query: "UPDATE users SET active = true".to_string(),
-                    access_mode: AccessMode::ReadWrite,
-                },
-                executor,
-                connected_state(),
-                store,
-                append_started_rx,
-                append_rx,
-                true,
-            )
-            .await;
-
-            assert!(matches!(
-                action,
-                Action::WriteExecuted {
-                    run_id: 3,
-                    outcome: Ok(WriteOutcome {
-                        affected_rows: 7,
-                        ..
-                    }),
-                    ..
-                }
-            ));
-            assert_history_call(
-                &calls,
-                "UPDATE users SET active = true",
-                QueryResultStatus::Success,
-                Some(7),
-            );
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn write_failure_appends_failed_query_history() {
-            let mut executor = MockQueryExecutor::new();
-            executor.expect_execute_write().once().returning(|_, _, _| {
-                Err(DbOperationError::QueryFailed("write failed".to_string()))
-            });
-            let (store, append_started_rx, append_rx) = history_store();
-
-            let (action, calls) = run_with_history(
-                Effect::ExecuteWrite {
-                    endpoint: endpoint::mysql("dsn://test", Some("analytics")),
-                    run_id: 4,
-                    query: "UPDATE users SET active = false".to_string(),
-                    access_mode: AccessMode::ReadWrite,
-                },
-                executor,
-                connected_state(),
-                store,
-                append_started_rx,
-                append_rx,
-                true,
-            )
-            .await;
-
-            assert!(matches!(
-                action,
-                Action::WriteExecuted {
-                    run_id: 4,
-                    outcome: Err(_),
-                    ..
-                }
-            ));
-            assert_history_call(
-                &calls,
-                "UPDATE users SET active = false",
-                QueryResultStatus::Failed,
-                None,
-            );
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn history_disabled_does_not_spawn_append() {
+        async fn adhoc_records_outcome_only_when_connected(
+            #[case] history: History,
+            #[case] run_id: u64,
+            #[case] query: &str,
+            #[case] response: Result<QueryResult, DbOperationError>,
+            #[case] expected_success: bool,
+            #[case] expected: Option<(QueryResultStatus, Option<u64>)>,
+        ) {
             let mut executor = MockQueryExecutor::new();
             executor
                 .expect_execute_adhoc()
                 .once()
-                .returning(|_, _, _| Ok(test_fixtures::sample_query_result()));
-            let (store, append_started_rx, append_rx) = history_store();
+                .return_once(move |_, _, _| response);
+            let effect = Effect::ExecuteAdhoc {
+                endpoint: history.endpoint(),
+                run_id,
+                query: query.into(),
+                access_mode: AccessMode::ReadOnly,
+            };
 
-            let (action, calls) = run_with_history(
-                Effect::ExecuteAdhoc {
-                    endpoint: endpoint::postgres("dsn://test"),
-                    run_id: 5,
-                    query: "SELECT 1".to_string(),
-                    access_mode: AccessMode::ReadOnly,
-                },
-                executor,
-                AppState::new("test".to_string()),
-                store,
-                append_started_rx,
-                append_rx,
-                false,
-            )
-            .await;
+            let (action, calls) =
+                run_with_history(effect, executor, history.state(), expected.is_some()).await;
 
-            assert!(matches!(
-                action,
-                Action::QueryCompleted {
-                    run_id: 5,
-                    outcome: Ok(_),
-                    ..
-                }
-            ));
-            assert!(calls.is_empty());
+            let Action::QueryCompleted {
+                run_id: actual,
+                outcome,
+                ..
+            } = action
+            else {
+                panic!("expected QueryCompleted");
+            };
+            assert_eq!(actual, run_id);
+            assert_eq!(outcome.is_ok(), expected_success);
+            assert_history_call(&calls, query, expected);
         }
 
-        #[tokio::test(start_paused = true)]
-        async fn adhoc_failure_history_disabled_does_not_spawn_append() {
-            let mut executor = MockQueryExecutor::new();
-            executor.expect_execute_adhoc().once().returning(|_, _, _| {
-                Err(DbOperationError::QueryFailed("syntax error".to_string()))
-            });
-            let (store, append_started_rx, append_rx) = history_store();
-
-            let (action, calls) = run_with_history(
-                Effect::ExecuteAdhoc {
-                    endpoint: endpoint::postgres("dsn://test"),
-                    run_id: 8,
-                    query: "SELECT broken".to_string(),
-                    access_mode: AccessMode::ReadOnly,
-                },
-                executor,
-                AppState::new("test".to_string()),
-                store,
-                append_started_rx,
-                append_rx,
-                false,
-            )
-            .await;
-
-            assert!(matches!(
-                action,
-                Action::QueryCompleted {
-                    run_id: 8,
-                    outcome: Err(_),
-                    ..
-                }
-            ));
-            assert!(calls.is_empty());
+        fn seven_rows_updated() -> WriteExecutionResult {
+            WriteExecutionResult {
+                affected_rows: 7,
+                diagnostics: Vec::new(),
+            }
         }
 
+        #[rstest]
+        #[case::success(
+            Enabled, 3, UPDATE,
+            Ok(seven_rows_updated()),
+            Some(7), Some((Success, Some(7)))
+        )]
+        #[case::failure(
+            Enabled, 4, FAILED_UPDATE,
+            Err(QueryFailed("write failed".into())),
+            None, Some((Failed, None))
+        )]
+        #[case::disabled_success(Disabled, 6, UPDATE, Ok(seven_rows_updated()), Some(7), None)]
+        #[case::disabled_failure(
+            Disabled, 7, FAILED_UPDATE,
+            Err(QueryFailed("write failed".into())),
+            None, None
+        )]
         #[tokio::test(start_paused = true)]
-        async fn write_success_history_disabled_does_not_spawn_append() {
+        async fn write_records_outcome_only_when_connected(
+            #[case] history: History,
+            #[case] run_id: u64,
+            #[case] query: &str,
+            #[case] response: Result<WriteExecutionResult, DbOperationError>,
+            #[case] expected_rows: Option<usize>,
+            #[case] expected: Option<(QueryResultStatus, Option<u64>)>,
+        ) {
             let mut executor = MockQueryExecutor::new();
-            executor.expect_execute_write().once().returning(|_, _, _| {
-                Ok(WriteExecutionResult {
-                    affected_rows: 7,
-                    diagnostics: Vec::new(),
-                })
-            });
-            let (store, append_started_rx, append_rx) = history_store();
+            executor
+                .expect_execute_write()
+                .once()
+                .return_once(move |_, _, _| response);
+            let effect = Effect::ExecuteWrite {
+                endpoint: history.endpoint(),
+                run_id,
+                query: query.into(),
+                access_mode: AccessMode::ReadWrite,
+            };
 
-            let (action, calls) = run_with_history(
-                Effect::ExecuteWrite {
-                    endpoint: endpoint::postgres("dsn://test"),
-                    run_id: 6,
-                    query: "UPDATE users SET active = true".to_string(),
-                    access_mode: AccessMode::ReadWrite,
-                },
-                executor,
-                AppState::new("test".to_string()),
-                store,
-                append_started_rx,
-                append_rx,
-                false,
-            )
-            .await;
+            let (action, calls) =
+                run_with_history(effect, executor, history.state(), expected.is_some()).await;
 
-            assert!(matches!(
-                action,
-                Action::WriteExecuted {
-                    run_id: 6,
-                    outcome: Ok(WriteOutcome {
-                        affected_rows: 7,
-                        ..
-                    }),
-                    ..
-                }
-            ));
-            assert!(calls.is_empty());
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn write_failure_history_disabled_does_not_spawn_append() {
-            let mut executor = MockQueryExecutor::new();
-            executor.expect_execute_write().once().returning(|_, _, _| {
-                Err(DbOperationError::QueryFailed("write failed".to_string()))
-            });
-            let (store, append_started_rx, append_rx) = history_store();
-
-            let (action, calls) = run_with_history(
-                Effect::ExecuteWrite {
-                    endpoint: endpoint::postgres("dsn://test"),
-                    run_id: 7,
-                    query: "UPDATE users SET active = false".to_string(),
-                    access_mode: AccessMode::ReadWrite,
-                },
-                executor,
-                AppState::new("test".to_string()),
-                store,
-                append_started_rx,
-                append_rx,
-                false,
-            )
-            .await;
-
-            assert!(matches!(
-                action,
-                Action::WriteExecuted {
-                    run_id: 7,
-                    outcome: Err(_),
-                    ..
-                }
-            ));
-            assert!(calls.is_empty());
+            let Action::WriteExecuted {
+                run_id: actual,
+                outcome,
+            } = action
+            else {
+                panic!("expected WriteExecuted");
+            };
+            assert_eq!(actual, run_id);
+            assert_eq!(outcome.ok().map(|write| write.affected_rows), expected_rows);
+            assert_history_call(&calls, query, expected);
         }
     }
 
@@ -938,12 +779,9 @@ mod tests {
         use tokio::sync::mpsc;
 
         use crate::cmd::effect::Effect;
-        use crate::cmd::test_fixtures;
+        use crate::cmd::test_fixtures::{self, RunnerFixture};
         use crate::domain::{QueryResult, QuerySource, QueryValue};
         use crate::model::app_state::AppState;
-        use crate::ports::outbound::connection_store::MockConnectionStore;
-        use crate::ports::outbound::metadata::MockMetadataProvider;
-        use crate::ports::outbound::query_executor::MockQueryExecutor;
         use crate::ports::outbound::{CachedResultExporter, DbOperationError};
         use crate::update::action::Action;
 
@@ -967,12 +805,7 @@ mod tests {
         #[tokio::test]
         async fn dispatches_success() {
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(MockConnectionStore::new()),
-                tx,
-            );
+            let runner = RunnerFixture::default().build(tx);
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::ExportCsvFromCache {
@@ -1012,13 +845,11 @@ mod tests {
         #[tokio::test]
         async fn dispatches_failure_when_exporter_fails() {
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_cached_result_exporter(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(MockConnectionStore::new()),
-                tx,
-                Arc::new(FailingCachedResultExporter),
-            );
+            let runner = RunnerFixture {
+                cached_result_exporter: Arc::new(FailingCachedResultExporter),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::ExportCsvFromCache {
@@ -1058,12 +889,10 @@ mod tests {
         use tokio::sync::mpsc;
 
         use crate::cmd::effect::Effect;
-        use crate::cmd::test_fixtures;
+        use crate::cmd::test_fixtures::{self, RunnerFixture};
 
         use crate::model::app_state::AppState;
         use crate::ports::outbound::DbOperationError;
-        use crate::ports::outbound::connection_store::MockConnectionStore;
-        use crate::ports::outbound::metadata::MockMetadataProvider;
         use crate::ports::outbound::query_executor::MockQueryExecutor;
         use crate::test_support::endpoint;
         use crate::update::action::{Action, QueryContext};
@@ -1077,12 +906,11 @@ mod tests {
                 .returning(|_, _, _, _, _| Ok(test_fixtures::sample_query_result()));
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(mock_executor),
-                Arc::new(MockConnectionStore::new()),
-                tx,
-            );
+            let runner = RunnerFixture {
+                query_executor: Arc::new(mock_executor),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
 
             let run = test_fixtures::run_one_effect(
                 &runner,
@@ -1121,12 +949,11 @@ mod tests {
                 });
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(mock_executor),
-                Arc::new(MockConnectionStore::new()),
-                tx,
-            );
+            let runner = RunnerFixture {
+                query_executor: Arc::new(mock_executor),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
 
             let run = test_fixtures::run_one_effect(
                 &runner,

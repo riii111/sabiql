@@ -18,8 +18,8 @@ use super::catalog::{
     MySqlColumnMetadata, MySqlForeignKeyMetadata, MySqlTableMetadata, column_from_metadata,
     execute_metadata_queries_in_session_with_program, expect_columns, foreign_keys_from_metadata,
     mark_single_column_unique, metadata_shape_error, metadata_snapshot_from_result,
-    parse_column_metadata_row, parse_foreign_key_metadata, primary_key_names, required_text,
-    selected_database,
+    parse_column_metadata_row, parse_foreign_key_metadata, parse_metadata_rows, primary_key_names,
+    required_text, selected_database,
 };
 
 #[derive(Debug, Clone)]
@@ -96,21 +96,18 @@ async fn fetch_details_with_program(
 fn parse_signature_column_metadata(
     result: &MySqlResultSet,
 ) -> Result<Vec<MySqlSignatureColumnMetadata>, DbOperationError> {
-    expect_columns(result, SIGNATURE_COLUMNS_RESULT_COLUMNS)?;
-    result
-        .values
-        .iter()
-        .map(|row| {
-            if row.len() != SIGNATURE_COLUMNS_RESULT_COLUMNS.len() {
-                return Err(metadata_shape_error("signature COLUMNS row"));
-            }
+    parse_metadata_rows(
+        result,
+        SIGNATURE_COLUMNS_RESULT_COLUMNS,
+        "signature COLUMNS row",
+        |row| {
             Ok(MySqlSignatureColumnMetadata {
                 schema: required_text(&row[0], "TABLE_SCHEMA")?.to_string(),
                 table: required_text(&row[1], "TABLE_NAME")?.to_string(),
                 column: parse_column_metadata_row(&row[2..], "signature COLUMNS row")?,
             })
-        })
-        .collect()
+        },
+    )
 }
 
 fn table_details_from_metadata(
@@ -223,21 +220,18 @@ fn table_details_from_metadata(
 fn parse_table_signatures(
     result: &MySqlResultSet,
 ) -> Result<TableSignatureSnapshot, DbOperationError> {
-    expect_columns(result, TABLE_SIGNATURES_RESULT_COLUMNS)?;
-    let signatures = result
-        .values
-        .iter()
-        .map(|row| {
-            if row.len() != TABLE_SIGNATURES_RESULT_COLUMNS.len() {
-                return Err(metadata_shape_error("table signature row"));
-            }
+    let signatures = parse_metadata_rows(
+        result,
+        TABLE_SIGNATURES_RESULT_COLUMNS,
+        "table signature row",
+        |row| {
             Ok(TableSignature {
                 schema: required_text(&row[0], "TABLE_SCHEMA")?.to_string(),
                 name: required_text(&row[1], "TABLE_NAME")?.to_string(),
                 signature: required_text(&row[2], "SIGNATURE")?.to_string(),
             })
-        })
-        .collect::<Result<_, DbOperationError>>()?;
+        },
+    )?;
     Ok(TableSignatureSnapshot { signatures })
 }
 

@@ -1,5 +1,4 @@
 use super::*;
-use sabiql_app::model::app_state::AppState;
 use sabiql_app::update::action::{Action, ScrollAmount, ScrollDirection, ScrollTarget};
 use sabiql_app::update::reducer::reduce;
 

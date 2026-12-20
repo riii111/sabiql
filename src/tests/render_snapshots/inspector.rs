@@ -1,6 +1,5 @@
 use super::*;
 use harness::{render_inspector_to_string, table_detail_loaded_state};
-use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::inspector_tab::InspectorTab;
 use sabiql_domain::{
     ColumnGenerationKind, ConnectionId, TableKind, TableKindInfo, TableStorageAttributes,
@@ -19,6 +18,11 @@ fn sqlite_indexes_state(index: Index) -> AppState {
     state.ui.inspector_tab = InspectorTab::Indexes;
     state.focus_pane(FocusedPane::Inspector);
     state
+}
+
+fn focused_inspector(state: &mut AppState) -> String {
+    state.focus_pane(FocusedPane::Inspector);
+    render_inspector_to_string(&mut create_test_terminal(), state)
 }
 
 #[test]
@@ -88,16 +92,14 @@ fn inspector_columns_narrow_pane_right_edge_truncates_cjk_comment() {
 #[test]
 fn inspector_columns_marks_read_only_generated_columns() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let mut table = fixtures::sample_postgres_table_detail();
     table.columns[1].attributes =
         ColumnAttributes::READ_ONLY | ColumnAttributes::GENERATED | ColumnAttributes::NULLABLE;
     let _ = state.session.set_table_detail(table, 0);
     state.ui.inspector_tab = InspectorTab::Columns;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -105,7 +107,6 @@ fn inspector_columns_marks_read_only_generated_columns() {
 #[test]
 fn inspector_columns_shows_mysql_column_metadata() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let mut table = fixtures::sample_postgres_table_detail();
     table.columns[1].character_set_name = Some("utf8mb4".to_string());
@@ -121,9 +122,8 @@ fn inspector_columns_shows_mysql_column_metadata() {
         &endpoint::mysql("mysql://user@localhost:3306/app?ssl-mode=PREFERRED", None),
     );
     state.ui.inspector_tab = InspectorTab::Columns;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -131,12 +131,10 @@ fn inspector_columns_shows_mysql_column_metadata() {
 #[test]
 fn inspector_indexes_tab_with_data() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     state.ui.inspector_tab = InspectorTab::Indexes;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -144,7 +142,6 @@ fn inspector_indexes_tab_with_data() {
 #[test]
 fn inspector_indexes_tab_for_mysql_hides_unsupported_partial_column() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let mut table = fixtures::sample_postgres_table_detail();
     table.indexes = vec![Index {
@@ -163,9 +160,8 @@ fn inspector_indexes_tab_for_mysql_hides_unsupported_partial_column() {
         &endpoint::mysql("mysql://user@localhost:3306/app?ssl-mode=PREFERRED", None),
     );
     state.ui.inspector_tab = InspectorTab::Indexes;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -173,7 +169,6 @@ fn inspector_indexes_tab_for_mysql_hides_unsupported_partial_column() {
 #[test]
 fn inspector_indexes_tab_for_sqlite_hides_unknown_type() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let mut table = fixtures::sample_postgres_table_detail();
     for index in &mut table.indexes {
@@ -186,9 +181,8 @@ fn inspector_indexes_tab_for_sqlite_hides_unknown_type() {
         &endpoint::sqlite("sqlite:///tmp/app.db"),
     );
     state.ui.inspector_tab = InspectorTab::Indexes;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -279,12 +273,10 @@ fn inspector_indexes_tab_shows_sqlite_index_definitions() {
 #[test]
 fn inspector_foreign_keys_tab_with_data() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     state.ui.inspector_tab = InspectorTab::ForeignKeys;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -292,7 +284,6 @@ fn inspector_foreign_keys_tab_with_data() {
 #[test]
 fn inspector_foreign_keys_tab_marks_unresolved_reference() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
     let mut table = fixtures::sample_postgres_table_detail();
     table.foreign_keys.push(ForeignKey {
         name: "fk_users_missing_org".to_string(),
@@ -309,9 +300,8 @@ fn inspector_foreign_keys_tab_marks_unresolved_reference() {
     let _ = state.session.set_table_detail(table, 0);
 
     state.ui.inspector_tab = InspectorTab::ForeignKeys;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -319,12 +309,10 @@ fn inspector_foreign_keys_tab_marks_unresolved_reference() {
 #[test]
 fn inspector_triggers_tab_with_data() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     state.ui.inspector_tab = InspectorTab::Triggers;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -332,15 +320,13 @@ fn inspector_triggers_tab_with_data() {
 #[test]
 fn inspector_triggers_tab_empty() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let mut table = fixtures::sample_postgres_table_detail();
     table.triggers = vec![];
     let _ = state.session.set_table_detail(table, 0);
     state.ui.inspector_tab = InspectorTab::Triggers;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -348,12 +334,10 @@ fn inspector_triggers_tab_empty() {
 #[test]
 fn inspector_info_tab_shows_owner_and_comment() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     state.ui.inspector_tab = InspectorTab::Info;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -361,7 +345,6 @@ fn inspector_info_tab_shows_owner_and_comment() {
 #[test]
 fn inspector_info_tab_with_no_metadata() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let mut table = fixtures::sample_postgres_table_detail();
     table.owner = None;
@@ -369,9 +352,8 @@ fn inspector_info_tab_with_no_metadata() {
     table.row_count_estimate = None;
     let _ = state.session.set_table_detail(table, 0);
     state.ui.inspector_tab = InspectorTab::Info;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -379,7 +361,6 @@ fn inspector_info_tab_with_no_metadata() {
 #[test]
 fn inspector_info_tab_for_sqlite_hides_postgres_only_fields() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let mut table = fixtures::sample_postgres_table_detail();
     table.owner = Some("postgres".to_string());
@@ -393,9 +374,8 @@ fn inspector_info_tab_for_sqlite_hides_postgres_only_fields() {
         &endpoint::sqlite("sqlite:///tmp/app.db"),
     );
     state.ui.inspector_tab = InspectorTab::Info;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -403,7 +383,6 @@ fn inspector_info_tab_for_sqlite_hides_postgres_only_fields() {
 #[test]
 fn inspector_info_tab_for_mysql_hides_schema_field() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let _ = state
         .session
@@ -414,9 +393,8 @@ fn inspector_info_tab_for_mysql_hides_schema_field() {
         &endpoint::mysql("mysql://user@localhost:3306/app?ssl-mode=PREFERRED", None),
     );
     state.ui.inspector_tab = InspectorTab::Info;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -424,7 +402,6 @@ fn inspector_info_tab_for_mysql_hides_schema_field() {
 #[test]
 fn inspector_info_tab_for_mysql_shows_storage_attributes() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let mut table = fixtures::sample_postgres_table_detail();
     table.storage_attributes = TableStorageAttributes {
@@ -440,9 +417,8 @@ fn inspector_info_tab_for_mysql_shows_storage_attributes() {
         &endpoint::mysql("mysql://user@localhost:3306/app?ssl-mode=PREFERRED", None),
     );
     state.ui.inspector_tab = InspectorTab::Info;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -450,7 +426,6 @@ fn inspector_info_tab_for_mysql_shows_storage_attributes() {
 #[test]
 fn inspector_ddl_tab_uses_source_ddl() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let mut table = fixtures::sample_postgres_table_detail();
     table.source_ddl = Some(
@@ -464,9 +439,8 @@ fn inspector_ddl_tab_uses_source_ddl() {
         &endpoint::mysql("mysql://user@localhost:3306/app?ssl-mode=PREFERRED", None),
     );
     state.ui.inspector_tab = InspectorTab::Ddl;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -474,7 +448,6 @@ fn inspector_ddl_tab_uses_source_ddl() {
 #[test]
 fn inspector_info_tab_for_sqlite_shows_table_kind_fields() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let mut table = fixtures::sample_postgres_table_detail();
     table.schema = "main".to_string();
@@ -495,9 +468,8 @@ fn inspector_info_tab_for_sqlite_shows_table_kind_fields() {
         &endpoint::sqlite("sqlite:///tmp/app.db"),
     );
     state.ui.inspector_tab = InspectorTab::Info;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -505,7 +477,6 @@ fn inspector_info_tab_for_sqlite_shows_table_kind_fields() {
 #[test]
 fn inspector_info_tab_for_sqlite_shows_view_kind() {
     let mut state = harness::explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     let mut table = fixtures::sample_postgres_table_detail();
     table.schema = "main".to_string();
@@ -521,9 +492,8 @@ fn inspector_info_tab_for_sqlite_shows_view_kind() {
         &endpoint::sqlite("sqlite:///tmp/app.db"),
     );
     state.ui.inspector_tab = InspectorTab::Info;
-    state.focus_pane(FocusedPane::Inspector);
 
-    let output = render_inspector_to_string(&mut terminal, &mut state);
+    let output = focused_inspector(&mut state);
 
     insta::assert_snapshot!(output);
 }

@@ -64,8 +64,9 @@ struct ActiveConnection {
     endpoint: Arc<ConnectionEndpoint>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum TableDetailState {
+    #[default]
     NotSelected,
     Loading,
     Loaded(Box<Table>),
@@ -103,7 +104,7 @@ pub struct PendingMySqlConnectionProbe {
 // where the aggregate API does not cover the exact semantics needed.
 // `set_connection_state` and `set_metadata_state` are test-only lifecycle
 // fixtures.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BrowseSession {
     // -- co-dependent: connection lifecycle --
     connection_state: ConnectionState,
@@ -133,34 +134,6 @@ pub struct BrowseSession {
     database_generation: u64,
     read_only: bool,
     is_reloading: bool,
-}
-
-impl Default for BrowseSession {
-    fn default() -> Self {
-        Self {
-            connection_state: ConnectionState::default(),
-            metadata_state: MetadataState::default(),
-            selected_table_key: None,
-            table_detail_state: TableDetailState::NotSelected,
-            selection_generation: 0,
-            metadata: None,
-            explorer_label_widths: [0; 3],
-            metadata_run: AsyncRun::default(),
-            metadata_detail_generation: None,
-            effective_user: None,
-            effective_user_run: AsyncRun::default(),
-            table_detail_run: AsyncRun::default(),
-            connection_save_run: AsyncRun::default(),
-            connection_save_guard: Arc::new(ConnectionSaveGuard::default()),
-            active_connection: None,
-            mysql_connection_probe_run: AsyncRun::default(),
-            pending_mysql_connection_probe: None,
-            mysql_lower_case_table_names: 0,
-            database_generation: 0,
-            read_only: false,
-            is_reloading: false,
-        }
-    }
 }
 
 impl BrowseSession {
@@ -840,6 +813,19 @@ mod tests {
     use super::*;
     use crate::domain::QuerySource;
     use crate::domain::connection::{MySqlConnectionConfig, MySqlSslMode};
+
+    #[test]
+    fn new_sessions_start_writable_with_independent_save_guards() {
+        let first = BrowseSession::default();
+        let second = BrowseSession::default();
+        assert!(!first.is_read_only());
+        assert_eq!(first.database_generation(), 0);
+        assert_eq!(first.selection_generation(), 0);
+        let cloned = first.clone();
+        let guard = first.connection_save_guard();
+        assert!(!Arc::ptr_eq(&guard, &second.connection_save_guard()));
+        assert!(Arc::ptr_eq(&guard, &cloned.connection_save_guard()));
+    }
 
     fn make_metadata(db_name: &str) -> Arc<DatabaseMetadata> {
         Arc::new({

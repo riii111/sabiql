@@ -94,9 +94,9 @@ mod tests {
     use super::*;
     use crate::domain::{Column, ColumnAttributes, QueryResult, QuerySource, QueryValue, Table};
     use crate::update::action::Action;
-    use crate::update::reducer::route;
+
+    use crate::update::test_fixtures::{TestActions, typed_preview_row};
     use std::sync::Arc;
-    use std::time::Instant;
 
     mod cell_yank {
         use super::*;
@@ -127,7 +127,7 @@ mod tests {
             let mut state = state_with_grid(3, 3);
             state.result_interaction.activate_cell(10, 0);
 
-            let effects = route(&mut state, Action::ResultCellYank, Instant::now());
+            let effects = state.route_now(Action::ResultCellYank);
 
             assert!(effects.is_empty());
             assert!(state.messages.last_error.is_some());
@@ -138,7 +138,7 @@ mod tests {
             let mut state = state_with_grid(3, 3);
             state.result_interaction.activate_cell(0, 10);
 
-            let effects = route(&mut state, Action::ResultCellYank, Instant::now());
+            let effects = state.route_now(Action::ResultCellYank);
 
             assert!(effects.is_empty());
             assert!(state.messages.last_error.is_some());
@@ -149,7 +149,7 @@ mod tests {
             let mut state = state_with_grid(3, 3);
             state.result_interaction.activate_cell(1, 2);
 
-            let effects = route(&mut state, Action::ResultCellYank, Instant::now());
+            let effects = state.route_now(Action::ResultCellYank);
 
             assert_eq!(effects.len(), 1);
             match &effects[0] {
@@ -167,18 +167,14 @@ mod tests {
         #[test]
         fn typed_blob_cell_emits_lossless_copy_effect() {
             let mut state = AppState::new("test".to_string());
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    String::new(),
-                    vec!["payload".to_string()],
-                    vec![vec![QueryValue::Blob(vec![0xAB, 0xCD])]],
-                    1,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "",
+                [("payload", QueryValue::Blob(vec![0xAB, 0xCD]))],
+                1,
+            ));
             state.result_interaction.activate_cell(0, 0);
 
-            let effects = route(&mut state, Action::ResultCellYank, Instant::now());
+            let effects = state.route_now(Action::ResultCellYank);
 
             assert!(matches!(
                 &effects[0],
@@ -191,11 +187,7 @@ mod tests {
             let mut state = state_with_grid(3, 3);
             state.result_interaction.activate_cell(1, 2);
 
-            let effects = route(
-                &mut state,
-                Action::ResultRowYankOperatorPending,
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::ResultRowYankOperatorPending);
 
             assert!(effects.is_empty());
             assert!(state.result_interaction.is_yank_operator_pending());
@@ -205,7 +197,7 @@ mod tests {
         fn no_cell_selection_is_noop() {
             let mut state = state_with_grid(3, 3);
 
-            let effects = route(&mut state, Action::ResultCellYank, Instant::now());
+            let effects = state.route_now(Action::ResultCellYank);
 
             assert!(effects.is_empty());
             assert!(state.messages.last_error.is_none());
@@ -236,7 +228,7 @@ mod tests {
             let mut state = state_with_row(vec!["v0", "v1", "v2"]);
             state.result_interaction.activate_cell(0, 0);
 
-            let effects = route(&mut state, Action::ResultRowYank, Instant::now());
+            let effects = state.route_now(Action::ResultRowYank);
 
             assert_eq!(effects.len(), 1);
             match &effects[0] {
@@ -254,21 +246,17 @@ mod tests {
         #[test]
         fn typed_blob_row_emits_lossless_tsv_copy_effect() {
             let mut state = AppState::new("test".to_string());
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    String::new(),
-                    vec!["id".to_string(), "payload".to_string()],
-                    vec![vec![
-                        QueryValue::Text("1".to_string()),
-                        QueryValue::Blob(vec![0xAB, 0xCD]),
-                    ]],
-                    1,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "",
+                [
+                    ("id", QueryValue::Text("1".to_string())),
+                    ("payload", QueryValue::Blob(vec![0xAB, 0xCD])),
+                ],
+                1,
+            ));
             state.result_interaction.activate_cell(0, 0);
 
-            let effects = route(&mut state, Action::ResultRowYank, Instant::now());
+            let effects = state.route_now(Action::ResultRowYank);
 
             assert!(matches!(
                 &effects[0],
@@ -281,7 +269,7 @@ mod tests {
             let mut state = state_with_row(vec!["a\tb", "c\\\nd"]);
             state.result_interaction.activate_cell(0, 0);
 
-            let effects = route(&mut state, Action::ResultRowYank, Instant::now());
+            let effects = state.route_now(Action::ResultRowYank);
 
             assert_eq!(effects.len(), 1);
             match &effects[0] {
@@ -297,7 +285,7 @@ mod tests {
             let mut state = state_with_row(vec!["val"]);
             state.result_interaction.activate_cell(99, 0);
 
-            let effects = route(&mut state, Action::ResultRowYank, Instant::now());
+            let effects = state.route_now(Action::ResultRowYank);
 
             assert!(effects.is_empty());
             assert!(state.messages.last_error.is_some());
@@ -307,7 +295,7 @@ mod tests {
         fn no_row_selection_is_noop() {
             let mut state = state_with_row(vec!["val"]);
 
-            let effects = route(&mut state, Action::ResultRowYank, Instant::now());
+            let effects = state.route_now(Action::ResultRowYank);
 
             assert!(effects.is_empty());
         }
@@ -339,7 +327,7 @@ mod tests {
         fn with_table_detail_returns_copy_effect() {
             let mut state = state_with_ddl_tab();
 
-            let effects = route(&mut state, Action::DdlYank, Instant::now());
+            let effects = state.route_now(Action::DdlYank);
 
             assert_eq!(effects.len(), 1);
             match &effects[0] {
@@ -358,7 +346,7 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.ui.inspector_tab = InspectorTab::Ddl;
 
-            let effects = route(&mut state, Action::DdlYank, Instant::now());
+            let effects = state.route_now(Action::DdlYank);
 
             assert!(effects.is_empty());
         }
@@ -368,7 +356,7 @@ mod tests {
             let mut state = state_with_ddl_tab();
             state.ui.inspector_tab = InspectorTab::Info;
 
-            let effects = route(&mut state, Action::DdlYank, Instant::now());
+            let effects = state.route_now(Action::DdlYank);
 
             assert!(effects.is_empty());
         }

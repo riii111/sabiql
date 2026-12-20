@@ -18,20 +18,14 @@ mod tests {
     use crate::policy::write::sql_risk::ConfirmationReason;
     use crate::ports::outbound::AccessMode;
     use crate::test_support::{begin_sql_confirmation, endpoint};
-    use crate::update::action::{Action, ScrollAmount, ScrollDirection, ScrollTarget};
+    use crate::update::action::ScrollAmount::Line;
+    use crate::update::action::ScrollDirection::{Down, Up};
+    use crate::update::action::{Action, ScrollDirection, ScrollTarget};
     use crate::update::reducer::{reduce, route};
-    use crate::update::test_fixtures;
+    use crate::update::test_fixtures::{
+        self, TestActions, scroll_action, sql_modal_state, sql_modal_with_query,
+    };
     use std::time::Instant;
-
-    fn reduce_explain(state: &mut AppState, action: &Action, now: Instant) -> Vec<Effect> {
-        route(state, action.clone(), now)
-    }
-
-    fn sql_modal_state() -> AppState {
-        let mut state = AppState::new("test".to_string());
-        state.modal.set_mode(InputMode::SqlModal);
-        state
-    }
 
     fn activate_postgres_connection(state: &mut AppState) {
         test_fixtures::activate_postgres_connection(state, "dsn://test");
@@ -41,52 +35,44 @@ mod tests {
         test_fixtures::activate_sqlite_connection(state, "sqlite:///tmp/app.db");
     }
 
-    fn reduce_at_boundary(state: &mut AppState, action: Action) -> Vec<Effect> {
-        reduce(state, action, Instant::now())
-    }
-
     mod explain_request {
         use super::*;
 
         #[test]
         fn empty_query_is_noop() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("  ".to_string());
+            let mut state = sql_modal_with_query("  ");
             activate_postgres_connection(&mut state);
 
-            let effects = reduce_explain(&mut state, &Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert!(effects.is_empty());
         }
 
         #[test]
         fn no_dsn_is_noop() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
 
-            let effects = reduce_explain(&mut state, &Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert!(effects.is_empty());
         }
 
         #[test]
         fn running_is_noop() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
             activate_postgres_connection(&mut state);
             state.sql_modal.begin_adhoc_running();
 
-            let effects = reduce_explain(&mut state, &Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert!(effects.is_empty());
         }
 
         #[test]
         fn disconnected_session_sets_error_without_effects() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
 
-            let effects = reduce_at_boundary(&mut state, Action::ExplainRequest);
+            let effects = state.reduce_now(Action::ExplainRequest);
 
             assert!(effects.is_empty());
             assert!(state.explain.error().is_none());
@@ -95,11 +81,10 @@ mod tests {
 
         #[test]
         fn sqlite_connection_emits_execute_explain_query_plan_effect() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
             activate_sqlite_connection(&mut state);
 
-            let effects = route(&mut state, Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert_eq!(effects.len(), 1);
             assert!(matches!(
@@ -116,14 +101,10 @@ mod tests {
 
         #[test]
         fn sqlite_dml_emits_execute_explain_query_plan_effect_without_confirmation() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("DELETE FROM users".to_string());
+            let mut state = sql_modal_with_query("DELETE FROM users");
             activate_sqlite_connection(&mut state);
 
-            let effects = route(&mut state, Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert_eq!(effects.len(), 1);
             assert!(matches!(
@@ -144,11 +125,10 @@ mod tests {
 
         #[test]
         fn mysql_select_emits_tree_explain_effect_and_enables_compare() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
             test_fixtures::activate_mysql_connection(&mut state, "mysql://test");
 
-            let effects = route(&mut state, Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert!(matches!(
                 &effects[0],
@@ -181,11 +161,10 @@ mod tests {
         #[case::replace("REPLACE INTO users (id, active) VALUES (1, TRUE)")]
         #[case::locking_read("SELECT * FROM users FOR UPDATE")]
         fn mysql_emits_read_only_tree_explain_without_running_the_statement(#[case] sql: &str) {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content(sql.to_string());
+            let mut state = sql_modal_with_query(sql);
             test_fixtures::activate_mysql_connection(&mut state, "mysql://test");
 
-            let effects = route(&mut state, Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert!(matches!(
                 effects.as_slice(),
@@ -221,11 +200,10 @@ mod tests {
             #[case] sql: &str,
             #[case] message: &str,
         ) {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content(sql.to_string());
+            let mut state = sql_modal_with_query(sql);
             test_fixtures::activate_mysql_connection(&mut state, "mysql://test");
 
-            let effects = route(&mut state, Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert!(effects.is_empty());
             assert_eq!(state.explain.error(), Some(message));
@@ -234,14 +212,10 @@ mod tests {
 
         #[test]
         fn sqlite_multiple_statements_sets_error_on_plan_tab() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("SELECT 1; SELECT 2".to_string());
+            let mut state = sql_modal_with_query("SELECT 1; SELECT 2");
             activate_sqlite_connection(&mut state);
 
-            let effects = route(&mut state, Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -253,14 +227,10 @@ mod tests {
 
         #[test]
         fn sqlite_trailing_comment_fragment_reports_query_plan_boundary() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("SELECT 1; -- note".to_string());
+            let mut state = sql_modal_with_query("SELECT 1; -- note");
             activate_sqlite_connection(&mut state);
 
-            let effects = route(&mut state, Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -273,14 +243,10 @@ mod tests {
 
         #[test]
         fn sqlite_ddl_sets_query_plan_error_on_plan_tab() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("CREATE TABLE users(id INTEGER)".to_string());
+            let mut state = sql_modal_with_query("CREATE TABLE users(id INTEGER)");
             activate_sqlite_connection(&mut state);
 
-            let effects = route(&mut state, Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -294,14 +260,10 @@ mod tests {
 
         #[test]
         fn sqlite_explain_prefixed_query_sets_prefix_specific_error() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("EXPLAIN SELECT 1".to_string());
+            let mut state = sql_modal_with_query("EXPLAIN SELECT 1");
             activate_sqlite_connection(&mut state);
 
-            let effects = route(&mut state, Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -314,14 +276,10 @@ mod tests {
 
         #[test]
         fn sqlite_explain_analyze_request_stops_before_confirmation() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("DELETE FROM users".to_string());
+            let mut state = sql_modal_with_query("DELETE FROM users");
             activate_sqlite_connection(&mut state);
 
-            let effects = reduce_at_boundary(&mut state, Action::ExplainAnalyzeRequest);
+            let effects = state.reduce_now(Action::ExplainAnalyzeRequest);
 
             assert!(effects.is_empty());
             assert!(state.explain.error().is_none());
@@ -334,14 +292,10 @@ mod tests {
 
         #[test]
         fn multi_statement_sets_error_and_switches_to_plan_tab() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("SELECT 1; DELETE FROM users".to_string());
+            let mut state = sql_modal_with_query("SELECT 1; DELETE FROM users");
             activate_postgres_connection(&mut state);
 
-            let effects = reduce_explain(&mut state, &Action::ExplainRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainRequest);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -353,11 +307,10 @@ mod tests {
 
         #[test]
         fn starts_query_timer() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
             activate_postgres_connection(&mut state);
 
-            reduce_explain(&mut state, &Action::ExplainRequest, Instant::now());
+            state.route_now(Action::ExplainRequest);
 
             assert!(state.query.is_running());
             assert!(state.query.start_time().is_some());
@@ -402,23 +355,17 @@ mod tests {
             let mut state = sql_modal_state();
             activate_postgres_connection(&mut state);
 
-            let effects =
-                reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainAnalyzeRequest);
 
             assert!(effects.is_empty());
         }
 
         #[test]
         fn multi_statement_sets_error_and_switches_to_plan_tab() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("SELECT 1; DELETE FROM users".to_string());
+            let mut state = sql_modal_with_query("SELECT 1; DELETE FROM users");
             activate_postgres_connection(&mut state);
 
-            let effects =
-                reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainAnalyzeRequest);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -431,10 +378,9 @@ mod tests {
 
         #[test]
         fn disconnected_session_sets_error_without_effects() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
 
-            let effects = reduce_at_boundary(&mut state, Action::ExplainAnalyzeRequest);
+            let effects = state.reduce_now(Action::ExplainAnalyzeRequest);
 
             assert!(effects.is_empty());
             assert!(state.explain.error().is_none());
@@ -443,12 +389,10 @@ mod tests {
 
         #[test]
         fn select_executes_immediately_without_confirm() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
             activate_postgres_connection(&mut state);
 
-            let effects =
-                reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainAnalyzeRequest);
 
             assert_eq!(effects.len(), 1);
             assert!(matches!(
@@ -463,11 +407,10 @@ mod tests {
 
         #[test]
         fn mysql_select_requires_execution_confirmation() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
             test_fixtures::activate_mysql_connection(&mut state, "mysql://test");
 
-            let effects = route(&mut state, Action::ExplainAnalyzeRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainAnalyzeRequest);
 
             assert!(effects.is_empty());
             assert!(matches!(
@@ -475,7 +418,7 @@ mod tests {
                 SqlModalStatus::ConfirmingAnalyze(Confirmation { query, notice: ConfirmationNotice { reason: ConfirmationReason::Analyze, .. }, .. }) if query == "SELECT 1"
             ));
 
-            let effects = route(&mut state, Action::ExplainAnalyzeConfirm, Instant::now());
+            let effects = state.route_now(Action::ExplainAnalyzeConfirm);
 
             assert!(matches!(
                 &effects[0],
@@ -492,14 +435,10 @@ mod tests {
 
         #[test]
         fn mysql_table_requires_execution_confirmation() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("TABLE items".to_string());
+            let mut state = sql_modal_with_query("TABLE items");
             test_fixtures::activate_mysql_connection(&mut state, "mysql://test");
 
-            let effects = route(&mut state, Action::ExplainAnalyzeRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainAnalyzeRequest);
 
             assert!(effects.is_empty());
             assert!(matches!(
@@ -510,14 +449,10 @@ mod tests {
 
         #[test]
         fn mysql_write_analyze_is_rejected_before_confirmation() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("UPDATE items SET value = 1".to_string());
+            let mut state = sql_modal_with_query("UPDATE items SET value = 1");
             test_fixtures::activate_mysql_connection(&mut state, "mysql://test");
 
-            let effects = route(&mut state, Action::ExplainAnalyzeRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainAnalyzeRequest);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -533,69 +468,6 @@ mod tests {
         }
 
         #[test]
-        fn insert_executes_immediately() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("INSERT INTO users VALUES (1)".to_string());
-            activate_postgres_connection(&mut state);
-
-            let effects =
-                reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
-
-            assert_eq!(*state.sql_modal.status(), SqlModalStatus::Running);
-            assert_eq!(effects.len(), 1);
-            assert!(matches!(
-                &effects[0],
-                Effect::ExecuteExplain {
-                    is_analyze: true,
-                    ..
-                }
-            ));
-        }
-
-        #[test]
-        fn update_with_where_executes_immediately() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("UPDATE users SET name='x' WHERE id=1".to_string());
-            activate_postgres_connection(&mut state);
-
-            let effects =
-                reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
-
-            assert_eq!(*state.sql_modal.status(), SqlModalStatus::Running);
-            assert_eq!(effects.len(), 1);
-            assert!(matches!(
-                &effects[0],
-                Effect::ExecuteExplain {
-                    is_analyze: true,
-                    ..
-                }
-            ));
-        }
-
-        #[test]
-        fn delete_without_where_requires_confirmation() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("DELETE FROM users".to_string());
-            activate_postgres_connection(&mut state);
-
-            reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
-
-            assert!(matches!(
-                state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyze(_)
-            ));
-        }
-
-        #[test]
         fn unsupported_statement_shows_risk_acknowledge() {
             let mut state = sql_modal_state();
             state.sql_modal.editor.set_content(
@@ -603,7 +475,7 @@ mod tests {
             );
             activate_postgres_connection(&mut state);
 
-            reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
+            state.route_now(Action::ExplainAnalyzeRequest);
 
             assert!(matches!(
                 state.sql_modal.status(),
@@ -617,17 +489,15 @@ mod tests {
             ));
         }
 
-        #[test]
-        fn delete_with_where_executes_immediately() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("DELETE FROM users WHERE id=1".to_string());
+        #[rstest::rstest]
+        #[case::insert("INSERT INTO users VALUES (1)")]
+        #[case::filtered_update("UPDATE users SET name='x' WHERE id=1")]
+        #[case::filtered_delete("DELETE FROM users WHERE id=1")]
+        fn postgres_executes_filtered_writes_and_inserts_in_analyze(#[case] sql: &str) {
+            let mut state = sql_modal_with_query(sql);
             activate_postgres_connection(&mut state);
 
-            let effects =
-                reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainAnalyzeRequest);
 
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Running);
             assert_eq!(effects.len(), 1);
@@ -640,33 +510,15 @@ mod tests {
             ));
         }
 
-        #[test]
-        fn drop_requires_confirmation() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("DROP TABLE users".to_string());
+        #[rstest::rstest]
+        #[case::unfiltered_delete("DELETE FROM users")]
+        #[case::drop("DROP TABLE users")]
+        #[case::truncate("TRUNCATE users")]
+        fn postgres_confirms_destructive_analyze_requests(#[case] sql: &str) {
+            let mut state = sql_modal_with_query(sql);
             activate_postgres_connection(&mut state);
 
-            reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
-
-            assert!(matches!(
-                state.sql_modal.status(),
-                SqlModalStatus::ConfirmingAnalyze(_)
-            ));
-        }
-
-        #[test]
-        fn truncate_requires_confirmation() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("TRUNCATE users".to_string());
-            activate_postgres_connection(&mut state);
-
-            reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
+            state.route_now(Action::ExplainAnalyzeRequest);
 
             assert!(matches!(
                 state.sql_modal.status(),
@@ -680,15 +532,11 @@ mod tests {
 
         #[test]
         fn read_only_blocks_dml_analyze() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("DELETE FROM users WHERE id=1".to_string());
+            let mut state = sql_modal_with_query("DELETE FROM users WHERE id=1");
             activate_postgres_connection(&mut state);
             state.session.enable_read_only();
 
-            reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
+            state.route_now(Action::ExplainAnalyzeRequest);
 
             assert!(state.explain.error().is_some());
             assert!(state.explain.error().unwrap().contains("Read-only"));
@@ -698,16 +546,11 @@ mod tests {
 
         #[test]
         fn read_only_allows_select_analyze() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("SELECT * FROM users".to_string());
+            let mut state = sql_modal_with_query("SELECT * FROM users");
             activate_postgres_connection(&mut state);
             state.session.enable_read_only();
 
-            let effects =
-                reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainAnalyzeRequest);
 
             assert!(state.explain.error().is_none());
             assert_eq!(effects.len(), 1);
@@ -722,12 +565,11 @@ mod tests {
 
         #[test]
         fn mysql_read_only_confirms_select_analyze_with_read_only_access_mode() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
             test_fixtures::activate_mysql_connection(&mut state, "mysql://test");
             state.session.enable_read_only();
 
-            let effects = route(&mut state, Action::ExplainAnalyzeRequest, Instant::now());
+            let effects = state.route_now(Action::ExplainAnalyzeRequest);
 
             assert!(effects.is_empty());
             assert!(matches!(
@@ -741,7 +583,7 @@ mod tests {
                 })
             ));
 
-            let effects = route(&mut state, Action::ExplainAnalyzeConfirm, Instant::now());
+            let effects = state.route_now(Action::ExplainAnalyzeConfirm);
 
             assert!(matches!(
                 &effects[0],
@@ -756,15 +598,11 @@ mod tests {
 
         #[test]
         fn read_only_blocks_insert_analyze() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("INSERT INTO users VALUES (1)".to_string());
+            let mut state = sql_modal_with_query("INSERT INTO users VALUES (1)");
             activate_postgres_connection(&mut state);
             state.session.enable_read_only();
 
-            reduce_explain(&mut state, &Action::ExplainAnalyzeRequest, Instant::now());
+            state.route_now(Action::ExplainAnalyzeRequest);
 
             assert!(state.explain.error().unwrap().contains("Read-only"));
         }
@@ -781,8 +619,8 @@ mod tests {
                 .sql_modal
                 .editor
                 .set_content("DELETE FROM users".into());
-            route(&mut state, Action::ExplainAnalyzeRequest, Instant::now());
-            let effects = route(&mut state, Action::ExplainAnalyzeConfirm, Instant::now());
+            state.route_now(Action::ExplainAnalyzeRequest);
+            let effects = state.route_now(Action::ExplainAnalyzeConfirm);
             assert!(matches!(
                 effects.as_slice(),
                 [Effect::ExecuteExplain {
@@ -790,7 +628,7 @@ mod tests {
                     ..
                 }]
             ));
-            assert!(route(&mut state, Action::ExplainAnalyzeConfirm, Instant::now()).is_empty());
+            assert!(state.route_now(Action::ExplainAnalyzeConfirm).is_empty());
 
             let mut state = sql_modal_state();
             activate_postgres_connection(&mut state);
@@ -798,8 +636,8 @@ mod tests {
                 .sql_modal
                 .editor
                 .set_content("DELETE FROM users".into());
-            route(&mut state, Action::ExplainAnalyzeRequest, Instant::now());
-            route(&mut state, Action::ExplainAnalyzeCancel, Instant::now());
+            state.route_now(Action::ExplainAnalyzeRequest);
+            state.route_now(Action::ExplainAnalyzeCancel);
             assert_eq!(state.sql_modal.editor.content(), "DELETE FROM users");
             assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Normal);
@@ -814,7 +652,7 @@ mod tests {
                     .sql_modal
                     .editor
                     .set_content("DELETE FROM users".into());
-                route(&mut state, Action::ExplainAnalyzeRequest, Instant::now());
+                state.route_now(Action::ExplainAnalyzeRequest);
                 if change_connection {
                     activate_postgres_connection(&mut state);
                 } else {
@@ -823,9 +661,7 @@ mod tests {
                         .editor
                         .set_content("DELETE FROM orders".into());
                 }
-                assert!(
-                    route(&mut state, Action::ExplainAnalyzeConfirm, Instant::now()).is_empty()
-                );
+                assert!(state.route_now(Action::ExplainAnalyzeConfirm).is_empty());
                 assert_eq!(*state.sql_modal.status(), SqlModalStatus::Normal);
             }
         }
@@ -843,21 +679,17 @@ mod tests {
             state.sql_modal.begin_adhoc_running();
             let database_generation = state.session.database_generation();
 
-            reduce_explain(
-                &mut state,
-                &Action::ExplainCompleted {
-                    database_generation,
-                    run_id: 1,
-                    is_analyze: false,
-                    outcome: Ok(ExplainPlan {
-                        database_type: DatabaseType::PostgreSQL,
-                        query: "SELECT 1".to_string(),
-                        plan_text: "Seq Scan".to_string(),
-                        execution_time_ms: 42,
-                    }),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ExplainCompleted {
+                database_generation,
+                run_id: 1,
+                is_analyze: false,
+                outcome: Ok(ExplainPlan {
+                    database_type: DatabaseType::PostgreSQL,
+                    query: "SELECT 1".to_string(),
+                    plan_text: "Seq Scan".to_string(),
+                    execution_time_ms: 42,
+                }),
+            });
 
             assert_eq!(state.explain.plan_text(), Some("Seq Scan"));
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Normal);
@@ -873,21 +705,17 @@ mod tests {
             state.sql_modal.begin_adhoc_running();
             let database_generation = state.session.database_generation();
 
-            reduce_explain(
-                &mut state,
-                &Action::ExplainCompleted {
-                    database_generation,
-                    run_id: 1,
-                    is_analyze: false,
-                    outcome: Ok(ExplainPlan {
-                        database_type: DatabaseType::MySQL,
-                        query: "SELECT 1".to_string(),
-                        plan_text: "-> Table scan on users  (cost=1.25 rows=2.5)".to_string(),
-                        execution_time_ms: 42,
-                    }),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ExplainCompleted {
+                database_generation,
+                run_id: 1,
+                is_analyze: false,
+                outcome: Ok(ExplainPlan {
+                    database_type: DatabaseType::MySQL,
+                    query: "SELECT 1".to_string(),
+                    plan_text: "-> Table scan on users  (cost=1.25 rows=2.5)".to_string(),
+                    execution_time_ms: 42,
+                }),
+            });
 
             let plan = state.explain.right().expect("MySQL plan").plan.clone();
             assert_eq!(plan.total_cost, Some(1.25));
@@ -914,21 +742,17 @@ mod tests {
                 "SELECT old",
             );
 
-            reduce_explain(
-                &mut state,
-                &Action::ExplainCompleted {
-                    database_generation,
-                    run_id: stale_run_id,
-                    is_analyze: false,
-                    outcome: Ok(ExplainPlan {
-                        database_type: DatabaseType::PostgreSQL,
-                        query: "SELECT stale".to_string(),
-                        plan_text: "Stale".to_string(),
-                        execution_time_ms: 42,
-                    }),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ExplainCompleted {
+                database_generation,
+                run_id: stale_run_id,
+                is_analyze: false,
+                outcome: Ok(ExplainPlan {
+                    database_type: DatabaseType::PostgreSQL,
+                    query: "SELECT stale".to_string(),
+                    plan_text: "Stale".to_string(),
+                    execution_time_ms: 42,
+                }),
+            });
 
             assert_eq!(state.explain.plan_text(), Some("Original"));
             assert_eq!(state.explain.plan_query_snippet(), Some("SELECT old"));
@@ -958,21 +782,17 @@ mod tests {
                 &endpoint::mysql("mysql://test", Some("analytics")),
             );
 
-            reduce_explain(
-                &mut state,
-                &Action::ExplainCompleted {
-                    database_generation,
-                    run_id,
-                    is_analyze: false,
-                    outcome: Ok(ExplainPlan {
-                        database_type: DatabaseType::MySQL,
-                        query: "SELECT stale".to_string(),
-                        plan_text: "stale".to_string(),
-                        execution_time_ms: 42,
-                    }),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ExplainCompleted {
+                database_generation,
+                run_id,
+                is_analyze: false,
+                outcome: Ok(ExplainPlan {
+                    database_type: DatabaseType::MySQL,
+                    query: "SELECT stale".to_string(),
+                    plan_text: "stale".to_string(),
+                    execution_time_ms: 42,
+                }),
+            });
 
             assert_eq!(state.explain.plan_text(), Some("original"));
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Running);
@@ -991,16 +811,12 @@ mod tests {
             state.sql_modal.begin_adhoc_running();
             let database_generation = state.session.database_generation();
 
-            reduce_explain(
-                &mut state,
-                &Action::ExplainCompleted {
-                    database_generation,
-                    run_id: 1,
-                    is_analyze: false,
-                    outcome: Err(DbOperationError::QueryFailed("syntax error".to_string())),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ExplainCompleted {
+                database_generation,
+                run_id: 1,
+                is_analyze: false,
+                outcome: Err(DbOperationError::QueryFailed("syntax error".to_string())),
+            });
 
             assert_eq!(
                 state.explain.error(),
@@ -1027,16 +843,12 @@ mod tests {
                 "SELECT old",
             );
 
-            reduce_explain(
-                &mut state,
-                &Action::ExplainCompleted {
-                    database_generation,
-                    run_id: stale_run_id,
-                    is_analyze: false,
-                    outcome: Err(DbOperationError::QueryFailed("syntax error".to_string())),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ExplainCompleted {
+                database_generation,
+                run_id: stale_run_id,
+                is_analyze: false,
+                outcome: Err(DbOperationError::QueryFailed("syntax error".to_string())),
+            });
 
             assert_eq!(state.explain.plan_text(), Some("Original"));
             assert_eq!(state.explain.error(), None);
@@ -1075,16 +887,12 @@ mod tests {
                 &endpoint::mysql("mysql://test", Some("analytics")),
             );
 
-            reduce_explain(
-                &mut state,
-                &Action::ExplainCompleted {
-                    database_generation,
-                    run_id,
-                    is_analyze: false,
-                    outcome: Err(DbOperationError::QueryFailed("stale error".to_string())),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ExplainCompleted {
+                database_generation,
+                run_id,
+                is_analyze: false,
+                outcome: Err(DbOperationError::QueryFailed("stale error".to_string())),
+            });
 
             assert_eq!(state.explain.plan_text(), Some("latest plan"));
             assert_eq!(state.explain.error(), None);
@@ -1123,7 +931,7 @@ mod tests {
                 state.explain.right().map(|slot| slot.full_query.as_str()),
                 Some("SELECT stale")
             );
-            reduce_at_boundary(&mut state, Action::CompareEditQuery);
+            state.reduce_now(Action::CompareEditQuery);
 
             assert_eq!(state.sql_modal.editor.content(), editor_before);
             assert_eq!(state.sql_modal.status(), &status_before);
@@ -1133,17 +941,16 @@ mod tests {
 
         #[test]
         fn two_explains_auto_advance_returns_comparable_slots() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
             activate_postgres_connection(&mut state);
             let now = Instant::now();
             let database_generation = state.session.database_generation();
 
             // Step 1: First EXPLAIN
-            reduce_explain(&mut state, &Action::ExplainRequest, now);
-            reduce_explain(
+            route(&mut state, Action::ExplainRequest, now);
+            route(
                 &mut state,
-                &Action::ExplainCompleted {
+                Action::ExplainCompleted {
                     database_generation,
                     run_id: 1,
                     is_analyze: false,
@@ -1161,11 +968,11 @@ mod tests {
 
             // Step 2: Second EXPLAIN — auto-advance moves right→left
             state.sql_modal.editor.set_content("SELECT 2".to_string());
-            reduce_explain(&mut state, &Action::ExplainRequest, now);
+            route(&mut state, Action::ExplainRequest, now);
             let database_generation = state.session.database_generation();
-            reduce_explain(
+            route(
                 &mut state,
-                &Action::ExplainCompleted {
+                Action::ExplainCompleted {
                     database_generation,
                     run_id: 2,
                     is_analyze: false,
@@ -1214,14 +1021,11 @@ mod tests {
             for (direction, expected_offset) in
                 [(ScrollDirection::Down, 1), (ScrollDirection::Up, 0)]
             {
-                let effects = reduce_at_boundary(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::SqlConfirmation,
-                        direction,
-                        amount: ScrollAmount::Line,
-                    },
-                );
+                let effects = state.reduce_now(scroll_action(
+                    ScrollTarget::SqlConfirmation,
+                    direction,
+                    Line,
+                ));
 
                 assert_eq!(state.explain.confirm_scroll_offset(), expected_offset);
                 assert!(effects.is_empty());
@@ -1233,15 +1037,7 @@ mod tests {
             let mut state = sql_modal_state();
             state.explain.scroll_offset.set(0);
 
-            reduce_explain(
-                &mut state,
-                &Action::Scroll {
-                    target: ScrollTarget::ExplainPlan,
-                    direction: ScrollDirection::Up,
-                    amount: ScrollAmount::Line,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::ExplainPlan, Up, Line));
 
             assert_eq!(state.explain.scroll_offset(), 0);
         }
@@ -1258,15 +1054,7 @@ mod tests {
                 .explain
                 .set_plan(long_plan, DatabaseType::PostgreSQL, false, 0, "Q1");
 
-            reduce_explain(
-                &mut state,
-                &Action::Scroll {
-                    target: ScrollTarget::ExplainPlan,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::Line,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::ExplainPlan, Down, Line));
 
             assert_eq!(state.explain.scroll_offset(), 1);
         }
@@ -1295,15 +1083,7 @@ mod tests {
             });
             state.explain.scroll_offset.set(max);
 
-            reduce_explain(
-                &mut state,
-                &Action::Scroll {
-                    target: ScrollTarget::ExplainPlan,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::Line,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::ExplainPlan, Down, Line));
 
             assert_eq!(state.explain.scroll_offset(), max);
         }
@@ -1313,15 +1093,7 @@ mod tests {
             let mut state = sql_modal_state();
             state.explain.compare_scroll_offset.set(0);
 
-            reduce_explain(
-                &mut state,
-                &Action::Scroll {
-                    target: ScrollTarget::ExplainCompare,
-                    direction: ScrollDirection::Up,
-                    amount: ScrollAmount::Line,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::ExplainCompare, Up, Line));
 
             assert_eq!(state.explain.compare_scroll_offset(), 0);
         }
@@ -1345,28 +1117,12 @@ mod tests {
 
             // Scroll to max
             for step in 1..=max + 5 {
-                reduce_explain(
-                    &mut state,
-                    &Action::Scroll {
-                        target: ScrollTarget::ExplainCompare,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::Line,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(scroll_action(ScrollTarget::ExplainCompare, Down, Line));
                 assert_eq!(state.explain.compare_scroll_offset(), step.min(max));
             }
 
             // k should immediately scroll back
-            reduce_explain(
-                &mut state,
-                &Action::Scroll {
-                    target: ScrollTarget::ExplainCompare,
-                    direction: ScrollDirection::Up,
-                    amount: ScrollAmount::Line,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::ExplainCompare, Up, Line));
             assert_eq!(state.explain.compare_scroll_offset(), max.saturating_sub(1));
         }
 
@@ -1382,15 +1138,7 @@ mod tests {
                 .explain
                 .set_plan(long_plan, DatabaseType::PostgreSQL, false, 0, "Q1");
 
-            reduce_explain(
-                &mut state,
-                &Action::Scroll {
-                    target: ScrollTarget::ExplainCompare,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::Line,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::ExplainCompare, Down, Line));
 
             assert_eq!(state.explain.compare_scroll_offset(), 1);
         }
@@ -1399,15 +1147,7 @@ mod tests {
         fn compare_scroll_down_clamps_without_content() {
             let mut state = sql_modal_state();
 
-            reduce_explain(
-                &mut state,
-                &Action::Scroll {
-                    target: ScrollTarget::ExplainCompare,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::Line,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::ExplainCompare, Down, Line));
 
             assert_eq!(state.explain.compare_scroll_offset(), 0);
         }
@@ -1415,155 +1155,62 @@ mod tests {
 
     mod tab_switch {
         use super::*;
+        use Action::{SqlModalNextTab, SqlModalPrevTab};
+        use SqlModalTab::{Compare, Plan, Sql};
+        use rstest::rstest;
 
-        #[test]
-        fn next_tab_switches_sql_to_plan() {
+        #[rstest]
+        #[case::next_from_sql(Sql, SqlModalNextTab, Plan)]
+        #[case::next_from_plan(Plan, SqlModalNextTab, Compare)]
+        #[case::next_from_compare(Compare, SqlModalNextTab, Sql)]
+        #[case::prev_from_sql(Sql, SqlModalPrevTab, Compare)]
+        #[case::prev_from_compare(Compare, SqlModalPrevTab, Plan)]
+        #[case::prev_from_plan(Plan, SqlModalPrevTab, Sql)]
+        fn postgres_cycles_through_all_tabs(
+            #[case] start: SqlModalTab,
+            #[case] action: Action,
+            #[case] expected: SqlModalTab,
+        ) {
             let mut state = sql_modal_state();
             activate_postgres_connection(&mut state);
-            state.sql_modal.set_active_tab(SqlModalTab::Sql);
+            state.sql_modal.set_active_tab(start);
 
-            reduce_explain(&mut state, &Action::SqlModalNextTab, Instant::now());
+            state.route_now(action);
 
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Plan);
+            assert_eq!(state.sql_modal.active_tab(), expected);
         }
 
-        #[test]
-        fn next_tab_switches_plan_to_compare() {
-            let mut state = sql_modal_state();
-            activate_postgres_connection(&mut state);
-            state.sql_modal.set_active_tab(SqlModalTab::Plan);
-
-            reduce_explain(&mut state, &Action::SqlModalNextTab, Instant::now());
-
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Compare);
-        }
-
-        #[test]
-        fn next_tab_switches_compare_to_sql() {
-            let mut state = sql_modal_state();
-            activate_postgres_connection(&mut state);
-            state.sql_modal.set_active_tab(SqlModalTab::Compare);
-
-            reduce_explain(&mut state, &Action::SqlModalNextTab, Instant::now());
-
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
-        }
-
-        #[test]
-        fn next_tab_stays_on_sql_when_explain_is_unsupported() {
-            let mut state = sql_modal_state();
-            state.sql_modal.set_active_tab(SqlModalTab::Sql);
-
-            route(&mut state, Action::SqlModalNextTab, Instant::now());
-
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
-        }
-
-        #[test]
-        fn next_tab_cycles_to_plan_for_sqlite_connection() {
+        #[rstest]
+        #[case::next_from_sql(Sql, SqlModalNextTab, Plan)]
+        #[case::next_from_plan(Plan, SqlModalNextTab, Sql)]
+        #[case::prev_from_sql(Sql, SqlModalPrevTab, Plan)]
+        #[case::prev_from_plan(Plan, SqlModalPrevTab, Sql)]
+        fn sqlite_cycles_between_sql_and_plan(
+            #[case] start: SqlModalTab,
+            #[case] action: Action,
+            #[case] expected: SqlModalTab,
+        ) {
             let mut state = sql_modal_state();
             activate_sqlite_connection(&mut state);
-            state.sql_modal.set_active_tab(SqlModalTab::Sql);
+            state.sql_modal.set_active_tab(start);
 
-            route(&mut state, Action::SqlModalNextTab, Instant::now());
+            state.route_now(action);
 
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Plan);
+            assert_eq!(state.sql_modal.active_tab(), expected);
         }
 
-        #[test]
-        fn next_tab_cycles_from_plan_back_to_sql_for_sqlite_connection() {
+        #[rstest]
+        #[case::next_from_sql(Sql, SqlModalNextTab)]
+        #[case::next_from_plan(Plan, SqlModalNextTab)]
+        #[case::prev_from_sql(Sql, SqlModalPrevTab)]
+        #[case::prev_from_compare(Compare, SqlModalPrevTab)]
+        fn unsupported_explain_returns_to_sql(#[case] start: SqlModalTab, #[case] action: Action) {
             let mut state = sql_modal_state();
-            activate_sqlite_connection(&mut state);
-            state.sql_modal.set_active_tab(SqlModalTab::Plan);
+            state.sql_modal.set_active_tab(start);
 
-            route(&mut state, Action::SqlModalNextTab, Instant::now());
+            state.route_now(action);
 
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
-        }
-
-        #[test]
-        fn next_tab_normalizes_stale_plan_to_sql_when_explain_is_unsupported() {
-            let mut state = sql_modal_state();
-            state.sql_modal.set_active_tab(SqlModalTab::Plan);
-
-            route(&mut state, Action::SqlModalNextTab, Instant::now());
-
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
-        }
-
-        #[test]
-        fn prev_tab_switches_sql_to_compare() {
-            let mut state = sql_modal_state();
-            activate_postgres_connection(&mut state);
-            state.sql_modal.set_active_tab(SqlModalTab::Sql);
-
-            reduce_explain(&mut state, &Action::SqlModalPrevTab, Instant::now());
-
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Compare);
-        }
-
-        #[test]
-        fn prev_tab_switches_compare_to_plan() {
-            let mut state = sql_modal_state();
-            activate_postgres_connection(&mut state);
-            state.sql_modal.set_active_tab(SqlModalTab::Compare);
-
-            reduce_explain(&mut state, &Action::SqlModalPrevTab, Instant::now());
-
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Plan);
-        }
-
-        #[test]
-        fn prev_tab_switches_plan_to_sql() {
-            let mut state = sql_modal_state();
-            activate_postgres_connection(&mut state);
-            state.sql_modal.set_active_tab(SqlModalTab::Plan);
-
-            reduce_explain(&mut state, &Action::SqlModalPrevTab, Instant::now());
-
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
-        }
-
-        #[test]
-        fn prev_tab_stays_on_sql_when_explain_is_unsupported() {
-            let mut state = sql_modal_state();
-            state.sql_modal.set_active_tab(SqlModalTab::Sql);
-
-            route(&mut state, Action::SqlModalPrevTab, Instant::now());
-
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
-        }
-
-        #[test]
-        fn prev_tab_cycles_to_plan_for_sqlite_connection() {
-            let mut state = sql_modal_state();
-            activate_sqlite_connection(&mut state);
-            state.sql_modal.set_active_tab(SqlModalTab::Sql);
-
-            route(&mut state, Action::SqlModalPrevTab, Instant::now());
-
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Plan);
-        }
-
-        #[test]
-        fn prev_tab_cycles_from_plan_back_to_sql_for_sqlite_connection() {
-            let mut state = sql_modal_state();
-            activate_sqlite_connection(&mut state);
-            state.sql_modal.set_active_tab(SqlModalTab::Plan);
-
-            route(&mut state, Action::SqlModalPrevTab, Instant::now());
-
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
-        }
-
-        #[test]
-        fn prev_tab_normalizes_stale_compare_to_sql_when_explain_is_unsupported() {
-            let mut state = sql_modal_state();
-            state.sql_modal.set_active_tab(SqlModalTab::Compare);
-
-            route(&mut state, Action::SqlModalPrevTab, Instant::now());
-
-            assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
+            assert_eq!(state.sql_modal.active_tab(), Sql);
         }
     }
 }

@@ -80,8 +80,7 @@ pub fn set_connection_input(state: &mut AppState, field: ConnectionField, input:
 }
 
 pub fn create_test_terminal() -> Terminal<TestBackend> {
-    let backend = TestBackend::new(TEST_WIDTH, TEST_HEIGHT);
-    Terminal::new(backend).unwrap()
+    create_test_terminal_sized(TEST_WIDTH, TEST_HEIGHT)
 }
 
 pub fn create_test_terminal_sized(width: u16, height: u16) -> Terminal<TestBackend> {

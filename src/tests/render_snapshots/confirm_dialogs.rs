@@ -1,6 +1,5 @@
 use super::*;
 use sabiql_app::domain::QueryValue;
-use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::confirm_dialog::ConfirmIntent;
 
 fn make_update_preview(diff: Vec<ColumnDiff>, sql: String) -> WritePreview {
@@ -38,7 +37,6 @@ fn open_write_confirm(state: &mut AppState, title: &str, sql: &str) {
 #[test]
 fn confirm_dialog() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConfirmDialog);
     state.confirm_dialog.open(
@@ -47,7 +45,7 @@ fn confirm_dialog() {
         ConfirmIntent::QuitNoConnection,
     );
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -55,9 +53,8 @@ fn confirm_dialog() {
 #[test]
 fn missing_write_preview_explains_why_confirmation_is_unavailable() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
     open_write_confirm(&mut state, "Confirm UPDATE", "UPDATE users SET id = 1");
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
     assert!(output.contains("Write preview is unavailable. Cancel and try again."));
     assert!(output.contains("Esc: Cancel"));
     assert!(!output.contains("Enter: Confirm"));
@@ -66,7 +63,6 @@ fn missing_write_preview_explains_why_confirmation_is_unavailable() {
 #[test]
 fn confirm_dialog_update_preview_rich() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     let _ = state
         .session
@@ -96,7 +92,7 @@ fn confirm_dialog_update_preview_rich() {
         },
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -104,7 +100,6 @@ fn confirm_dialog_update_preview_rich() {
 #[test]
 fn confirm_dialog_delete_preview() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     let _ = state
         .session
@@ -126,7 +121,7 @@ fn confirm_dialog_delete_preview() {
     });
     open_write_confirm(&mut state, "Confirm DELETE: users", &sql);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -134,7 +129,6 @@ fn confirm_dialog_delete_preview() {
 #[test]
 fn confirm_dialog_update_preview_long_json() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     let _ = state
         .session
@@ -164,7 +158,7 @@ fn confirm_dialog_update_preview_long_json() {
         ));
     open_write_confirm(&mut state, "Confirm UPDATE: users", &sql);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -172,7 +166,6 @@ fn confirm_dialog_update_preview_long_json() {
 #[test]
 fn confirm_dialog_update_preview_json_key_order_normalized() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     let _ = state
         .session
@@ -208,7 +201,7 @@ fn confirm_dialog_update_preview_json_key_order_normalized() {
         ));
     open_write_confirm(&mut state, "Confirm UPDATE: users", &sql);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     // Both before and after should show the same key order after normalization
     // (serde_json alphabetical: company_size before industries)
@@ -218,7 +211,6 @@ fn confirm_dialog_update_preview_json_key_order_normalized() {
 #[test]
 fn confirm_dialog_update_preview_scrollable() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     let _ = state
         .session
@@ -264,7 +256,7 @@ fn confirm_dialog_update_preview_scrollable() {
         ));
     open_write_confirm(&mut state, "Confirm UPDATE: users", &sql);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     assert!(
         output.contains("Enter: Confirm │ Esc: Cancel"),
@@ -314,7 +306,6 @@ fn confirm_dialog_update_preview_narrow_terminal() {
 #[test]
 fn confirm_dialog_update_preview_multi_column() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     let _ = state
         .session
@@ -343,7 +334,7 @@ fn confirm_dialog_update_preview_multi_column() {
         ));
     open_write_confirm(&mut state, "Confirm UPDATE: users", &sql);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -351,7 +342,6 @@ fn confirm_dialog_update_preview_multi_column() {
 #[test]
 fn confirm_dialog_update_preview_json_structured_diff_with_ellipsis() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     let _ = state
         .session
@@ -381,7 +371,7 @@ fn confirm_dialog_update_preview_json_structured_diff_with_ellipsis() {
         ));
     open_write_confirm(&mut state, "Confirm UPDATE: users", &sql);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     assert!(
         output.contains("..."),
@@ -393,7 +383,6 @@ fn confirm_dialog_update_preview_json_structured_diff_with_ellipsis() {
 #[test]
 fn confirm_dialog_update_preview_json_and_string_mixed() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     let _ = state
         .session
@@ -429,7 +418,7 @@ fn confirm_dialog_update_preview_json_and_string_mixed() {
         ));
     open_write_confirm(&mut state, "Confirm UPDATE: users", &sql);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }

@@ -204,13 +204,12 @@ pub(in crate::update) fn try_connect(state: &mut AppState) -> Vec<Effect> {
 
 #[cfg(test)]
 mod tests {
+    use crate::update::test_fixtures::{TestActions, preview_row};
     use std::sync::Arc;
 
     use super::*;
     use crate::domain::connection::{ConnectionEndpoint, DatabaseType};
-    use crate::domain::{
-        ConnectionId, DatabaseMetadata, MetadataState, QueryResult, QuerySource, TableSummary,
-    };
+    use crate::domain::{ConnectionId, DatabaseMetadata, MetadataState, TableSummary};
     use crate::model::browse::query_execution::PaginationState;
     use crate::model::browse::session::TableDetailState;
     use crate::model::connection::cache::ConnectionCache;
@@ -228,11 +227,43 @@ mod tests {
     };
     use crate::test_support::{endpoint, table};
     use crate::update::action::Action;
-    use crate::update::reducer::reduce as reduce_app;
-    use crate::update::reducer::route;
 
-    fn reduce(state: &mut AppState, action: &Action) -> Vec<Effect> {
-        route(state, action.clone(), std::time::Instant::now())
+    fn mysql_probe_id(effects: &[Effect]) -> Option<u64> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
+            _ => None,
+        })
+    }
+
+    fn metadata_fetch_id(effects: &[Effect]) -> Option<u64> {
+        effects.iter().find_map(|effect| match effect {
+            Effect::FetchMetadata { run_id, .. } => Some(*run_id),
+            _ => None,
+        })
+    }
+
+    fn report_probe_success(
+        state: &mut AppState,
+        target: ConnectionTarget,
+        run_id: u64,
+    ) -> Vec<Effect> {
+        state.route_now(Action::MySqlConnectionProbed {
+            target,
+            run_id,
+            outcome: Ok(0),
+        })
+    }
+
+    fn report_probe_refusal(
+        state: &mut AppState,
+        target: ConnectionTarget,
+        run_id: u64,
+    ) -> Vec<Effect> {
+        state.route_now(Action::MySqlConnectionProbed {
+            target,
+            run_id,
+            outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
+        })
     }
 
     fn create_postgres_switch_target(id: &ConnectionId, name: &str) -> ConnectionTarget {
@@ -270,15 +301,9 @@ mod tests {
         }
 
         fn assert_reload_blocked_during_probe(state: &mut AppState, effects: &[Effect]) -> u64 {
-            let run_id = effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .expect("expected a MySQL connection probe");
+            let run_id = mysql_probe_id(effects).expect("expected a MySQL connection probe");
 
-            let reload = reduce_app(state, Action::ReloadMetadata, std::time::Instant::now());
+            let reload = state.reduce_now(Action::ReloadMetadata);
 
             assert!(reload.is_empty());
             assert_eq!(
@@ -300,15 +325,11 @@ mod tests {
             target: &ConnectionTarget,
             run_id: u64,
         ) {
-            let completion_effects = reduce_app(
-                state,
-                Action::MySqlConnectionProbed {
-                    target: target.clone(),
-                    run_id,
-                    outcome: Ok(0),
-                },
-                std::time::Instant::now(),
-            );
+            let completion_effects = state.reduce_now(Action::MySqlConnectionProbed {
+                target: target.clone(),
+                run_id,
+                outcome: Ok(0),
+            });
 
             assert_eq!(state.session.active_connection_id(), Some(&target.id));
             assert!(state.session.pending_mysql_connection_probe().is_none());
@@ -317,8 +338,7 @@ mod tests {
                 Effect::FetchMetadata { endpoint, .. } if endpoint == &target.endpoint
             )));
 
-            let reload_effects =
-                reduce_app(state, Action::ReloadMetadata, std::time::Instant::now());
+            let reload_effects = state.reduce_now(Action::ReloadMetadata);
             assert!(reload_effects.iter().any(|effect| matches!(
                 effect,
                 Effect::FetchMetadata { endpoint, .. } if endpoint == &target.endpoint
@@ -347,7 +367,7 @@ mod tests {
                 "connection refused",
             ));
 
-            let retry_effects = reduce(&mut state, &Action::RetryConnection);
+            let retry_effects = state.route_now(Action::RetryConnection);
 
             let run_id = assert_reload_blocked_during_probe(&mut state, &retry_effects);
             assert_reload_resumes_after_success(&mut state, &target, run_id);
@@ -360,15 +380,11 @@ mod tests {
             let probe_effects = switch_connection(&mut state, target.clone());
 
             let probe_run_id = assert_reload_blocked_during_probe(&mut state, &probe_effects);
-            let failure_effects = reduce_app(
-                &mut state,
-                Action::MySqlConnectionProbed {
-                    target: target.clone(),
-                    run_id: probe_run_id,
-                    outcome: Err(DbOperationError::Timeout("timed out".to_string())),
-                },
-                std::time::Instant::now(),
-            );
+            let failure_effects = state.reduce_now(Action::MySqlConnectionProbed {
+                target: target.clone(),
+                run_id: probe_run_id,
+                outcome: Err(DbOperationError::Timeout("timed out".to_string())),
+            });
 
             assert!(failure_effects.is_empty());
             assert_eq!(
@@ -385,7 +401,7 @@ mod tests {
             assert_eq!(state.modal.active_mode(), InputMode::ConnectionError);
             assert!(state.connection_error.can_retry());
 
-            let retry_effects = reduce(&mut state, &Action::RetryConnection);
+            let retry_effects = state.route_now(Action::RetryConnection);
             assert!(retry_effects.iter().any(|effect| matches!(
                 effect,
                 Effect::ProbeMySqlConnection { target: retry_target, .. }
@@ -425,11 +441,7 @@ mod tests {
                 .sql_modal
                 .editor
                 .set_content("DROP TABLE accounts".to_string());
-            let effects = reduce_app(
-                &mut state,
-                Action::SqlModalSubmit,
-                std::time::Instant::now(),
-            );
+            let effects = state.reduce_now(Action::SqlModalSubmit);
 
             assert!(effects.is_empty());
             assert!(!state.query.is_running());
@@ -489,21 +501,9 @@ mod tests {
                 endpoint: endpoint::mysql("mysql://user@localhost:3306/app", Some("app")),
             };
             let effects = switch_connection(&mut state, mysql.clone());
-            let run_id = effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .expect("switching to MySQL should probe the connection");
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: mysql,
-                    run_id,
-                    outcome: Ok(0),
-                },
-            );
+            let run_id =
+                mysql_probe_id(&effects).expect("switching to MySQL should probe the connection");
+            report_probe_success(&mut state, mysql, run_id);
 
             switch_connection(&mut state, source);
 
@@ -549,13 +549,7 @@ mod tests {
             state.ui.inspector_tab = InspectorTab::Indexes;
             state
                 .query
-                .set_current_result(Arc::new(QueryResult::success(
-                    "SELECT 1".to_string(),
-                    vec!["value".to_string()],
-                    vec![vec!["1".to_string()]],
-                    1,
-                    QuerySource::Preview,
-                )));
+                .set_current_result(preview_row("SELECT 1", [("value", "1")], 1));
 
             switch_connection(
                 &mut state,
@@ -928,13 +922,7 @@ mod tests {
                 metadata: Some(Arc::new(DatabaseMetadata::new(database.to_string()))),
                 effective_user: Some("user@localhost".to_string()),
                 selected_table_key: Some("app.users".to_string()),
-                query_result: Some(Arc::new(QueryResult::success(
-                    "SELECT * FROM users".to_string(),
-                    vec!["id".to_string()],
-                    vec![vec!["1".to_string()]],
-                    1,
-                    QuerySource::Preview,
-                ))),
+                query_result: Some(preview_row("SELECT * FROM users", [("id", "1")], 1)),
                 pagination,
                 explorer_selected: 42,
                 inspector_tab: InspectorTab::ForeignKeys,
@@ -964,22 +952,10 @@ mod tests {
             );
 
             let probe_effects = switch_connection(&mut state, target.clone());
-            let probe_run_id = probe_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .expect("switch should include the probe run");
+            let probe_run_id =
+                mysql_probe_id(&probe_effects).expect("switch should include the probe run");
 
-            let effects = reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target,
-                    run_id: probe_run_id,
-                    outcome: Ok(0),
-                },
-            );
+            let effects = report_probe_success(&mut state, target, probe_run_id);
 
             assert!(
                 effects
@@ -991,12 +967,7 @@ mod tests {
                     .iter()
                     .any(|effect| matches!(effect, Effect::FetchEffectiveUser { .. }))
             );
-            let metadata_run_id = effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::FetchMetadata { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
+            let metadata_run_id = metadata_fetch_id(&effects)
                 .expect("cached MySQL state should start metadata revalidation");
             assert!(state.session.is_reloading());
             assert!(state.session.connection_state().is_connected());
@@ -1024,14 +995,10 @@ mod tests {
                 ));
                 metadata
             });
-            let refresh_effects = reduce_app(
-                &mut state,
-                Action::MetadataLoaded {
-                    run_id: metadata_run_id,
-                    outcome: Ok(refreshed_metadata),
-                },
-                std::time::Instant::now(),
-            );
+            let refresh_effects = state.reduce_now(Action::MetadataLoaded {
+                run_id: metadata_run_id,
+                outcome: Ok(refreshed_metadata),
+            });
 
             assert!(state.tables().iter().any(|table| table.name == "orders"));
             assert!(refresh_effects.iter().any(|effect| matches!(
@@ -1053,21 +1020,8 @@ mod tests {
             );
 
             let probe_effects = switch_connection(&mut state, target.clone());
-            let probe_run_id = probe_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
-            let effects = reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target,
-                    run_id: probe_run_id,
-                    outcome: Ok(0),
-                },
-            );
+            let probe_run_id = mysql_probe_id(&probe_effects).unwrap();
+            let effects = report_probe_success(&mut state, target, probe_run_id);
 
             assert!(
                 effects
@@ -1091,65 +1045,25 @@ mod tests {
                 ),
             );
 
-            let probe_run_id = switch_connection(&mut state, target.clone())
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: target.clone(),
-                    run_id: probe_run_id,
-                    outcome: Ok(0),
-                },
-            );
+            let probe_run_id =
+                mysql_probe_id(&switch_connection(&mut state, target.clone())).unwrap();
+            report_probe_success(&mut state, target.clone(), probe_run_id);
             let stale_run_id = state.session.metadata_generation();
 
             let other_id = ConnectionId::from_string("mysql-other");
             let other = mysql_target(&other_id, "mysql://user@localhost:3306/other", "other");
-            let other_probe_run_id = switch_connection(&mut state, other.clone())
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: other,
-                    run_id: other_probe_run_id,
-                    outcome: Ok(0),
-                },
-            );
+            let other_probe_run_id =
+                mysql_probe_id(&switch_connection(&mut state, other.clone())).unwrap();
+            report_probe_success(&mut state, other, other_probe_run_id);
 
-            let probe_run_id = switch_connection(&mut state, target.clone())
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target,
-                    run_id: probe_run_id,
-                    outcome: Ok(0),
-                },
-            );
+            let probe_run_id =
+                mysql_probe_id(&switch_connection(&mut state, target.clone())).unwrap();
+            report_probe_success(&mut state, target, probe_run_id);
 
-            reduce_app(
-                &mut state,
-                Action::MetadataLoaded {
-                    run_id: stale_run_id,
-                    outcome: Ok(Arc::new(DatabaseMetadata::new("stale".to_string()))),
-                },
-                std::time::Instant::now(),
-            );
+            state.reduce_now(Action::MetadataLoaded {
+                run_id: stale_run_id,
+                outcome: Ok(Arc::new(DatabaseMetadata::new("stale".to_string()))),
+            });
 
             assert_eq!(state.session.database_name(), Some("app"));
         }
@@ -1168,22 +1082,9 @@ mod tests {
             );
 
             let probe_effects = switch_connection(&mut state, target.clone());
-            let probe_run_id = probe_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let probe_run_id = mysql_probe_id(&probe_effects).unwrap();
 
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target,
-                    run_id: probe_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
-                },
-            );
+            report_probe_refusal(&mut state, target, probe_run_id);
 
             assert!(!state.session.connection_state().is_connected());
             assert!(state.session.metadata().is_none());
@@ -1256,13 +1157,7 @@ mod tests {
             state.query.pagination.set_page_result(2, false);
             state
                 .query
-                .set_current_result(Arc::new(QueryResult::success(
-                    "SELECT * FROM users".to_string(),
-                    vec!["id".to_string()],
-                    vec![vec!["1".to_string()]],
-                    1500,
-                    QuerySource::Preview,
-                )));
+                .set_current_result(preview_row("SELECT * FROM users", [("id", "1")], 1500));
 
             let mut pagination_b = PaginationState::default();
             pagination_b.reset_for_table("main", "orders");
@@ -1271,13 +1166,7 @@ mod tests {
                 connection_b.clone(),
                 ConnectionCache {
                     selected_table_key: Some("main.orders".to_string()),
-                    query_result: Some(Arc::new(QueryResult::success(
-                        "SELECT * FROM orders".to_string(),
-                        vec!["id".to_string()],
-                        vec![vec!["2".to_string()]],
-                        2600,
-                        QuerySource::Preview,
-                    ))),
+                    query_result: Some(preview_row("SELECT * FROM orders", [("id", "2")], 2600)),
                     pagination: pagination_b,
                     ..Default::default()
                 },
@@ -1294,11 +1183,7 @@ mod tests {
             assert_eq!(state.query.pagination.schema(), "main");
             assert_eq!(state.query.pagination.table(), "orders");
 
-            let next_effects = reduce_app(
-                &mut state,
-                Action::ResultNextPage,
-                std::time::Instant::now(),
-            );
+            let next_effects = state.reduce_now(Action::ResultNextPage);
             assert!(next_effects.iter().any(|effect| matches!(
                 effect,
                 Effect::ExecutePreview {
@@ -1312,11 +1197,7 @@ mod tests {
             )));
 
             state.query.mark_idle();
-            let previous_effects = reduce_app(
-                &mut state,
-                Action::ResultPrevPage,
-                std::time::Instant::now(),
-            );
+            let previous_effects = state.reduce_now(Action::ResultPrevPage);
             assert!(previous_effects.iter().any(|effect| matches!(
                 effect,
                 Effect::ExecutePreview {
@@ -1344,47 +1225,30 @@ mod tests {
     mod pending_state_tests {
         use super::*;
 
-        #[test]
-        fn uncached_switch_resets_selection_and_er_preparation() {
-            let mut state = AppState::new("test".to_string());
-            let new_id = ConnectionId::new();
-            state.result_interaction.activate_cell(5, 0);
-            let _ = state.table_prefetch.begin(Vec::<String>::new(), true);
-            state.ui.request_er_picker_after_metadata();
-            let _ = state.er_preparation.start_waiting_run();
-            let _ = state
-                .table_prefetch
-                .begin(vec!["public.users".to_string()], true);
-
-            let target = create_postgres_switch_target(&new_id, "fresh_db");
-            switch_connection(&mut state, target);
-
-            assert!(!state.ui.pending_er_picker());
-            assert_eq!(state.er_preparation.status(), ErStatus::Idle);
-            assert!(state.table_prefetch.is_complete());
-            assert!(state.table_prefetch.active_prefetch_run_id().is_none());
-            assert_eq!(
-                state.result_interaction.selection().mode(),
-                ResultNavMode::Scroll
-            );
-        }
-
-        #[test]
-        fn cached_switch_resets_selection_and_er_preparation() {
+        #[rstest::rstest]
+        #[case::fresh("fresh_db", (5, 0), None)]
+        #[case::cached("cached_db", (3, 2), Some(ConnectionCache::default()))]
+        fn switching_resets_selection_and_er_preparation(
+            #[case] name: &str,
+            #[case] selected: (usize, usize),
+            #[case] cache: Option<ConnectionCache>,
+        ) {
             let mut state = AppState::new("test".to_string());
             let target_id = ConnectionId::new();
-            state.result_interaction.activate_cell(3, 2);
+            state
+                .result_interaction
+                .activate_cell(selected.0, selected.1);
             let _ = state.table_prefetch.begin(Vec::<String>::new(), true);
             state.ui.request_er_picker_after_metadata();
             let _ = state.er_preparation.start_waiting_run();
             let _ = state
                 .table_prefetch
                 .begin(vec!["public.users".to_string()], true);
-            state
-                .connection_caches
-                .insert(target_id.clone(), ConnectionCache::default());
+            if let Some(cached) = cache {
+                state.connection_caches.insert(target_id.clone(), cached);
+            }
+            let target = create_postgres_switch_target(&target_id, name);
 
-            let target = create_postgres_switch_target(&target_id, "cached_db");
             switch_connection(&mut state, target);
 
             assert!(!state.ui.pending_er_picker());
@@ -1401,6 +1265,18 @@ mod tests {
     mod connection_state_tests {
         use super::*;
 
+        fn mysql_target_with_preferred_ssl(database: &str) -> ConnectionTarget {
+            let name = format!("mysql-{database}");
+            ConnectionTarget {
+                id: ConnectionId::from_string(&name),
+                name,
+                endpoint: endpoint::mysql(
+                    &format!("mysql://user@localhost:3306/{database}?ssl-mode=PREFERRED"),
+                    Some(database),
+                ),
+            }
+        }
+
         #[test]
         fn sqlite_try_connect_fetches_metadata() {
             let mut state = AppState::new("test".to_string());
@@ -1413,7 +1289,7 @@ mod tests {
                 .session
                 .set_connection_state(ConnectionState::NotConnected);
 
-            let effects = reduce(&mut state, &Action::TryConnect);
+            let effects = state.route_now(Action::TryConnect);
 
             assert!(
                 effects
@@ -1461,22 +1337,10 @@ mod tests {
                 endpoint: endpoint::mysql("mysql://user@localhost:3306/app", Some("app")),
             };
             let probe_effects = switch_connection(&mut state, target.clone());
-            let probe_run_id = probe_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .expect("switch should include the probe run");
+            let probe_run_id =
+                mysql_probe_id(&probe_effects).expect("switch should include the probe run");
 
-            let effects = reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target,
-                    run_id: probe_run_id,
-                    outcome: Ok(0),
-                },
-            );
+            let effects = report_probe_success(&mut state, target, probe_run_id);
 
             assert!(effects.iter().any(|effect| matches!(
                 effect,
@@ -1489,23 +1353,14 @@ mod tests {
             );
             assert_eq!(state.session.metadata_state(), &MetadataState::Loading);
 
-            let metadata_run_id = effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::FetchMetadata { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
+            let metadata_run_id = metadata_fetch_id(&effects)
                 .expect("probe completion should start metadata loading");
-            let error_effects = reduce_app(
-                &mut state,
-                Action::MetadataLoaded {
-                    run_id: metadata_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed(
-                        "connection refused".to_string(),
-                    )),
-                },
-                std::time::Instant::now(),
-            );
+            let error_effects = state.reduce_now(Action::MetadataLoaded {
+                run_id: metadata_run_id,
+                outcome: Err(DbOperationError::ConnectionFailed(
+                    "connection refused".to_string(),
+                )),
+            });
 
             assert_eq!(state.session.connection_state(), ConnectionState::Failed);
             assert_eq!(state.modal.active_mode(), InputMode::ConnectionError);
@@ -1525,48 +1380,19 @@ mod tests {
                 endpoint: endpoint::postgres("postgres://localhost/b"),
             };
             let postgres_effects = switch_connection(&mut state, postgres);
-            let postgres_run_id = postgres_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::FetchMetadata { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let postgres_run_id = metadata_fetch_id(&postgres_effects).unwrap();
 
-            let mysql = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-c"),
-                name: "mysql-c".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/c?ssl-mode=PREFERRED",
-                    Some("c"),
-                ),
-            };
+            let mysql = mysql_target_with_preferred_ssl("c");
             let mysql_effects = switch_connection(&mut state, mysql.clone());
-            let mysql_run_id = mysql_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let mysql_run_id = mysql_probe_id(&mysql_effects).unwrap();
 
-            reduce(
-                &mut state,
-                &Action::MetadataLoaded {
-                    run_id: postgres_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed(
-                        "stale postgres".to_string(),
-                    )),
-                },
-            );
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: mysql,
-                    run_id: mysql_run_id,
-                    outcome: Ok(0),
-                },
-            );
+            state.route_now(Action::MetadataLoaded {
+                run_id: postgres_run_id,
+                outcome: Err(DbOperationError::ConnectionFailed(
+                    "stale postgres".to_string(),
+                )),
+            });
+            report_probe_success(&mut state, mysql, mysql_run_id);
 
             assert_eq!(
                 state.session.active_database_type(),
@@ -1587,31 +1413,11 @@ mod tests {
             };
             let _ = switch_connection(&mut state, postgres);
 
-            let mysql = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-c"),
-                name: "mysql-c".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/c?ssl-mode=PREFERRED",
-                    Some("c"),
-                ),
-            };
+            let mysql = mysql_target_with_preferred_ssl("c");
             let mysql_effects = switch_connection(&mut state, mysql.clone());
-            let mysql_run_id = mysql_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let mysql_run_id = mysql_probe_id(&mysql_effects).unwrap();
 
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: mysql,
-                    run_id: mysql_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
-                },
-            );
+            report_probe_refusal(&mut state, mysql, mysql_run_id);
 
             assert!(state.session.connection_state().is_not_connected());
             assert!(matches!(
@@ -1636,31 +1442,11 @@ mod tests {
             let _ = state.session.begin_reload();
             assert!(state.session.is_reloading());
 
-            let mysql = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-c"),
-                name: "mysql-c".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/c?ssl-mode=PREFERRED",
-                    Some("c"),
-                ),
-            };
+            let mysql = mysql_target_with_preferred_ssl("c");
             let mysql_effects = switch_connection(&mut state, mysql.clone());
-            let mysql_run_id = mysql_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let mysql_run_id = mysql_probe_id(&mysql_effects).unwrap();
 
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: mysql,
-                    run_id: mysql_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
-                },
-            );
+            report_probe_refusal(&mut state, mysql, mysql_run_id);
 
             assert!(state.session.connection_state().is_connected());
             assert!(!state.session.is_reloading());
@@ -1669,14 +1455,7 @@ mod tests {
         #[test]
         fn mysql_probe_failure_ends_loading_without_clearing_selection() {
             let mut state = AppState::new("test".to_string());
-            let first = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-a"),
-                name: "mysql-a".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/a?ssl-mode=PREFERRED",
-                    Some("a"),
-                ),
-            };
+            let first = mysql_target_with_preferred_ssl("a");
             state
                 .session
                 .activate_connection(&first.id, &first.name, &first.endpoint);
@@ -1688,31 +1467,11 @@ mod tests {
                 .select_table("public", "users", &mut state.query);
             let detail_run_id = state.session.begin_table_detail_run();
 
-            let second = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-b"),
-                name: "mysql-b".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/b?ssl-mode=PREFERRED",
-                    Some("b"),
-                ),
-            };
+            let second = mysql_target_with_preferred_ssl("b");
             let effects = switch_connection(&mut state, second.clone());
-            let probe_run_id = effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let probe_run_id = mysql_probe_id(&effects).unwrap();
 
-            let retry_effects = reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: second,
-                    run_id: probe_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
-                },
-            );
+            let retry_effects = report_probe_refusal(&mut state, second, probe_run_id);
 
             assert!(state.session.connection_state().is_connected());
             assert_eq!(state.session.selected_table_key(), Some("public.users"));
@@ -1749,14 +1508,7 @@ mod tests {
         #[test]
         fn mysql_probe_failure_preserves_loaded_inspector_result_and_cancels_query() {
             let mut state = AppState::new("test".to_string());
-            let first = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-a"),
-                name: "mysql-a".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/a?ssl-mode=PREFERRED",
-                    Some("a"),
-                ),
-            };
+            let first = mysql_target_with_preferred_ssl("a");
             state
                 .session
                 .activate_connection(&first.id, &first.name, &first.endpoint);
@@ -1769,45 +1521,19 @@ mod tests {
             assert!(state.session.set_table_detail(detail, generation));
             state
                 .query
-                .set_current_result(Arc::new(QueryResult::success(
-                    "SELECT * FROM users".to_string(),
-                    vec!["id".to_string()],
-                    vec![vec!["1".to_string()]],
-                    10,
-                    QuerySource::Preview,
-                )));
+                .set_current_result(preview_row("SELECT * FROM users", [("id", "1")], 10));
             state.query.pagination.reset_for_table("public", "users");
             state.query.pagination.set_page_result(2, false);
             let query_run_id = state.query.begin_running(std::time::Instant::now());
 
-            let second = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-b"),
-                name: "mysql-b".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/b?ssl-mode=PREFERRED",
-                    Some("b"),
-                ),
-            };
+            let second = mysql_target_with_preferred_ssl("b");
             let effects = switch_connection(&mut state, second.clone());
-            let probe_run_id = effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let probe_run_id = mysql_probe_id(&effects).unwrap();
             assert!(matches!(effects.first(), Some(Effect::CancelTrackedTasks)));
             assert!(!state.query.is_running());
             assert!(!state.query.is_current_run(query_run_id));
 
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: second,
-                    run_id: probe_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
-                },
-            );
+            report_probe_refusal(&mut state, second, probe_run_id);
 
             assert!(state.session.connection_state().is_connected());
             assert_eq!(state.session.selected_table_key(), Some("public.users"));
@@ -1824,41 +1550,14 @@ mod tests {
         #[test]
         fn stale_mysql_probe_completion_is_ignored_after_switch() {
             let mut state = AppState::new("test".to_string());
-            let first = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-a"),
-                name: "mysql-a".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/a?ssl-mode=PREFERRED",
-                    Some("a"),
-                ),
-            };
-            let second = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-b"),
-                name: "mysql-b".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/b?ssl-mode=PREFERRED",
-                    Some("b"),
-                ),
-            };
+            let first = mysql_target_with_preferred_ssl("a");
+            let second = mysql_target_with_preferred_ssl("b");
 
             let first_effects = switch_connection(&mut state, first.clone());
-            let first_run_id = first_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let first_run_id = mysql_probe_id(&first_effects).unwrap();
             switch_connection(&mut state, second);
 
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: first,
-                    run_id: first_run_id,
-                    outcome: Ok(0),
-                },
-            );
+            report_probe_success(&mut state, first, first_run_id);
 
             assert_eq!(state.session.active_connection_id(), None);
             assert_eq!(state.session.endpoint(), None);
@@ -1867,41 +1566,18 @@ mod tests {
         #[test]
         fn stale_mysql_probe_failure_is_ignored_after_switch() {
             let mut state = AppState::new("test".to_string());
-            let first = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-a"),
-                name: "mysql-a".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/a?ssl-mode=PREFERRED",
-                    Some("a"),
-                ),
-            };
-            let second = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-b"),
-                name: "mysql-b".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/b?ssl-mode=PREFERRED",
-                    Some("b"),
-                ),
-            };
+            let first = mysql_target_with_preferred_ssl("a");
+            let second = mysql_target_with_preferred_ssl("b");
 
             let first_effects = switch_connection(&mut state, first.clone());
-            let first_run_id = first_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let first_run_id = mysql_probe_id(&first_effects).unwrap();
             switch_connection(&mut state, second);
 
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: first,
-                    run_id: first_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed("stale".to_string())),
-                },
-            );
+            state.route_now(Action::MySqlConnectionProbed {
+                target: first,
+                run_id: first_run_id,
+                outcome: Err(DbOperationError::ConnectionFailed("stale".to_string())),
+            });
 
             assert_eq!(state.modal.active_mode(), InputMode::Normal);
             assert!(state.connection_error.error_info().is_none());
@@ -1910,32 +1586,12 @@ mod tests {
         #[test]
         fn retry_after_mysql_switch_failure_reprobes_failed_target() {
             let mut state = AppState::new("test".to_string());
-            let target = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-b"),
-                name: "mysql-b".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/b?ssl-mode=PREFERRED",
-                    Some("b"),
-                ),
-            };
+            let target = mysql_target_with_preferred_ssl("b");
             let effects = switch_connection(&mut state, target.clone());
-            let first_run_id = effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let first_run_id = mysql_probe_id(&effects).unwrap();
 
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: target.clone(),
-                    run_id: first_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
-                },
-            );
-            let retry_effects = reduce(&mut state, &Action::RetryConnection);
+            report_probe_refusal(&mut state, target.clone(), first_run_id);
+            let retry_effects = state.route_now(Action::RetryConnection);
 
             let (retry_target, retry_run_id) = retry_effects
                 .iter()
@@ -1965,60 +1621,24 @@ mod tests {
                 .session
                 .set_connection_state(ConnectionState::Connected);
 
-            let failed_target = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-b"),
-                name: "mysql-b".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/b?ssl-mode=PREFERRED",
-                    Some("b"),
-                ),
-            };
+            let failed_target = mysql_target_with_preferred_ssl("b");
             let failed_effects = switch_connection(&mut state, failed_target.clone());
-            let failed_run_id = failed_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: failed_target,
-                    run_id: failed_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
-                },
-            );
+            let failed_run_id = mysql_probe_id(&failed_effects).unwrap();
+            report_probe_refusal(&mut state, failed_target, failed_run_id);
 
-            let retry_target = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-c"),
-                name: "mysql-c".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/c?ssl-mode=PREFERRED",
-                    Some("c"),
-                ),
-            };
+            let retry_target = mysql_target_with_preferred_ssl("c");
             let retry_effects = switch_connection(&mut state, retry_target.clone());
-            let retry_run_id = retry_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let retry_run_id = mysql_probe_id(&retry_effects).unwrap();
             assert!(state.connection_error.error_info().is_none());
 
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: retry_target.clone(),
-                    run_id: retry_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed(
-                        "refused again".to_string(),
-                    )),
-                },
-            );
-            let retry_effects = reduce(&mut state, &Action::RetryConnection);
+            state.route_now(Action::MySqlConnectionProbed {
+                target: retry_target.clone(),
+                run_id: retry_run_id,
+                outcome: Err(DbOperationError::ConnectionFailed(
+                    "refused again".to_string(),
+                )),
+            });
+            let retry_effects = state.route_now(Action::RetryConnection);
             let actual_target = retry_effects
                 .iter()
                 .find_map(|effect| match effect {
@@ -2048,52 +1668,23 @@ mod tests {
                 .set_metadata(Some(Arc::new(DatabaseMetadata::new("a".to_string()))));
             state.session.set_metadata_state(MetadataState::Loaded);
 
-            let mysql = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-b"),
-                name: "mysql-b".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/b?ssl-mode=PREFERRED",
-                    Some("b"),
-                ),
-            };
+            let mysql = mysql_target_with_preferred_ssl("b");
             let effects = switch_connection(&mut state, mysql.clone());
-            let first_run_id = effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: mysql.clone(),
-                    run_id: first_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
-                },
-            );
+            let first_run_id = mysql_probe_id(&effects).unwrap();
+            report_probe_refusal(&mut state, mysql.clone(), first_run_id);
 
-            let retry_effects = reduce(&mut state, &Action::RetryConnection);
+            let retry_effects = state.route_now(Action::RetryConnection);
             assert!(state.session.connection_state().is_connected());
             assert_eq!(state.session.metadata_state(), &MetadataState::Loaded);
-            let retry_run_id = retry_effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
+            let retry_run_id = mysql_probe_id(&retry_effects).unwrap();
 
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: mysql,
-                    run_id: retry_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed(
-                        "refused again".to_string(),
-                    )),
-                },
-            );
+            state.route_now(Action::MySqlConnectionProbed {
+                target: mysql,
+                run_id: retry_run_id,
+                outcome: Err(DbOperationError::ConnectionFailed(
+                    "refused again".to_string(),
+                )),
+            });
 
             assert_eq!(
                 state.session.endpoint(),
@@ -2118,36 +1709,12 @@ mod tests {
                 .session
                 .set_connection_state(ConnectionState::Connected);
 
-            let mysql = ConnectionTarget {
-                id: ConnectionId::from_string("mysql-b"),
-                name: "mysql-b".to_string(),
-                endpoint: endpoint::mysql(
-                    "mysql://user@localhost:3306/b?ssl-mode=PREFERRED",
-                    Some("b"),
-                ),
-            };
+            let mysql = mysql_target_with_preferred_ssl("b");
             let effects = switch_connection(&mut state, mysql.clone());
-            let mysql_run_id = effects
-                .iter()
-                .find_map(|effect| match effect {
-                    Effect::ProbeMySqlConnection { run_id, .. } => Some(*run_id),
-                    _ => None,
-                })
-                .unwrap();
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target: mysql,
-                    run_id: mysql_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
-                },
-            );
+            let mysql_run_id = mysql_probe_id(&effects).unwrap();
+            report_probe_refusal(&mut state, mysql, mysql_run_id);
 
-            let reload_effects = reduce_app(
-                &mut state,
-                Action::ReloadMetadata,
-                std::time::Instant::now(),
-            );
+            let reload_effects = state.reduce_now(Action::ReloadMetadata);
 
             assert!(reload_effects.is_empty());
             assert_eq!(
@@ -2218,17 +1785,14 @@ mod tests {
                 &target.endpoint,
             );
 
-            reduce(
-                &mut state,
-                &Action::MySqlConnectionProbed {
-                    target,
-                    run_id,
-                    outcome: Err(DbOperationError::ConnectionFailedWithKind {
-                        kind: ConnectionFailureKind::Auth,
-                        details: "ERROR 1045: Access denied for user 'user'".to_string(),
-                    }),
-                },
-            );
+            state.route_now(Action::MySqlConnectionProbed {
+                target,
+                run_id,
+                outcome: Err(DbOperationError::ConnectionFailedWithKind {
+                    kind: ConnectionFailureKind::Auth,
+                    details: "ERROR 1045: Access denied for user 'user'".to_string(),
+                }),
+            });
 
             assert!(!state.session.connection_state().is_connected());
             assert_eq!(state.session.connection_state(), ConnectionState::Failed);

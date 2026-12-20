@@ -537,11 +537,11 @@ fn validate_port(state: &mut ConnectionSetupState) {
 mod tests {
     use super::*;
     use crate::domain::Column;
-    use std::sync::Arc;
+    use crate::update::test_fixtures::{preview_row, typed_preview_row};
 
     use crate::domain::connection::ConnectionId;
     use crate::domain::connection::MySqlSslMode;
-    use crate::domain::{ColumnAttributes, DatabaseType, QuerySource, Table};
+    use crate::domain::{ColumnAttributes, DatabaseType, Table};
     use crate::test_support::endpoint;
     use rstest::rstest;
 
@@ -1045,15 +1045,11 @@ mod tests {
                 "test",
                 &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success(
-                    "SELECT * FROM users".to_string(),
-                    vec!["id".to_string(), "name".to_string()],
-                    vec![vec!["1".to_string(), "Alice".to_string()]],
-                    10,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(preview_row(
+                "SELECT * FROM users",
+                [("id", "1"), ("name", "Alice")],
+                10,
+            ));
             state.session.set_table_detail_raw(Some(Table {
                 schema: "main".to_string(),
                 name: "users".to_string(),
@@ -1115,15 +1111,14 @@ mod tests {
         #[test]
         fn sqlite_database_type_rejects_null_primary_key_value() {
             let mut state = sqlite_editable_state();
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    "SELECT * FROM users".to_string(),
-                    vec!["id".to_string(), "name".to_string()],
-                    vec![vec![QueryValue::Null, QueryValue::text("Alice")]],
-                    10,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "SELECT * FROM users",
+                [
+                    ("id", QueryValue::Null),
+                    ("name", QueryValue::text("Alice")),
+                ],
+                10,
+            ));
 
             let result = build_bulk_delete_preview(&state);
 
@@ -1155,34 +1150,6 @@ mod tests {
         }
 
         #[test]
-        fn text_matches_map_unicode_casefold_back_to_original_char_offset() {
-            let matches = find_text_matches("İx", "x");
-
-            assert_eq!(matches, vec![1]);
-        }
-
-        #[test]
-        fn text_matches_casefold_german_sharp_s() {
-            let matches = find_text_matches("Maße", "MASSE");
-
-            assert_eq!(matches, vec![0]);
-        }
-
-        #[test]
-        fn text_matches_do_not_duplicate_expanded_casefold_character() {
-            let matches = find_text_matches("Maße", "s");
-
-            assert_eq!(matches, vec![2]);
-        }
-
-        #[test]
-        fn text_matches_casefold_greek_final_sigma() {
-            let matches = find_text_matches("ὈΔΥΣΣΕΎΣ", "ὀδυσσεύς");
-
-            assert_eq!(matches, vec![0]);
-        }
-
-        #[test]
         fn text_matches_return_all_matches_within_single_line() {
             let matches = find_text_matches("theme theme", "theme");
 
@@ -1194,6 +1161,21 @@ mod tests {
             let matches = find_text_matches("aaaa", "aa");
 
             assert_eq!(matches, vec![0, 2]);
+        }
+
+        #[rstest::rstest]
+        #[case::expanded_prefix("İx", "x", 1)]
+        #[case::sharp_s("Maße", "MASSE", 0)]
+        #[case::one_hit_per_expansion("Maße", "s", 2)]
+        #[case::final_sigma("ὈΔΥΣΣΕΎΣ", "ὀδυσσεύς", 0)]
+        fn case_folding_returns_the_original_character_offset_once(
+            #[case] text: &str,
+            #[case] query: &str,
+            #[case] offset: usize,
+        ) {
+            let matches = find_text_matches(text, query);
+
+            assert_eq!(matches, vec![offset]);
         }
     }
 }

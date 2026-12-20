@@ -205,12 +205,10 @@ mod tests {
     use crate::domain::Column;
     use crate::domain::ColumnAttributes;
     use crate::test_support;
-    use crate::test_support::endpoint;
-    use crate::update::test_fixtures;
+    use crate::update::test_fixtures::{self, TestActions, preview_row, typed_preview_row};
 
     use super::*;
     use crate::cmd::effect::Effect;
-    use crate::domain::connection::ConnectionId;
     use crate::domain::{QueryResult, QuerySource, Table};
     use crate::model::shared::flash_timer::FlashId;
     use crate::update::action::CopyTarget;
@@ -220,7 +218,7 @@ mod tests {
     use crate::update::action::TextKillDirection;
     use crate::update::action::{Action, ModalKind};
     use crate::update::reducer::route;
-    use crate::update::test_fixtures::edit_text;
+
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -249,13 +247,7 @@ mod tests {
         test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
         state
             .query
-            .set_current_result(Arc::new(QueryResult::success(
-                String::new(),
-                vec!["id".to_string(), "settings".to_string()],
-                vec![vec!["1".to_string(), cell_value.to_string()]],
-                1,
-                QuerySource::Preview,
-            )));
+            .set_current_result(preview_row("", [("id", "1"), ("settings", cell_value)], 1));
         state.query.pagination.reset_for_table("public", "users");
         state.session.set_table_detail_raw(Some(json_table()));
         state.result_interaction.activate_cell(0, 1);
@@ -304,11 +296,7 @@ mod tests {
     }
 
     fn open_detail(state: &mut AppState) {
-        route(
-            state,
-            Action::OpenModal(ModalKind::JsonDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::OpenModal(ModalKind::JsonDetail));
     }
 
     fn cursor_position(content: &str, cursor: usize) -> (usize, usize) {
@@ -343,11 +331,7 @@ mod tests {
         fn opens_on_mysql_json_documents(#[case] cell_value: &str) {
             let mut state = state_with_mysql_json_value(cell_value);
 
-            route(
-                &mut state,
-                Action::OpenModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            open_detail(&mut state);
 
             assert!(state.json_detail.is_active());
             assert_eq!(state.input_mode(), InputMode::JsonDetail);
@@ -357,21 +341,16 @@ mod tests {
         #[test]
         fn mysql_json_sql_null_does_not_open_detail() {
             let mut state = state_with_mysql_json_value("");
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    String::new(),
-                    vec!["id".to_string(), "settings".to_string()],
-                    vec![vec![QueryValue::text("1"), QueryValue::Null]],
-                    1,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "",
+                [
+                    ("id", QueryValue::text("1")),
+                    ("settings", QueryValue::Null),
+                ],
+                1,
+            ));
 
-            route(
-                &mut state,
-                Action::OpenModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            open_detail(&mut state);
 
             assert!(!state.json_detail.is_active());
             assert_eq!(state.messages.last_error(), None);
@@ -382,11 +361,7 @@ mod tests {
             let mut state = state_with_json_cell();
             state.result_interaction.move_cell(0);
 
-            route(
-                &mut state,
-                Action::OpenModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            open_detail(&mut state);
 
             assert!(!state.json_detail.is_active());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -395,17 +370,9 @@ mod tests {
         #[test]
         fn blocked_on_sqlite_json_column() {
             let mut state = state_with_json_cell();
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
+            test_fixtures::activate_fixed_sqlite(&mut state);
 
-            route(
-                &mut state,
-                Action::OpenModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            open_detail(&mut state);
 
             assert!(!state.json_detail.is_active());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -416,19 +383,9 @@ mod tests {
             let mut state = state_with_json_cell();
             state
                 .query
-                .set_current_result(Arc::new(QueryResult::success(
-                    String::new(),
-                    vec!["id".to_string(), "settings".to_string()],
-                    vec![vec!["1".to_string(), String::new()]],
-                    1,
-                    QuerySource::Preview,
-                )));
+                .set_current_result(preview_row("", [("id", "1"), ("settings", "")], 1));
 
-            route(
-                &mut state,
-                Action::OpenModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            open_detail(&mut state);
 
             assert!(!state.json_detail.is_active());
         }
@@ -436,21 +393,16 @@ mod tests {
         #[test]
         fn blocked_on_typed_null_cell() {
             let mut state = state_with_json_cell();
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    String::new(),
-                    vec!["id".to_string(), "settings".to_string()],
-                    vec![vec![QueryValue::text("1"), QueryValue::Null]],
-                    1,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "",
+                [
+                    ("id", QueryValue::text("1")),
+                    ("settings", QueryValue::Null),
+                ],
+                1,
+            ));
 
-            route(
-                &mut state,
-                Action::OpenModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            open_detail(&mut state);
 
             assert!(!state.json_detail.is_active());
             assert_eq!(state.messages.last_error, None);
@@ -469,11 +421,7 @@ mod tests {
                     QuerySource::Adhoc,
                 )));
 
-            route(
-                &mut state,
-                Action::OpenModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            open_detail(&mut state);
 
             assert!(!state.json_detail.is_active());
         }
@@ -483,11 +431,7 @@ mod tests {
             let mut state = state_with_json_cell();
             state.session.set_table_detail_raw(None);
 
-            route(
-                &mut state,
-                Action::OpenModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            open_detail(&mut state);
 
             assert!(!state.json_detail.is_active());
         }
@@ -499,18 +443,10 @@ mod tests {
         #[test]
         fn close_clears_state() {
             let mut state = state_with_json_cell();
-            route(
-                &mut state,
-                Action::OpenModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            open_detail(&mut state);
             assert!(state.json_detail.is_active());
 
-            route(
-                &mut state,
-                Action::CloseModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            state.route_now(Action::CloseModal(ModalKind::JsonDetail));
 
             assert!(!state.json_detail.is_active());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -529,7 +465,7 @@ mod tests {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
 
-            route(&mut state, Action::JsonEnterEdit, Instant::now());
+            state.route_now(Action::JsonEnterEdit);
 
             assert_eq!(state.input_mode(), InputMode::JsonEdit);
         }
@@ -559,25 +495,17 @@ mod tests {
         fn enter_edit_preserves_cursor_from_normal_mode() {
             let mut state = state_with_json_value(r#"{"items":["admin","writer"]}"#);
             open_detail(&mut state);
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::JsonEdit,
-                    direction: CursorMove::Down,
-                },
-                Instant::now(),
-            );
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::JsonEdit,
-                    direction: CursorMove::Right,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextMoveCursor {
+                target: InputTarget::JsonEdit,
+                direction: CursorMove::Down,
+            });
+            state.route_now(Action::TextMoveCursor {
+                target: InputTarget::JsonEdit,
+                direction: CursorMove::Right,
+            });
             let expected = state.json_detail.editor().cursor();
 
-            route(&mut state, Action::JsonEnterEdit, Instant::now());
+            state.route_now(Action::JsonEnterEdit);
 
             assert_eq!(state.json_detail.editor().cursor(), expected);
         }
@@ -591,7 +519,7 @@ mod tests {
                 .editor_mut()
                 .set_content_with_cursor("abc\ndef".to_string(), 1);
 
-            route(&mut state, Action::JsonAppendInsert, Instant::now());
+            state.route_now(Action::JsonAppendInsert);
 
             assert_eq!(state.input_mode(), InputMode::JsonEdit);
             assert_eq!(state.json_detail.editor().cursor_to_position(), (0, 3));
@@ -617,7 +545,7 @@ mod tests {
             }));
             open_detail(&mut state);
 
-            route(&mut state, action, Instant::now());
+            state.route_now(action);
 
             assert_eq!(state.input_mode(), InputMode::JsonDetail);
             assert!(!state.json_detail.search().is_active());
@@ -633,22 +561,14 @@ mod tests {
             state.ui.json_detail_editor_visible_rows = 2;
             open_detail(&mut state);
 
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::JsonEdit,
-                    direction: CursorMove::Down,
-                },
-                Instant::now(),
-            );
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::JsonEdit,
-                    direction: CursorMove::Down,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextMoveCursor {
+                target: InputTarget::JsonEdit,
+                direction: CursorMove::Down,
+            });
+            state.route_now(Action::TextMoveCursor {
+                target: InputTarget::JsonEdit,
+                direction: CursorMove::Down,
+            });
 
             assert_eq!(state.json_detail.editor().scroll_row(), 1);
         }
@@ -672,14 +592,10 @@ mod tests {
                 .editor_mut()
                 .set_content_with_cursor("line1\nline2\nline3\nline4".to_string(), 0);
 
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::JsonEdit,
-                    direction: movement,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextMoveCursor {
+                target: InputTarget::JsonEdit,
+                direction: movement,
+            });
 
             assert_eq!(
                 state.json_detail.editor().cursor_to_position().0,
@@ -695,14 +611,10 @@ mod tests {
             state.json_detail.enter_edit();
             state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::G);
 
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::JsonEdit,
-                    direction: CursorMove::Right,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextMoveCursor {
+                target: InputTarget::JsonEdit,
+                direction: CursorMove::Right,
+            });
 
             assert_eq!(state.ui.key_sequence.pending_prefix(), None);
         }
@@ -716,7 +628,7 @@ mod tests {
             state.session.enable_read_only();
             let cursor_before = state.json_detail.editor().cursor();
 
-            route(&mut state, action, Instant::now());
+            state.route_now(action);
 
             assert_eq!(state.input_mode(), InputMode::JsonDetail);
             assert_eq!(state.json_detail.editor().cursor(), cursor_before);
@@ -727,9 +639,9 @@ mod tests {
         fn exit_edit_returns_to_viewing_mode() {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
-            route(&mut state, Action::JsonEnterEdit, Instant::now());
+            state.route_now(Action::JsonEnterEdit);
 
-            route(&mut state, Action::JsonExitEdit, Instant::now());
+            state.route_now(Action::JsonExitEdit);
 
             assert_eq!(state.input_mode(), InputMode::JsonDetail);
             assert!(!state.json_detail.search().is_active());
@@ -740,14 +652,14 @@ mod tests {
         fn reenter_edit_with_pending_changes_preserves_existing_cursor() {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
-            route(&mut state, Action::JsonEnterEdit, Instant::now());
+            state.route_now(Action::JsonEnterEdit);
             state
                 .json_detail
                 .editor_mut()
                 .set_content_with_cursor(r#"{"theme":"light","count":5}"#.to_string(), 7);
-            route(&mut state, Action::JsonExitEdit, Instant::now());
+            state.route_now(Action::JsonExitEdit);
 
-            route(&mut state, Action::JsonEnterEdit, Instant::now());
+            state.route_now(Action::JsonEnterEdit);
 
             assert_eq!(state.json_detail.editor().cursor(), 7);
         }
@@ -756,18 +668,14 @@ mod tests {
         fn close_after_edit_with_valid_changes_stores_draft() {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
-            route(&mut state, Action::JsonEnterEdit, Instant::now());
+            state.route_now(Action::JsonEnterEdit);
             state
                 .json_detail
                 .editor_mut()
                 .set_content(r#"{"theme":"light","count":5}"#.to_string());
-            route(&mut state, Action::JsonExitEdit, Instant::now());
+            state.route_now(Action::JsonExitEdit);
 
-            route(
-                &mut state,
-                Action::CloseModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            state.route_now(Action::CloseModal(ModalKind::JsonDetail));
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(!state.json_detail.is_active());
@@ -778,14 +686,10 @@ mod tests {
         fn close_after_edit_without_changes_no_draft() {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
-            route(&mut state, Action::JsonEnterEdit, Instant::now());
-            route(&mut state, Action::JsonExitEdit, Instant::now());
+            state.route_now(Action::JsonEnterEdit);
+            state.route_now(Action::JsonExitEdit);
 
-            route(
-                &mut state,
-                Action::CloseModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            state.route_now(Action::CloseModal(ModalKind::JsonDetail));
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(!state.result_interaction.cell_edit().has_pending_draft());
@@ -798,11 +702,7 @@ mod tests {
         #[test]
         fn copies_all_text_to_clipboard() {
             let mut state = state_with_json_cell();
-            route(
-                &mut state,
-                Action::OpenModal(ModalKind::JsonDetail),
-                Instant::now(),
-            );
+            open_detail(&mut state);
 
             let now = Instant::now();
             let effects = route(
@@ -828,19 +728,28 @@ mod tests {
     mod search {
         use super::*;
 
+        fn search(state: &mut AppState, step: SearchStep) {
+            state.route_now(Action::DetailSearch {
+                target: DetailTarget::JsonDetail,
+                step,
+            });
+        }
+
+        fn type_search(state: &mut AppState, text: &str) {
+            for ch in text.chars() {
+                state.route_now(Action::TextInput {
+                    target: InputTarget::JsonSearch,
+                    ch,
+                });
+            }
+        }
+
         #[test]
         fn enter_search_activates_search_mode() {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
 
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::JsonDetail,
-                    step: SearchStep::Enter,
-                },
-                Instant::now(),
-            );
+            search(&mut state, SearchStep::Enter);
 
             assert!(state.json_detail.search().is_active());
         }
@@ -849,23 +758,9 @@ mod tests {
         fn exit_search_deactivates_search_mode() {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::JsonDetail,
-                    step: SearchStep::Enter,
-                },
-                Instant::now(),
-            );
+            search(&mut state, SearchStep::Enter);
 
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::JsonDetail,
-                    step: SearchStep::Exit,
-                },
-                Instant::now(),
-            );
+            search(&mut state, SearchStep::Exit);
 
             assert!(!state.json_detail.search().is_active());
         }
@@ -874,40 +769,16 @@ mod tests {
         fn submit_deactivates_and_preserves_matches() {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::JsonDetail,
-                    step: SearchStep::Enter,
-                },
-                Instant::now(),
-            );
+            search(&mut state, SearchStep::Enter);
 
-            for ch in "theme".chars() {
-                edit_text(
-                    &mut state,
-                    &Action::TextInput {
-                        target: InputTarget::JsonSearch,
-                        ch,
-                    },
-                    Instant::now(),
-                );
-            }
+            type_search(&mut state, "theme");
             let match_count = state.json_detail.search().matches().len();
             assert!(match_count > 0, "should find at least one match");
 
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::JsonDetail,
-                    step: SearchStep::Submit,
-                },
-                Instant::now(),
-            );
+            search(&mut state, SearchStep::Submit);
 
             assert!(!state.json_detail.search().is_active());
             let expected_cursor = state.json_detail.search().matches()[0];
-            assert!(!state.json_detail.search().is_active());
             assert_eq!(state.json_detail.editor().cursor(), expected_cursor);
             assert_eq!(
                 state.json_detail.editor().cursor_to_position(),
@@ -919,27 +790,11 @@ mod tests {
         fn text_input_updates_search_matches_case_insensitively() {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::JsonDetail,
-                    step: SearchStep::Enter,
-                },
-                Instant::now(),
-            );
+            search(&mut state, SearchStep::Enter);
 
             assert!(state.json_detail.search().matches().is_empty());
 
-            for ch in "THEME".chars() {
-                edit_text(
-                    &mut state,
-                    &Action::TextInput {
-                        target: InputTarget::JsonSearch,
-                        ch,
-                    },
-                    Instant::now(),
-                );
-            }
+            type_search(&mut state, "THEME");
 
             assert!(
                 !state.json_detail.search().matches().is_empty(),
@@ -951,40 +806,16 @@ mod tests {
         fn kill_then_yank_restores_search_query_and_matches() {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::JsonDetail,
-                    step: SearchStep::Enter,
-                },
-                Instant::now(),
-            );
+            search(&mut state, SearchStep::Enter);
 
-            for ch in "theme".chars() {
-                edit_text(
-                    &mut state,
-                    &Action::TextInput {
-                        target: InputTarget::JsonSearch,
-                        ch,
-                    },
-                    Instant::now(),
-                );
-            }
-            edit_text(
-                &mut state,
-                &Action::TextKill {
-                    target: InputTarget::JsonSearch,
-                    direction: TextKillDirection::ToLineStart,
-                },
-                Instant::now(),
-            );
-            edit_text(
-                &mut state,
-                &Action::TextYank {
-                    target: InputTarget::JsonSearch,
-                },
-                Instant::now(),
-            );
+            type_search(&mut state, "theme");
+            state.route_now(Action::TextKill {
+                target: InputTarget::JsonSearch,
+                direction: TextKillDirection::ToLineStart,
+            });
+            state.route_now(Action::TextYank {
+                target: InputTarget::JsonSearch,
+            });
 
             assert_eq!(state.json_detail.search().input().content(), "theme");
             assert!(!state.json_detail.search().matches().is_empty());
@@ -994,25 +825,9 @@ mod tests {
         fn next_cycles_through_matches_and_moves_cursor() {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::JsonDetail,
-                    step: SearchStep::Enter,
-                },
-                Instant::now(),
-            );
+            search(&mut state, SearchStep::Enter);
 
-            for ch in "t".chars() {
-                edit_text(
-                    &mut state,
-                    &Action::TextInput {
-                        target: InputTarget::JsonSearch,
-                        ch,
-                    },
-                    Instant::now(),
-                );
-            }
+            type_search(&mut state, "t");
             let match_count = state.json_detail.search().matches().len();
             assert!(
                 match_count > 1,
@@ -1020,14 +835,7 @@ mod tests {
             );
             assert_eq!(state.json_detail.search().current_match(), 0);
 
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::JsonDetail,
-                    step: SearchStep::Next,
-                },
-                Instant::now(),
-            );
+            search(&mut state, SearchStep::Next);
 
             assert_eq!(state.json_detail.search().current_match(), 1);
             let expected_cursor = state.json_detail.search().matches()[1];
@@ -1042,38 +850,15 @@ mod tests {
         fn prev_wraps_to_last_match_and_moves_cursor() {
             let mut state = state_with_json_cell();
             open_detail(&mut state);
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::JsonDetail,
-                    step: SearchStep::Enter,
-                },
-                Instant::now(),
-            );
+            search(&mut state, SearchStep::Enter);
 
-            for ch in "t".chars() {
-                edit_text(
-                    &mut state,
-                    &Action::TextInput {
-                        target: InputTarget::JsonSearch,
-                        ch,
-                    },
-                    Instant::now(),
-                );
-            }
+            type_search(&mut state, "t");
             let match_count = state.json_detail.search().matches().len();
             assert!(
                 match_count > 1,
                 "test precondition: need 2+ matches for wrap test, got {match_count}"
             );
-            route(
-                &mut state,
-                Action::DetailSearch {
-                    target: DetailTarget::JsonDetail,
-                    step: SearchStep::Prev,
-                },
-                Instant::now(),
-            );
+            search(&mut state, SearchStep::Prev);
 
             assert_eq!(state.json_detail.search().current_match(), match_count - 1);
             let expected_cursor = state.json_detail.search().matches()[match_count - 1];
@@ -1253,11 +1038,7 @@ mod tests {
         #[test]
         fn mysql_json_edit_uses_explicit_hidden_row_identity() {
             let mut state = state_with_hidden_primary_key_json_value();
-            state.session.activate_connection(
-                &ConnectionId::from_string("mysql-test"),
-                "mysql",
-                &endpoint::mysql("mysql://localhost/test", None),
-            );
+            test_fixtures::activate_fixed_mysql(&mut state);
             let mut detail = state.session.table_detail().cloned().expect("table detail");
             detail.columns[1].data_type = "json".to_string();
             state.session.set_table_detail_raw(Some(detail));

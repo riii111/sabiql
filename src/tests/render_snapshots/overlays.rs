@@ -4,7 +4,6 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Cell;
 use ratatui::style::Modifier;
-use sabiql_app::model::app_state::AppState;
 use sabiql_app::model::shared::settings::KeymapPreset;
 use sabiql_app::model::shared::text_input::TextEdit;
 use sabiql_app::model::sql_editor::modal::ConfirmationNotice;
@@ -34,8 +33,7 @@ fn sql_batch_confirmation_shows_numbered_reason_and_one_copy_of_the_query() {
         .editor_mut_for_input()
         .set_content("SELECT 1; DELETE FROM users".to_string());
     reduce(&mut state, Action::SqlModalSubmit, test_instant());
-    let mut terminal = create_test_terminal();
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
     assert!(output.contains("Statement 2: No WHERE clause: all rows will be deleted."));
     assert_eq!(output.matches("SELECT 1; DELETE FROM users").count(), 1);
 }
@@ -52,8 +50,7 @@ fn empty_sql_editor_does_not_advertise_insert_during_key_sequence() {
     let g = handle_event(InputEvent::Key(KeyCombo::plain(Key::Char('g'))), &state);
     assert!(matches!(g, Action::BeginKeySequence(_)));
     reduce(&mut state, g, test_instant());
-    let mut terminal = create_test_terminal();
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
     assert!(!output.contains("Press i"));
     assert!(!output.contains("i/A:Insert"));
     assert!(matches!(
@@ -90,58 +87,23 @@ fn sql_modal_completion_popup_with_scroll() {
         .set_content("SELECT ".to_string());
     state.sql_modal.enter_editing();
 
-    let candidates = vec![
-        CompletionCandidate {
-            text: "users".into(),
-            kind: CompletionKind::Table,
-            score: 100,
-        },
-        CompletionCandidate {
-            text: "posts".into(),
-            kind: CompletionKind::Table,
-            score: 90,
-        },
-        CompletionCandidate {
-            text: "comments".into(),
-            kind: CompletionKind::Table,
-            score: 80,
-        },
-        CompletionCandidate {
-            text: "id".into(),
-            kind: CompletionKind::Column,
-            score: 70,
-        },
-        CompletionCandidate {
-            text: "name".into(),
-            kind: CompletionKind::Column,
-            score: 60,
-        },
-        CompletionCandidate {
-            text: "email".into(),
-            kind: CompletionKind::Column,
-            score: 50,
-        },
-        CompletionCandidate {
-            text: "created_at".into(),
-            kind: CompletionKind::Column,
-            score: 40,
-        },
-        CompletionCandidate {
-            text: "updated_at".into(),
-            kind: CompletionKind::Column,
-            score: 30,
-        },
-        CompletionCandidate {
-            text: "COUNT".into(),
-            kind: CompletionKind::Keyword,
-            score: 20,
-        },
-        CompletionCandidate {
-            text: "DISTINCT".into(),
-            kind: CompletionKind::Keyword,
-            score: 10,
-        },
-    ];
+    let candidates = [
+        ("users", CompletionKind::Table, 100),
+        ("posts", CompletionKind::Table, 90),
+        ("comments", CompletionKind::Table, 80),
+        ("id", CompletionKind::Column, 70),
+        ("name", CompletionKind::Column, 60),
+        ("email", CompletionKind::Column, 50),
+        ("created_at", CompletionKind::Column, 40),
+        ("updated_at", CompletionKind::Column, 30),
+        ("COUNT", CompletionKind::Keyword, 20),
+        ("DISTINCT", CompletionKind::Keyword, 10),
+    ]
+    .map(|(text, kind, score)| CompletionCandidate {
+        text: text.into(),
+        kind,
+        score,
+    });
     state
         .sql_modal
         .apply_completion_update(&candidates, 7, true);
@@ -154,122 +116,68 @@ fn sql_modal_completion_popup_with_scroll() {
     insta::assert_snapshot!(output);
 }
 
-#[test]
-fn sql_modal_unknown_effect_acknowledge() {
+fn render_sql_confirmation(sql: &str, reason: ConfirmationReason, analyze: bool) -> String {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
-
     state.modal.set_mode(InputMode::SqlModal);
     state
         .sql_modal
         .editor_mut_for_input()
-        .set_content("DO $$ BEGIN DELETE FROM users; END $$".to_string());
+        .set_content(sql.to_string());
     begin_sql_confirmation(
         &mut state,
         ConfirmationNotice {
-            reason: ConfirmationReason::UnknownEffect,
+            reason,
             executes_analyze: false,
         },
-        false,
+        analyze,
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    default_modal(&mut state)
+}
+
+#[test]
+fn sql_modal_unknown_effect_acknowledge() {
+    let output = render_sql_confirmation(
+        "DO $$ BEGIN DELETE FROM users; END $$",
+        ConfirmationReason::UnknownEffect,
+        false,
+    );
 
     insta::assert_snapshot!(output);
 }
 
 #[test]
 fn sql_modal_drop_table_confirmation() {
-    let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
-
-    state.modal.set_mode(InputMode::SqlModal);
-    state
-        .sql_modal
-        .editor_mut_for_input()
-        .set_content("DROP TABLE a, b".to_string());
-    begin_sql_confirmation(
-        &mut state,
-        ConfirmationNotice {
-            reason: ConfirmationReason::DropTable,
-            executes_analyze: false,
-        },
-        false,
-    );
-
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = render_sql_confirmation("DROP TABLE a, b", ConfirmationReason::DropTable, false);
 
     insta::assert_snapshot!(output);
 }
 
 #[test]
 fn sql_modal_non_atomic_transaction_acknowledge() {
-    let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
-
-    state.modal.set_mode(InputMode::SqlModal);
-    state
-        .sql_modal
-        .editor_mut_for_input()
-        .set_content("PRAGMA foreign_keys = OFF; CREATE TABLE users(id INTEGER)".to_string());
-    begin_sql_confirmation(
-        &mut state,
-        ConfirmationNotice {
-            reason: ConfirmationReason::NonAtomic,
-            executes_analyze: false,
-        },
+    let output = render_sql_confirmation(
+        "PRAGMA foreign_keys = OFF; CREATE TABLE users(id INTEGER)",
+        ConfirmationReason::NonAtomic,
         false,
     );
-
-    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
 
 #[test]
 fn sql_modal_analyze_unknown_effect_acknowledge() {
-    let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
-
-    state.modal.set_mode(InputMode::SqlModal);
-    state
-        .sql_modal
-        .editor_mut_for_input()
-        .set_content("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE".to_string());
-    begin_sql_confirmation(
-        &mut state,
-        ConfirmationNotice {
-            reason: ConfirmationReason::UnknownEffect,
-            executes_analyze: false,
-        },
+    let output = render_sql_confirmation(
+        "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE",
+        ConfirmationReason::UnknownEffect,
         true,
     );
-
-    let output = render_modal_to_string(&mut terminal, &mut state);
 
     insta::assert_snapshot!(output);
 }
 
 #[test]
 fn sql_modal_analyze_read_only_acknowledge() {
-    let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
-
-    state.modal.set_mode(InputMode::SqlModal);
-    state
-        .sql_modal
-        .editor_mut_for_input()
-        .set_content("SELECT * FROM users".to_string());
-    begin_sql_confirmation(
-        &mut state,
-        ConfirmationNotice {
-            reason: ConfirmationReason::Analyze,
-            executes_analyze: false,
-        },
-        true,
-    );
-
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = render_sql_confirmation("SELECT * FROM users", ConfirmationReason::Analyze, true);
 
     insta::assert_snapshot!(output);
 }
@@ -277,7 +185,6 @@ fn sql_modal_analyze_read_only_acknowledge() {
 #[test]
 fn sql_modal_ide_editing() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state
@@ -287,7 +194,7 @@ fn sql_modal_ide_editing() {
     state.sql_modal.enter_editing();
     state.settings.load_keymap_preset(KeymapPreset::Ide);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -295,7 +202,6 @@ fn sql_modal_ide_editing() {
 #[test]
 fn sql_modal_ide_normal() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.settings.load_keymap_preset(KeymapPreset::Ide);
     state.modal.set_mode(InputMode::SqlModal);
@@ -305,7 +211,7 @@ fn sql_modal_ide_normal() {
         .set_content("SELECT 1".to_string());
     state.sql_modal.enter_normal();
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -313,7 +219,6 @@ fn sql_modal_ide_normal() {
 #[test]
 fn sql_modal_success_select() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state
@@ -339,7 +244,7 @@ fn sql_modal_success_select() {
             QuerySource::Adhoc,
         )));
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -347,7 +252,6 @@ fn sql_modal_success_select() {
 #[test]
 fn sql_modal_success_with_mysql_diagnostics() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state
@@ -387,7 +291,7 @@ fn sql_modal_success_with_mysql_diagnostics() {
         }]),
     ));
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -395,7 +299,6 @@ fn sql_modal_success_with_mysql_diagnostics() {
 #[test]
 fn sql_modal_success_dml_with_command_tag() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state
@@ -421,7 +324,7 @@ fn sql_modal_success_dml_with_command_tag() {
         .with_command_tag(CommandTag::Delete(3)),
     ));
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -429,7 +332,6 @@ fn sql_modal_success_dml_with_command_tag() {
 #[test]
 fn sql_modal_success_ddl_create_table() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state
@@ -453,7 +355,7 @@ fn sql_modal_success_ddl_create_table() {
         .with_command_tag(CommandTag::Create("TABLE".to_string())),
     ));
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -461,7 +363,6 @@ fn sql_modal_success_ddl_create_table() {
 #[test]
 fn sql_modal_error_with_message() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state
@@ -473,7 +374,7 @@ fn sql_modal_error_with_message() {
             .to_string(),
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -481,7 +382,6 @@ fn sql_modal_error_with_message() {
 #[test]
 fn sql_modal_explain_analyze_shows_execution_and_write_effect() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
     state.modal.set_mode(InputMode::SqlModal);
     state
         .sql_modal
@@ -496,7 +396,7 @@ fn sql_modal_explain_analyze_shows_execution_and_write_effect() {
         false,
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     assert_eq!(
         output
@@ -510,7 +410,6 @@ fn sql_modal_explain_analyze_shows_execution_and_write_effect() {
 #[test]
 fn sql_modal_explain_options_describe_possible_execution() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
     state.modal.set_mode(InputMode::SqlModal);
     begin_sql_confirmation(
         &mut state,
@@ -521,7 +420,7 @@ fn sql_modal_explain_options_describe_possible_execution() {
         false,
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     assert!(output.contains("If ANALYZE is enabled, the statement executes and may change data."));
     assert!(!output.contains("all rows will be deleted"));
@@ -530,11 +429,10 @@ fn sql_modal_explain_options_describe_possible_execution() {
 #[test]
 fn help_overlay() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::Help);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -565,12 +463,11 @@ fn help_overlay_filtered_current_result() {
 #[test]
 fn help_overlay_long_key_rows() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::Help);
     state.ui.help_mut().set_scroll_offset(58);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -594,11 +491,10 @@ fn help_overlay_narrow_horizontal_scroll() {
 #[test]
 fn command_palette_overlay() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     harness::open_command_palette(&mut state);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -606,12 +502,11 @@ fn command_palette_overlay() {
 #[test]
 fn settings_overlay() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     state.settings.open(state.ui.theme_id);
     state.modal.set_mode(InputMode::Settings);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -619,13 +514,12 @@ fn settings_overlay() {
 #[test]
 fn settings_overlay_keymap() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     state.settings.open(state.ui.theme_id);
     state.settings.switch_next_section();
     state.modal.set_mode(InputMode::Settings);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -685,12 +579,11 @@ fn er_failure_details_scroll_to_the_last_table() {
 #[test]
 fn table_picker_overlay() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::TablePicker);
     state.ui.table_picker_mut().insert_filter_str("user");
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -705,12 +598,11 @@ fn mysql_and_sqlite_table_pickers_show_unqualified_table_names() {
             let mut state = create_test_state();
             state.session.activate_connection(&ConnectionId::new(), "local", &endpoint);
             state.session.mark_connected(Arc::new(fixtures::sample_metadata()));
-            let mut terminal = create_test_terminal();
 
             state.modal.set_mode(InputMode::TablePicker);
             state.ui.table_picker_mut().insert_filter_str("user");
 
-            let output = render_modal_to_string(&mut terminal, &mut state);
+            let output = default_modal(&mut state);
             insta::assert_snapshot!(output);
         }
     }
@@ -719,12 +611,11 @@ fn mysql_and_sqlite_table_pickers_show_unqualified_table_names() {
 #[test]
 fn command_line_input() {
     let mut state = postgres_connected_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::CommandLine);
     state.command_line_input.set_content("sql".to_string());
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -732,7 +623,6 @@ fn command_line_input() {
 #[test]
 fn query_history_picker_with_entries() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::QueryHistoryPicker);
     state.query_history_picker.replace_entries(&[
@@ -762,7 +652,7 @@ fn query_history_picker_with_entries() {
         ),
     ]);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -871,11 +761,10 @@ fn query_history_with_entries(queries: &[&str]) -> AppState {
 #[test]
 fn query_history_picker_empty() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::QueryHistoryPicker);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -883,7 +772,6 @@ fn query_history_picker_empty() {
 #[test]
 fn query_history_picker_filter_mode() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::QueryHistoryPicker);
     state.query_history_picker.replace_entries(&[
@@ -906,7 +794,7 @@ fn query_history_picker_filter_mode() {
     ]);
     state.query_history_picker.insert_filter_str("user");
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -914,12 +802,11 @@ fn query_history_picker_filter_mode() {
 #[test]
 fn sql_modal_plan_tab_placeholder() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state.sql_modal.set_active_tab(SqlModalTab::Plan);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -927,7 +814,6 @@ fn sql_modal_plan_tab_placeholder() {
 #[test]
 fn sql_modal_plan_tab_with_plan_text() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state.sql_modal.set_active_tab(SqlModalTab::Plan);
@@ -939,7 +825,7 @@ fn sql_modal_plan_tab_with_plan_text() {
         POSTGRES_PLAN_QUERY,
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -950,7 +836,6 @@ fn scrolled_explain_plan_fills_the_last_row_above_the_status_bar() {
     use sabiql_app::update::reducer::reduce;
 
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
     state.modal.set_mode(InputMode::SqlModal);
     state.sql_modal.set_active_tab(SqlModalTab::Plan);
     let plan = (0..100)
@@ -974,7 +859,7 @@ fn scrolled_explain_plan_fills_the_last_row_above_the_status_bar() {
         },
         test_instant(),
     );
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
     let body: Vec<_> = output
         .lines()
         .skip_while(|line| !line.contains("plan row"))
@@ -989,7 +874,6 @@ fn scrolled_explain_plan_fills_the_last_row_above_the_status_bar() {
 #[test]
 fn sql_modal_plan_tab_with_error() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state.sql_modal.set_active_tab(SqlModalTab::Plan);
@@ -997,7 +881,7 @@ fn sql_modal_plan_tab_with_error() {
         .explain
         .set_error("ERROR: relation \"nonexistent\" does not exist".to_string());
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -1005,12 +889,11 @@ fn sql_modal_plan_tab_with_error() {
 #[test]
 fn sql_modal_compare_tab_empty() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state.sql_modal.set_active_tab(SqlModalTab::Compare);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -1018,7 +901,6 @@ fn sql_modal_compare_tab_empty() {
 #[test]
 fn sql_modal_compare_tab_right_only() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state.explain.set_plan(
@@ -1032,7 +914,7 @@ fn sql_modal_compare_tab_right_only() {
     // Only right slot populated (first EXPLAIN), no left yet
     state.sql_modal.set_active_tab(SqlModalTab::Compare);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -1040,7 +922,6 @@ fn sql_modal_compare_tab_right_only() {
 #[test]
 fn sql_modal_compare_tab_with_verdict() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     // First EXPLAIN with high cost
@@ -1061,7 +942,7 @@ fn sql_modal_compare_tab_with_verdict() {
     );
     state.sql_modal.set_active_tab(SqlModalTab::Compare);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -1069,7 +950,6 @@ fn sql_modal_compare_tab_with_verdict() {
 #[test]
 fn sql_modal_compare_tab_unavailable() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     // First EXPLAIN with unparseable text
@@ -1090,7 +970,7 @@ fn sql_modal_compare_tab_unavailable() {
     );
     state.sql_modal.set_active_tab(SqlModalTab::Compare);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -1219,12 +1099,11 @@ fn scroll_compare(state: &mut AppState, direction: ScrollDirection) {
 #[test]
 fn sql_modal_normal_initial() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     // Normal mode is the default — empty editor with placeholder
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -1245,11 +1124,10 @@ fn sqlite_connected_state() -> AppState {
 #[test]
 fn sqlite_sql_modal_omits_compare_tab() {
     let mut state = sqlite_connected_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -1257,7 +1135,6 @@ fn sqlite_sql_modal_omits_compare_tab() {
 #[test]
 fn sqlite_sql_modal_plan_tab_labels_query_plan() {
     let mut state = sqlite_connected_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::SqlModal);
     state.sql_modal.set_active_tab(SqlModalTab::Plan);
@@ -1269,14 +1146,13 @@ fn sqlite_sql_modal_plan_tab_labels_query_plan() {
         "DELETE FROM users WHERE name = 'alice'",
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
 
 fn render_plan_tab(database_type: DatabaseType, dsn: &str, plan: &str, is_analyze: bool) -> String {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
     state.session.activate_connection(
         &ConnectionId::from_string("plan-test"),
         "app",
@@ -1292,7 +1168,7 @@ fn render_plan_tab(database_type: DatabaseType, dsn: &str, plan: &str, is_analyz
         "SELECT * FROM users",
     );
 
-    render_to_string(&mut terminal, &mut state)
+    default_screen(&mut state)
 }
 
 const MYSQL_ANALYZE_PLAN: &str =
@@ -1341,12 +1217,11 @@ fn postgres_sql_modal_plan_tab_omits_actual_metrics_for_analyze() {
 #[test]
 fn sqlite_diagnostics_overlay_loading() {
     let mut state = sqlite_connected_state();
-    let mut terminal = create_test_terminal();
 
     state.sqlite_diagnostics.begin_core_fetch();
     state.modal.set_mode(InputMode::SqliteDiagnostics);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -1354,7 +1229,6 @@ fn sqlite_diagnostics_overlay_loading() {
 #[test]
 fn sqlite_diagnostics_overlay_loaded() {
     let mut state = sqlite_connected_state();
-    let mut terminal = create_test_terminal();
 
     let run_id = state.sqlite_diagnostics.begin_core_fetch();
     state
@@ -1362,7 +1236,7 @@ fn sqlite_diagnostics_overlay_loaded() {
         .set_core_loaded(run_id, baseline_sqlite_diagnostics_snapshot());
     state.modal.set_mode(InputMode::SqliteDiagnostics);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -1370,7 +1244,6 @@ fn sqlite_diagnostics_overlay_loaded() {
 #[test]
 fn sqlite_diagnostics_overlay_partial_failure() {
     let mut state = sqlite_connected_state();
-    let mut terminal = create_test_terminal();
 
     let run_id = state.sqlite_diagnostics.begin_core_fetch();
     let mut snapshot = baseline_sqlite_diagnostics_snapshot();
@@ -1382,7 +1255,7 @@ fn sqlite_diagnostics_overlay_partial_failure() {
     state.sqlite_diagnostics.set_core_loaded(run_id, snapshot);
     state.modal.set_mode(InputMode::SqliteDiagnostics);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -1390,7 +1263,6 @@ fn sqlite_diagnostics_overlay_partial_failure() {
 #[test]
 fn sqlite_diagnostics_overlay_quick_check_pending() {
     let mut state = sqlite_connected_state();
-    let mut terminal = create_test_terminal();
 
     let run_id = state.sqlite_diagnostics.begin_core_fetch();
     state
@@ -1399,7 +1271,7 @@ fn sqlite_diagnostics_overlay_quick_check_pending() {
     state.sqlite_diagnostics.begin_quick_check();
     state.modal.set_mode(InputMode::SqliteDiagnostics);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -1407,7 +1279,6 @@ fn sqlite_diagnostics_overlay_quick_check_pending() {
 #[test]
 fn sqlite_diagnostics_overlay_quick_check_not_run() {
     let mut state = sqlite_connected_state();
-    let mut terminal = create_test_terminal();
 
     let run_id = state.sqlite_diagnostics.begin_core_fetch();
     let mut snapshot = baseline_sqlite_diagnostics_snapshot();
@@ -1415,7 +1286,7 @@ fn sqlite_diagnostics_overlay_quick_check_not_run() {
     state.sqlite_diagnostics.set_core_loaded(run_id, snapshot);
     state.modal.set_mode(InputMode::SqliteDiagnostics);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }

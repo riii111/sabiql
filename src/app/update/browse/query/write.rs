@@ -378,10 +378,8 @@ mod tests {
     use super::*;
     use crate::cmd::effect::Effect;
     use crate::test_support;
-    use crate::test_support::endpoint;
-    use crate::update::test_fixtures;
+    use crate::update::test_fixtures::{self, TestActions, typed_preview_row};
 
-    use crate::domain::connection::ConnectionId;
     use crate::domain::{ColumnAttributes, DiagnosticLevel, QueryResult, QuerySource, QueryValue};
     use crate::model::browse::query_execution::{
         DeleteRefreshTarget, PREVIEW_PAGE_SIZE, PostDeleteRowSelection,
@@ -392,7 +390,7 @@ mod tests {
     use crate::ports::outbound::DbOperationError;
     use crate::update::action::Action;
     use crate::update::browse::query::tests::*;
-    use crate::update::reducer::route;
+
     use rstest::rstest;
     use std::sync::Arc;
 
@@ -448,15 +446,14 @@ mod tests {
             let original_text = original.display_value();
             let mut state = AppState::new("test_project".to_string());
             test_fixtures::activate_mysql_connection(&mut state, "mysql://localhost/test");
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    "SELECT * FROM users".to_string(),
-                    vec!["id".to_string(), "name".to_string()],
-                    vec![vec![QueryValue::SqlLiteral("1".to_string()), original]],
-                    10,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "SELECT * FROM users",
+                [
+                    ("id", QueryValue::SqlLiteral("1".to_string())),
+                    ("name", original),
+                ],
+                10,
+            ));
             let mut detail = users_table_detail();
             detail.columns[1].data_type = data_type.to_string();
             state.session.set_table_detail_raw(Some(detail));
@@ -471,8 +468,35 @@ mod tests {
             state
         }
 
+        fn sqlite_score_edit(data_type: &str, original: &str, draft: &str) -> AppState {
+            let mut state = AppState::new("test_project".to_string());
+            test_fixtures::activate_fixed_sqlite(&mut state);
+            state.query.set_current_result(typed_preview_row(
+                "SELECT id, score FROM users",
+                [
+                    ("id", QueryValue::SqlLiteral("1".to_string())),
+                    ("score", QueryValue::SqlLiteral(original.to_string())),
+                ],
+                10,
+            ));
+            let mut detail = users_table_detail();
+            detail.schema = "main".to_string();
+            detail.columns[1].name = "score".to_string();
+            detail.columns[1].data_type = data_type.to_string();
+            state.session.set_table_detail_raw(Some(detail));
+            state.query.pagination.reset_for_table("main", "users");
+            state.modal.set_mode(InputMode::CellEdit);
+            state
+                .result_interaction
+                .begin_cell_edit(0, 1, original.to_string());
+            state
+                .result_interaction
+                .replace_cell_edit_draft(draft.to_string());
+            state
+        }
+
         fn submit_write_preview(state: &mut AppState) -> WritePreview {
-            let effects = route(state, Action::SubmitCellEditWrite, Instant::now());
+            let effects = state.route_now(Action::SubmitCellEditWrite);
             assert!(effects.is_empty());
             state
                 .result_interaction
@@ -486,7 +510,7 @@ mod tests {
             let mut state = create_test_state();
             state.modal.set_mode(InputMode::Normal);
 
-            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            let effects = state.route_now(Action::SubmitCellEditWrite);
             assert!(effects.is_empty());
             assert_eq!(
                 state.messages.last_error.as_deref(),
@@ -497,16 +521,12 @@ mod tests {
         #[test]
         fn sqlite_table_without_primary_key_cannot_open_update_preview() {
             let mut state = editable_state();
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
+            test_fixtures::activate_fixed_sqlite(&mut state);
             let mut detail = state.session.table_detail().cloned().expect("table detail");
             detail.primary_key = None;
             state.session.set_table_detail_raw(Some(detail));
 
-            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            let effects = state.route_now(Action::SubmitCellEditWrite);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -520,7 +540,7 @@ mod tests {
             let mut state = editable_state();
             let _ = state.query.begin_running(Instant::now());
 
-            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            let effects = state.route_now(Action::SubmitCellEditWrite);
             assert!(effects.is_empty());
             assert_eq!(
                 state.messages.last_error.as_deref(),
@@ -536,7 +556,7 @@ mod tests {
                 state.session.set_table_detail_raw(Some(detail));
             }
 
-            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            let effects = state.route_now(Action::SubmitCellEditWrite);
             assert!(effects.is_empty());
             assert_eq!(
                 state.messages.last_error.as_deref(),
@@ -557,20 +577,16 @@ mod tests {
             #[case] expected_error: &str,
         ) {
             let mut state = editable_state();
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    String::new(),
-                    vec!["id".to_string(), "name".to_string()],
-                    vec![vec![QueryValue::text("1"), cell_value]],
-                    1,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "",
+                [("id", QueryValue::text("1")), ("name", cell_value)],
+                1,
+            ));
             state
                 .result_interaction
                 .begin_cell_edit(0, 1, draft.to_string());
 
-            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            let effects = state.route_now(Action::SubmitCellEditWrite);
 
             assert!(effects.is_empty());
             assert_eq!(state.messages.last_error.as_deref(), Some(expected_error));
@@ -585,7 +601,7 @@ mod tests {
                 state.session.set_table_detail_raw(Some(detail));
             }
 
-            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            let effects = state.route_now(Action::SubmitCellEditWrite);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -616,7 +632,7 @@ mod tests {
             for (data_type, original, draft) in cases {
                 let mut state = mysql_editable_state(data_type, original, draft);
 
-                let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+                let effects = state.route_now(Action::SubmitCellEditWrite);
 
                 assert!(effects.is_empty(), "{data_type} should not send SQL");
                 assert_eq!(
@@ -662,11 +678,7 @@ mod tests {
         #[test]
         fn sqlite_active_database_type_uses_sqlite_update_preview() {
             let mut state = editable_state();
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
+            test_fixtures::activate_fixed_sqlite(&mut state);
             let mut detail = users_table_detail();
             detail.schema = "main".to_string();
             state.session.set_table_detail_raw(Some(detail));
@@ -683,11 +695,7 @@ mod tests {
         #[test]
         fn sqlite_without_rowid_table_uses_primary_key_for_update_preview() {
             let mut state = editable_state();
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
+            test_fixtures::activate_fixed_sqlite(&mut state);
             let mut detail = users_table_detail();
             detail.schema = "main".to_string();
             detail.kind_info.without_rowid = true;
@@ -704,36 +712,7 @@ mod tests {
 
         #[test]
         fn sqlite_integer_cell_update_preview_uses_numeric_literal() {
-            let mut state = AppState::new("test_project".to_string());
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    "SELECT id, score FROM users".to_string(),
-                    vec!["id".to_string(), "score".to_string()],
-                    vec![vec![
-                        QueryValue::SqlLiteral("1".to_string()),
-                        QueryValue::SqlLiteral("42".to_string()),
-                    ]],
-                    10,
-                    QuerySource::Preview,
-                )));
-            let mut detail = users_table_detail();
-            detail.schema = "main".to_string();
-            detail.columns[1].data_type = "INTEGER".to_string();
-            state.session.set_table_detail_raw(Some(detail));
-            state.query.pagination.reset_for_table("main", "users");
-            state.modal.set_mode(InputMode::CellEdit);
-            state
-                .result_interaction
-                .begin_cell_edit(0, 1, "42".to_string());
-            state
-                .result_interaction
-                .replace_cell_edit_draft("7".to_string());
+            let mut state = sqlite_score_edit("INTEGER", "42", "7");
 
             let preview = submit_write_preview(&mut state);
 
@@ -744,26 +723,19 @@ mod tests {
         #[test]
         fn sqlite_text_cell_with_nul_keeps_raw_values_into_write_preview() {
             let mut state = AppState::new("test_project".to_string());
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    "SELECT id, message FROM logs".to_string(),
-                    vec!["id".to_string(), "message".to_string()],
-                    vec![vec![
-                        QueryValue::SqlLiteral("1".to_string()),
-                        QueryValue::text("a\0b"),
-                    ]],
-                    10,
-                    QuerySource::Preview,
-                )));
+            test_fixtures::activate_fixed_sqlite(&mut state);
+            state.query.set_current_result(typed_preview_row(
+                "SELECT id, message FROM logs",
+                [
+                    ("id", QueryValue::SqlLiteral("1".to_string())),
+                    ("message", QueryValue::text("a\0b")),
+                ],
+                10,
+            ));
             let mut detail = users_table_detail();
             detail.schema = "main".to_string();
             detail.name = "logs".to_string();
+            detail.columns[1].name = "message".to_string();
             state.session.set_table_detail_raw(Some(detail));
             state.query.pagination.reset_for_table("main", "logs");
             state.modal.set_mode(InputMode::CellEdit);
@@ -782,36 +754,7 @@ mod tests {
 
         #[test]
         fn sqlite_real_cell_integer_like_draft_keeps_real_literal() {
-            let mut state = AppState::new("test_project".to_string());
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    "SELECT id, score FROM users".to_string(),
-                    vec!["id".to_string(), "score".to_string()],
-                    vec![vec![
-                        QueryValue::SqlLiteral("1".to_string()),
-                        QueryValue::SqlLiteral("3.14".to_string()),
-                    ]],
-                    10,
-                    QuerySource::Preview,
-                )));
-            let mut detail = users_table_detail();
-            detail.schema = "main".to_string();
-            detail.columns[1].data_type = "REAL".to_string();
-            state.session.set_table_detail_raw(Some(detail));
-            state.query.pagination.reset_for_table("main", "users");
-            state.modal.set_mode(InputMode::CellEdit);
-            state
-                .result_interaction
-                .begin_cell_edit(0, 1, "3.14".to_string());
-            state
-                .result_interaction
-                .replace_cell_edit_draft("42".to_string());
+            let mut state = sqlite_score_edit("REAL", "3.14", "42");
 
             let preview = submit_write_preview(&mut state);
 
@@ -820,38 +763,9 @@ mod tests {
 
         #[test]
         fn sqlite_real_cell_rejects_non_finite_draft() {
-            let mut state = AppState::new("test_project".to_string());
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    "SELECT id, score FROM users".to_string(),
-                    vec!["id".to_string(), "score".to_string()],
-                    vec![vec![
-                        QueryValue::SqlLiteral("1".to_string()),
-                        QueryValue::SqlLiteral("3.14".to_string()),
-                    ]],
-                    10,
-                    QuerySource::Preview,
-                )));
-            let mut detail = users_table_detail();
-            detail.schema = "main".to_string();
-            detail.columns[1].data_type = "REAL".to_string();
-            state.session.set_table_detail_raw(Some(detail));
-            state.query.pagination.reset_for_table("main", "users");
-            state.modal.set_mode(InputMode::CellEdit);
-            state
-                .result_interaction
-                .begin_cell_edit(0, 1, "3.14".to_string());
-            state
-                .result_interaction
-                .replace_cell_edit_draft("1e999".to_string());
+            let mut state = sqlite_score_edit("REAL", "3.14", "1e999");
 
-            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            let effects = state.route_now(Action::SubmitCellEditWrite);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -863,24 +777,19 @@ mod tests {
         #[test]
         fn sqlite_update_rejects_null_primary_key_value() {
             let mut state = editable_state();
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
+            test_fixtures::activate_fixed_sqlite(&mut state);
             let mut detail = users_table_detail();
             detail.schema = "main".to_string();
             state.session.set_table_detail_raw(Some(detail));
             state.query.pagination.reset_for_table("main", "users");
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    String::new(),
-                    vec!["id".to_string(), "name".to_string()],
-                    vec![vec![QueryValue::Null, QueryValue::text("Alice")]],
-                    1,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "",
+                [
+                    ("id", QueryValue::Null),
+                    ("name", QueryValue::text("Alice")),
+                ],
+                1,
+            ));
             state
                 .result_interaction
                 .begin_cell_edit(0, 1, "Alice".to_string());
@@ -888,7 +797,7 @@ mod tests {
                 .result_interaction
                 .replace_cell_edit_draft("Bob".to_string());
 
-            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            let effects = state.route_now(Action::SubmitCellEditWrite);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -936,7 +845,7 @@ mod tests {
                 .result_interaction
                 .replace_cell_edit_draft(r#"{ "role": "admin" }"#.to_string());
 
-            let effects = route(&mut state, Action::SubmitCellEditWrite, Instant::now());
+            let effects = state.route_now(Action::SubmitCellEditWrite);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -1043,11 +952,7 @@ mod tests {
         #[test]
         fn sqlite_json_declared_type_preserves_string_diff_in_write_preview() {
             let mut state = editable_state_with_json();
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
+            test_fixtures::activate_fixed_sqlite(&mut state);
             let mut detail = json_table_detail();
             detail.schema = "main".to_string();
             state.session.set_table_detail_raw(Some(detail));
@@ -1091,11 +996,7 @@ mod tests {
         #[test]
         fn sqlite_text_json_column_preserves_string_diff() {
             let mut state = editable_state();
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
+            test_fixtures::activate_fixed_sqlite(&mut state);
             let mut detail = users_table_detail();
             detail.schema = "main".to_string();
             state.session.set_table_detail_raw(Some(detail));
@@ -1145,7 +1046,7 @@ mod tests {
             submit_write_preview(&mut state);
             state.result_interaction.clear_write_preview();
 
-            let effects = route(&mut state, Action::ConfirmDialogConfirm, Instant::now());
+            let effects = state.route_now(Action::ConfirmDialogConfirm);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -1160,7 +1061,7 @@ mod tests {
             state.query.pagination.set_page_result(2, false);
             let action = write_succeeded_action(&mut state, 1);
 
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(state.query.is_running());
@@ -1186,7 +1087,7 @@ mod tests {
             let mut state = editable_state();
             let action = write_succeeded_action(&mut state, affected_rows);
 
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert_eq!(effects.len(), 1);
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -1206,17 +1107,13 @@ mod tests {
             let mut state = mysql_editable_state("text", QueryValue::text("Alice"), "Bob");
             let run_id = begin_query_run(&mut state);
 
-            let effects = route(
-                &mut state,
-                Action::WriteExecuted {
-                    run_id,
-                    outcome: Ok(WriteOutcome {
-                        affected_rows: 0,
-                        diagnostics: Vec::new(),
-                    }),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::WriteExecuted {
+                run_id,
+                outcome: Ok(WriteOutcome {
+                    affected_rows: 0,
+                    diagnostics: Vec::new(),
+                }),
+            });
 
             assert_eq!(effects.len(), 1);
             assert_eq!(
@@ -1238,7 +1135,7 @@ mod tests {
                 }],
             );
 
-            route(&mut state, action, Instant::now());
+            state.route_now(action);
 
             assert_eq!(
                 state.messages.last_success.as_deref(),
@@ -1259,7 +1156,7 @@ mod tests {
                 },
             );
 
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(!state.result_interaction.cell_edit().is_active());
@@ -1289,7 +1186,7 @@ mod tests {
                 },
             );
 
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(!state.result_interaction.cell_edit().is_active());
@@ -1317,7 +1214,7 @@ mod tests {
                 DbOperationError::QueryFailed("before write".to_string()),
             );
 
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::CellEdit);
@@ -1332,17 +1229,13 @@ mod tests {
             let old_run_id = begin_query_run(&mut state);
             let _ = begin_query_run(&mut state);
 
-            let effects = route(
-                &mut state,
-                Action::WriteExecuted {
-                    run_id: old_run_id,
-                    outcome: Ok(WriteOutcome {
-                        affected_rows: 1,
-                        diagnostics: Vec::new(),
-                    }),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::WriteExecuted {
+                run_id: old_run_id,
+                outcome: Ok(WriteOutcome {
+                    affected_rows: 1,
+                    diagnostics: Vec::new(),
+                }),
+            });
 
             assert!(effects.is_empty());
             assert!(state.messages.last_success.is_none());
@@ -1366,14 +1259,10 @@ mod tests {
             let current_run_id = begin_query_run(&mut state);
             let input_mode = state.input_mode();
 
-            let effects = route(
-                &mut state,
-                Action::WriteExecuted {
-                    run_id: stale_run_id,
-                    outcome: Err(DbOperationError::QueryFailed("stale write".to_string())),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::WriteExecuted {
+                run_id: stale_run_id,
+                outcome: Err(DbOperationError::QueryFailed("stale write".to_string())),
+            });
 
             assert!(stale_run_id < current_run_id);
             assert!(effects.is_empty());
@@ -1453,7 +1342,7 @@ mod tests {
             state.result_interaction.set_write_preview(delete_preview());
             let action = write_succeeded_action(&mut state, 1);
 
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert_eq!(
@@ -1486,7 +1375,7 @@ mod tests {
             state.result_interaction.set_write_preview(delete_preview());
             let action = write_succeeded_action(&mut state, 0);
 
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert_eq!(
@@ -1507,7 +1396,7 @@ mod tests {
                 DbOperationError::QueryFailed("boom".to_string()),
             );
 
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -1537,7 +1426,7 @@ mod tests {
                 },
             );
 
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(state.result_interaction.staged_delete_rows().is_empty());
@@ -1558,7 +1447,7 @@ mod tests {
                 .set_post_delete_selection(PostDeleteRowSelection::Select(1000));
             let action = query_completed_action(&mut state, preview_result(3), 1, Some(0));
 
-            route(&mut state, action, Instant::now());
+            state.route_now(action);
 
             assert_eq!(state.result_interaction.selection().row(), Some(2));
             assert_eq!(
@@ -1577,7 +1466,7 @@ mod tests {
                 .set_post_delete_selection(PostDeleteRowSelection::Clear);
             let action = query_completed_action(&mut state, preview_result(2), 1, Some(0));
 
-            route(&mut state, action, Instant::now());
+            state.route_now(action);
 
             assert_eq!(state.result_interaction.selection().row(), None);
             assert_eq!(

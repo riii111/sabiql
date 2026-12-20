@@ -12,11 +12,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
     navigation.short = "Nav";
     navigation.description = "Select connection";
     navigation.surfaces = [HintSurface::Current, HintSurface::Connections].to_vec();
-    let button_surfaces = &[
-        HintSurface::Border,
-        HintSurface::Current,
-        HintSurface::Connections,
-    ];
+    let button_surfaces = HintSurface::BORDER_CONNECTIONS;
     vec![
         Row::new(
             vec![Binding::action(

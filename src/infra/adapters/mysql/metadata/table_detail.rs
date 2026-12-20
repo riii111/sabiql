@@ -26,8 +26,8 @@ use super::catalog::{
     MySqlColumnMetadata, MySqlTableMetadata, column_from_metadata, expect_columns, find_table,
     foreign_keys_from_metadata, mark_single_column_unique, metadata_shape_error,
     metadata_snapshot_from_result, optional_text, parse_boolean_flag, parse_foreign_key_metadata,
-    parse_optional_positive_i32, parse_positive_i32, parse_unique_column_metadata,
-    primary_key_names, required_text, selected_database,
+    parse_metadata_rows, parse_optional_positive_i32, parse_positive_i32,
+    parse_unique_column_metadata, primary_key_names, required_text, selected_database,
 };
 
 #[derive(Debug, Clone)]
@@ -373,72 +373,63 @@ fn parse_index_metadata_with_capabilities(
     capabilities: MySqlServerCapabilities,
 ) -> Result<Vec<MySqlIndexMetadata>, DbOperationError> {
     let expected_columns = index_result_columns(capabilities);
-    expect_columns(result, expected_columns)?;
-    result
-        .values
-        .iter()
-        .map(|row| {
-            if row.len() != expected_columns.len() {
-                return Err(metadata_shape_error("STATISTICS row"));
+    parse_metadata_rows(result, expected_columns, "STATISTICS row", |row| {
+        let column_name = optional_text(&row[4], "COLUMN_NAME")?;
+        let sub_part = parse_optional_positive_i32(&row[5], "SUB_PART")?;
+        let expression = if capabilities.supports_statistics_expression() {
+            optional_text(&row[6], "EXPRESSION")?
+        } else {
+            None
+        };
+        let collation_index = if capabilities.supports_statistics_expression() {
+            7
+        } else {
+            6
+        };
+        let descending = match optional_text(&row[collation_index], "COLLATION")? {
+            None => false,
+            Some(value) if value.eq_ignore_ascii_case("A") => false,
+            Some(value) if value.eq_ignore_ascii_case("D") => true,
+            Some(_) => {
+                return Err(DbOperationError::QueryFailed(
+                    "invalid MySQL metadata collation".to_string(),
+                ));
             }
-            let column_name = optional_text(&row[4], "COLUMN_NAME")?;
-            let sub_part = parse_optional_positive_i32(&row[5], "SUB_PART")?;
-            let expression = if capabilities.supports_statistics_expression() {
-                optional_text(&row[6], "EXPRESSION")?
-            } else {
-                None
-            };
-            let collation_index = if capabilities.supports_statistics_expression() {
-                7
-            } else {
-                6
-            };
-            let descending = match optional_text(&row[collation_index], "COLLATION")? {
-                None => false,
-                Some(value) if value.eq_ignore_ascii_case("A") => false,
-                Some(value) if value.eq_ignore_ascii_case("D") => true,
-                Some(_) => {
-                    return Err(DbOperationError::QueryFailed(
-                        "invalid MySQL metadata collation".to_string(),
-                    ));
-                }
-            };
-            let invisible = if capabilities.supports_statistics_visibility() {
-                !parse_boolean_flag(&row[collation_index + 1], "IS_VISIBLE")?
-            } else {
-                false
-            };
-            let (column_name, expression) = match (column_name, expression) {
-                (Some(column_name), None) => (column_name.to_string(), None),
-                (None, Some(expression)) => {
-                    let expression = expression.to_string();
-                    (expression.clone(), Some(expression))
-                }
-                (None, None) => {
-                    return Err(DbOperationError::QueryFailed(
-                        "MySQL metadata key part has neither COLUMN_NAME nor EXPRESSION"
-                            .to_string(),
-                    ));
-                }
-                (Some(_), Some(_)) => {
-                    return Err(DbOperationError::QueryFailed(
-                        "MySQL metadata key part has both COLUMN_NAME and EXPRESSION".to_string(),
-                    ));
-                }
-            };
-            Ok(MySqlIndexMetadata {
-                name: required_text(&row[0], "INDEX_NAME")?.to_string(),
-                non_unique: parse_boolean_flag(&row[1], "NON_UNIQUE")?,
-                index_type: required_text(&row[2], "INDEX_TYPE")?.to_string(),
-                ordinal_position: parse_positive_i32(&row[3], "SEQ_IN_INDEX")?,
-                column_name,
-                sub_part,
-                expression,
-                descending,
-                invisible,
-            })
+        };
+        let invisible = if capabilities.supports_statistics_visibility() {
+            !parse_boolean_flag(&row[collation_index + 1], "IS_VISIBLE")?
+        } else {
+            false
+        };
+        let (column_name, expression) = match (column_name, expression) {
+            (Some(column_name), None) => (column_name.to_string(), None),
+            (None, Some(expression)) => {
+                let expression = expression.to_string();
+                (expression.clone(), Some(expression))
+            }
+            (None, None) => {
+                return Err(DbOperationError::QueryFailed(
+                    "MySQL metadata key part has neither COLUMN_NAME nor EXPRESSION".to_string(),
+                ));
+            }
+            (Some(_), Some(_)) => {
+                return Err(DbOperationError::QueryFailed(
+                    "MySQL metadata key part has both COLUMN_NAME and EXPRESSION".to_string(),
+                ));
+            }
+        };
+        Ok(MySqlIndexMetadata {
+            name: required_text(&row[0], "INDEX_NAME")?.to_string(),
+            non_unique: parse_boolean_flag(&row[1], "NON_UNIQUE")?,
+            index_type: required_text(&row[2], "INDEX_TYPE")?.to_string(),
+            ordinal_position: parse_positive_i32(&row[3], "SEQ_IN_INDEX")?,
+            column_name,
+            sub_part,
+            expression,
+            descending,
+            invisible,
         })
-        .collect()
+    })
 }
 
 fn indexes_from_metadata(mut raw: Vec<MySqlIndexMetadata>) -> Vec<Index> {
@@ -1006,6 +997,39 @@ mod tests {
     use super::*;
     use crate::domain::{QueryValue, TableKind};
 
+    const INDEX_FIELDS: &[&str] = &[
+        "INDEX_NAME",
+        "NON_UNIQUE",
+        "INDEX_TYPE",
+        "SEQ_IN_INDEX",
+        "COLUMN_NAME",
+        "SUB_PART",
+        "EXPRESSION",
+        "COLLATION",
+        "IS_VISIBLE",
+    ];
+
+    fn index_column(
+        name: &str,
+        non_unique: &str,
+        kind: &str,
+        sequence: &str,
+        column: &str,
+        prefix: Option<&str>,
+    ) -> Vec<QueryValue> {
+        vec![
+            QueryValue::text(name),
+            QueryValue::text(non_unique),
+            QueryValue::text(kind),
+            QueryValue::text(sequence),
+            QueryValue::text(column),
+            prefix.map_or(QueryValue::Null, QueryValue::text),
+            QueryValue::Null,
+            QueryValue::Null,
+            QueryValue::text("YES"),
+        ]
+    }
+
     fn parse_index_metadata(
         result: &MySqlResultSet,
     ) -> Result<Vec<MySqlIndexMetadata>, DbOperationError> {
@@ -1039,51 +1063,11 @@ mod tests {
     #[test]
     fn groups_indexes_by_name_and_orders_columns_by_sequence() {
         let result = result(
-            &[
-                "INDEX_NAME",
-                "NON_UNIQUE",
-                "INDEX_TYPE",
-                "SEQ_IN_INDEX",
-                "COLUMN_NAME",
-                "SUB_PART",
-                "EXPRESSION",
-                "COLLATION",
-                "IS_VISIBLE",
-            ],
+            INDEX_FIELDS,
             vec![
-                vec![
-                    QueryValue::Text("PRIMARY".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("2".to_string()),
-                    QueryValue::Text("second_key".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("PRIMARY".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("first_key".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("search_index".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("FULLTEXT".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("body".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
+                index_column("PRIMARY", "0", "BTREE", "2", "second_key", None),
+                index_column("PRIMARY", "0", "BTREE", "1", "first_key", None),
+                index_column("search_index", "1", "FULLTEXT", "1", "body", None),
             ],
         );
 
@@ -1144,94 +1128,14 @@ mod tests {
         let result = result(
             INDEX_RESULT_COLUMNS,
             vec![
-                vec![
-                    QueryValue::Text("uq_email".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("email".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("uq_email_prefix".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("email".to_string()),
-                    QueryValue::Text("8".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("uq_prefix_pair".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("email".to_string()),
-                    QueryValue::Text("8".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("uq_prefix_pair".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("2".to_string()),
-                    QueryValue::Text("id".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("uq_pair".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("first_key".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("uq_pair".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("2".to_string()),
-                    QueryValue::Text("second_key".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("PRIMARY".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("id".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("idx_email".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("email".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
+                index_column("uq_email", "0", "BTREE", "1", "email", None),
+                index_column("uq_email_prefix", "0", "BTREE", "1", "email", Some("8")),
+                index_column("uq_prefix_pair", "0", "BTREE", "1", "email", Some("8")),
+                index_column("uq_prefix_pair", "0", "BTREE", "2", "id", None),
+                index_column("uq_pair", "0", "BTREE", "1", "first_key", None),
+                index_column("uq_pair", "0", "BTREE", "2", "second_key", None),
+                index_column("PRIMARY", "0", "BTREE", "1", "id", None),
+                index_column("idx_email", "1", "BTREE", "1", "email", None),
                 vec![
                     QueryValue::Text("uq_expression".to_string()),
                     QueryValue::Text("0".to_string()),
@@ -1264,29 +1168,9 @@ mod tests {
     #[test]
     fn parses_functional_and_mixed_indexes_in_key_part_order() {
         let result = result(
-            &[
-                "INDEX_NAME",
-                "NON_UNIQUE",
-                "INDEX_TYPE",
-                "SEQ_IN_INDEX",
-                "COLUMN_NAME",
-                "SUB_PART",
-                "EXPRESSION",
-                "COLLATION",
-                "IS_VISIBLE",
-            ],
+            INDEX_FIELDS,
             vec![
-                vec![
-                    QueryValue::Text("idx_mixed".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("2".to_string()),
-                    QueryValue::Text("sort_key".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
+                index_column("idx_mixed", "1", "BTREE", "2", "sort_key", None),
                 vec![
                     QueryValue::Text("idx_functional".to_string()),
                     QueryValue::Text("1".to_string()),
@@ -1344,17 +1228,7 @@ mod tests {
     #[test]
     fn rejects_index_key_part_without_column_or_expression() {
         let result = result(
-            &[
-                "INDEX_NAME",
-                "NON_UNIQUE",
-                "INDEX_TYPE",
-                "SEQ_IN_INDEX",
-                "COLUMN_NAME",
-                "SUB_PART",
-                "EXPRESSION",
-                "COLLATION",
-                "IS_VISIBLE",
-            ],
+            INDEX_FIELDS,
             vec![vec![
                 QueryValue::Text("idx_invalid".to_string()),
                 QueryValue::Text("1".to_string()),

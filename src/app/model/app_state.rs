@@ -1040,46 +1040,6 @@ mod tests {
         use super::*;
 
         #[test]
-        fn result_rows_follow_pane_height() {
-            let mut state = make_state();
-            state.ui.set_result_pane_height(10);
-
-            let visible = state.result_visible_rows();
-
-            assert_eq!(visible, 5);
-        }
-
-        #[test]
-        fn result_rows_clamp_small_heights() {
-            let mut state = make_state();
-            state.ui.set_result_pane_height(2);
-
-            let visible = state.result_visible_rows();
-
-            assert_eq!(visible, 0);
-        }
-
-        #[test]
-        fn result_rows_stay_zero_at_minimum() {
-            let mut state = make_state();
-            state.ui.set_result_pane_height(1);
-
-            let visible = state.result_visible_rows();
-
-            assert_eq!(visible, 0);
-        }
-
-        #[test]
-        fn result_rows_scale_with_height() {
-            let mut state = make_state();
-            state.ui.set_result_pane_height(50);
-
-            let visible = state.result_visible_rows();
-
-            assert_eq!(visible, 45);
-        }
-
-        #[test]
         fn row_detail_scroll_offset_clamps_on_resize() {
             let mut state = make_state();
             state.row_detail = RowDetailState::open(&["id".to_string()], &["1".to_string()]);
@@ -1153,6 +1113,23 @@ mod tests {
 
             assert_eq!(state.ui.inspector_viewport_plan.column_count, 2);
             assert_eq!(state.ui.inspector_pane_height, 30);
+        }
+
+        #[rstest::rstest]
+        #[case::standard(10, 5)]
+        #[case::below_chrome(2, 0)]
+        #[case::minimum(1, 0)]
+        #[case::tall(50, 45)]
+        fn result_rows_exclude_pane_chrome_and_clamp_at_zero(
+            #[case] height: u16,
+            #[case] expected: usize,
+        ) {
+            let mut state = make_state();
+            state.ui.set_result_pane_height(height);
+
+            let visible = state.result_visible_rows();
+
+            assert_eq!(visible, expected);
         }
     }
 
