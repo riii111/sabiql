@@ -22,6 +22,18 @@ pub struct Token {
     pub end: usize,
 }
 
+impl Token {
+    fn from_chars(chars: &[char], start: usize, classify: impl FnOnce(&str) -> TokenKind) -> Self {
+        let text: String = chars.iter().collect();
+        Self {
+            kind: classify(&text),
+            text,
+            start,
+            end: start + chars.len(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlSyntaxTokenKind {
     Keyword,
@@ -58,17 +70,50 @@ const MYSQL_INSERT_MODIFIERS: &[&str] = &["LOW_PRIORITY", "DELAYED", "HIGH_PRIOR
 const MYSQL_UPDATE_MODIFIERS: &[&str] = &["LOW_PRIORITY", "IGNORE"];
 const MYSQL_DELETE_MODIFIERS: &[&str] = &["LOW_PRIORITY", "QUICK", "IGNORE"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LexerState {
-    Normal,
-    InSingleQuote,
-    InDoubleQuoteIdentifier,
-    InDoubleQuoteString,
-    InBacktickIdentifier,
-    InDollarQuote,
-    InLineComment,
-    InBlockComment,
-    InEscapeString,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuoteEscape {
+    Doubled,
+    Backslash,
+    Both,
+}
+
+fn quoted_len(chars: &[char], escape: QuoteEscape) -> (usize, bool) {
+    let delimiter = chars[0];
+    let mut pos = 1;
+    while pos < chars.len() {
+        let ch = chars[pos];
+        pos += 1;
+        if ch == '\\' && escape != QuoteEscape::Doubled && pos < chars.len() {
+            pos += 1;
+        } else if ch == delimiter {
+            if escape != QuoteEscape::Backslash && chars.get(pos) == Some(&delimiter) {
+                pos += 1;
+            } else {
+                return (pos, true);
+            }
+        }
+    }
+    (pos, false)
+}
+
+fn dollar_string_len(chars: &[char]) -> Option<usize> {
+    let end = 1 + chars[1..]
+        .iter()
+        .take_while(|ch| ch.is_alphanumeric() || **ch == '_')
+        .count();
+    if chars.get(end) != Some(&'$') {
+        return None;
+    }
+    let tag = &chars[..=end];
+    let mut pos = tag.len();
+    while let Some(offset) = chars[pos..].iter().position(|&ch| ch == '$') {
+        pos += offset;
+        if chars[pos..].starts_with(tag) {
+            return Some(pos + tag.len());
+        }
+        pos += 1;
+    }
+    Some(chars.len())
 }
 
 pub struct SqlLexer {
@@ -103,56 +148,7 @@ impl SqlLexer {
         self.family.keywords().contains(&word)
     }
 
-    fn dash_dash_comment_requires_whitespace(&self) -> bool {
-        match self.family {
-            LexicalFamily::PostgreSql => false,
-            LexicalFamily::MySql => true,
-        }
-    }
-
-    fn hash_starts_comment(&self) -> bool {
-        match self.family {
-            LexicalFamily::PostgreSql => false,
-            LexicalFamily::MySql => true,
-        }
-    }
-
-    fn backtick_quotes_identifier(&self) -> bool {
-        match self.family {
-            LexicalFamily::PostgreSql => false,
-            LexicalFamily::MySql => true,
-        }
-    }
-
-    fn backslash_escapes_in_single_quotes(&self) -> bool {
-        match self.family {
-            LexicalFamily::PostgreSql => false,
-            LexicalFamily::MySql => true,
-        }
-    }
-
-    fn recognizes_index_hints(&self) -> bool {
-        match self.family {
-            LexicalFamily::PostgreSql => false,
-            LexicalFamily::MySql => true,
-        }
-    }
-
-    fn recognizes_statement_modifiers(&self) -> bool {
-        match self.family {
-            LexicalFamily::PostgreSql => false,
-            LexicalFamily::MySql => true,
-        }
-    }
-
-    fn recognizes_upsert_update(&self) -> bool {
-        match self.family {
-            LexicalFamily::PostgreSql => false,
-            LexicalFamily::MySql => true,
-        }
-    }
-
-    fn recognizes_partition_selection(&self) -> bool {
+    fn mysql_syntax(&self) -> bool {
         match self.family {
             LexicalFamily::PostgreSql => false,
             LexicalFamily::MySql => true,
@@ -160,404 +156,125 @@ impl SqlLexer {
     }
 
     pub fn tokenize(&self, text: &str, cursor_pos: usize) -> Vec<Token> {
-        let chars: Vec<char> = text.chars().collect();
-        let end_pos = cursor_pos.min(chars.len());
+        let chars: Vec<_> = text.chars().take(cursor_pos).collect();
         let mut tokens = Vec::new();
         let mut pos = 0;
-        let mut state = LexerState::Normal;
-        let mut token_start = 0;
-        let mut dollar_tag = String::new();
-
-        while pos < end_pos {
-            let c = chars[pos];
-
-            match state {
-                LexerState::Normal => {
-                    if c.is_whitespace() {
-                        while pos < end_pos && chars[pos].is_whitespace() {
-                            pos += 1;
-                        }
-                        continue;
-                    }
-
-                    // MySQL starts a -- comment only when followed by ASCII whitespace or EOF.
-                    if c == '-'
-                        && pos + 1 < end_pos
-                        && chars[pos + 1] == '-'
-                        && (!self.dash_dash_comment_requires_whitespace()
-                            || pos + 2 == end_pos
-                            || chars[pos + 2].is_ascii_whitespace())
-                    {
-                        token_start = pos;
-                        state = LexerState::InLineComment;
-                        pos += 2;
-                        continue;
-                    }
-
-                    // Block comment: /*
-                    if c == '/' && pos + 1 < end_pos && chars[pos + 1] == '*' {
-                        token_start = pos;
-                        state = LexerState::InBlockComment;
-                        pos += 2;
-                        continue;
-                    }
-
-                    if self.hash_starts_comment() && c == '#' {
-                        token_start = pos;
-                        state = LexerState::InLineComment;
-                        pos += 1;
-                        continue;
-                    }
-
-                    // Escape string: E'...'
-                    if (c == 'E' || c == 'e') && pos + 1 < end_pos && chars[pos + 1] == '\'' {
-                        token_start = pos;
-                        state = LexerState::InEscapeString;
-                        pos += 2;
-                        continue;
-                    }
-
-                    // Dollar-quoted string: $tag$...$tag$ or $$...$$
-                    if c == '$' {
-                        let tag_start = pos;
-                        pos += 1;
-                        let mut tag = String::new();
-                        while pos < end_pos && (chars[pos].is_alphanumeric() || chars[pos] == '_') {
-                            tag.push(chars[pos]);
-                            pos += 1;
-                        }
-                        if pos < end_pos && chars[pos] == '$' {
-                            pos += 1;
-                            token_start = tag_start;
-                            dollar_tag = tag;
-                            state = LexerState::InDollarQuote;
-                            continue;
-                        }
-                        // Not a valid dollar quote, treat as operator
-                        tokens.push(Token {
-                            kind: TokenKind::Operator("$".to_string()),
-                            text: "$".to_string(),
-                            start: tag_start,
-                            end: tag_start + 1,
-                        });
-                        // Reprocess characters after $
-                        pos = tag_start + 1;
-                        continue;
-                    }
-
-                    // Single-quoted string: '...'
-                    if c == '\'' {
-                        token_start = pos;
-                        state = LexerState::InSingleQuote;
-                        pos += 1;
-                        continue;
-                    }
-
-                    // MySQL treats double quotes as strings; PostgreSQL treats them as identifiers.
-                    if c == '"' {
-                        token_start = pos;
-                        state = match self.family {
-                            LexicalFamily::PostgreSql => LexerState::InDoubleQuoteIdentifier,
-                            LexicalFamily::MySql => LexerState::InDoubleQuoteString,
-                        };
-                        pos += 1;
-                        continue;
-                    }
-
-                    if self.backtick_quotes_identifier() && c == '`' {
-                        token_start = pos;
-                        state = LexerState::InBacktickIdentifier;
-                        pos += 1;
-                        continue;
-                    }
-
-                    // Cast operator: ::
-                    if c == ':' && pos + 1 < end_pos && chars[pos + 1] == ':' {
-                        tokens.push(Token {
-                            kind: TokenKind::Operator("::".to_string()),
-                            text: "::".to_string(),
-                            start: pos,
-                            end: pos + 2,
-                        });
-                        pos += 2;
-                        continue;
-                    }
-
-                    // Other operators
-                    if Self::is_operator_char(c) {
-                        let start = pos;
-                        let mut op = String::new();
-                        while pos < end_pos && Self::is_operator_char(chars[pos]) {
-                            op.push(chars[pos]);
-                            pos += 1;
-                        }
-                        tokens.push(Token {
-                            kind: TokenKind::Operator(op.clone()),
-                            text: op,
-                            start,
-                            end: pos,
-                        });
-                        continue;
-                    }
-
-                    // Punctuation: ( ) , ; . [ ]
-                    if Self::is_punctuation(c) {
-                        tokens.push(Token {
-                            kind: TokenKind::Punctuation(c),
-                            text: c.to_string(),
-                            start: pos,
-                            end: pos + 1,
-                        });
-                        pos += 1;
-                        continue;
-                    }
-
-                    // Number
-                    if c.is_ascii_digit() {
-                        let start = pos;
-                        while pos < end_pos && (chars[pos].is_ascii_digit() || chars[pos] == '.') {
-                            pos += 1;
-                        }
-                        tokens.push(Token {
-                            kind: TokenKind::Number,
-                            text: chars[start..pos].iter().collect(),
-                            start,
-                            end: pos,
-                        });
-                        continue;
-                    }
-
-                    // Identifier or keyword
-                    if c.is_alphabetic() || c == '_' {
-                        let start = pos;
-                        while pos < end_pos && (chars[pos].is_alphanumeric() || chars[pos] == '_') {
-                            pos += 1;
-                        }
-                        let text: String = chars[start..pos].iter().collect();
-                        let upper = text.to_uppercase();
-                        let kind = if self.is_keyword(&upper) {
-                            TokenKind::Keyword(upper)
-                        } else {
-                            TokenKind::Identifier(text.clone())
-                        };
-                        tokens.push(Token {
-                            kind,
-                            text,
-                            start,
-                            end: pos,
-                        });
-                        continue;
-                    }
-
-                    // Unknown character
-                    tokens.push(Token {
-                        kind: TokenKind::Unknown,
-                        text: c.to_string(),
-                        start: pos,
-                        end: pos + 1,
-                    });
-                    pos += 1;
-                }
-
-                LexerState::InSingleQuote => {
-                    if self.backslash_escapes_in_single_quotes() && c == '\\' && pos + 1 < end_pos {
-                        pos += 2;
-                        continue;
-                    }
-                    // Handle escaped single quotes: ''
-                    if c == '\'' {
-                        if pos + 1 < end_pos && chars[pos + 1] == '\'' {
-                            pos += 2;
-                            continue;
-                        }
-                        // End of string
-                        tokens.push(Token {
-                            kind: TokenKind::StringLiteral,
-                            text: chars[token_start..=pos].iter().collect(),
-                            start: token_start,
-                            end: pos + 1,
-                        });
-                        state = LexerState::Normal;
-                        pos += 1;
-                        continue;
-                    }
-                    pos += 1;
-                }
-
-                LexerState::InDoubleQuoteIdentifier => {
-                    // Handle escaped double quotes: ""
-                    if c == '"' {
-                        if pos + 1 < end_pos && chars[pos + 1] == '"' {
-                            pos += 2;
-                            continue;
-                        }
-                        // End of identifier
-                        let text: String = chars[token_start..=pos].iter().collect();
-                        tokens.push(Token {
-                            kind: TokenKind::Identifier(text.clone()),
-                            text,
-                            start: token_start,
-                            end: pos + 1,
-                        });
-                        state = LexerState::Normal;
-                        pos += 1;
-                        continue;
-                    }
-                    pos += 1;
-                }
-
-                LexerState::InDoubleQuoteString => {
-                    if c == '\\' && pos + 1 < end_pos {
-                        pos += 2;
-                        continue;
-                    }
-                    // Handle escaped double quotes: ""
-                    if c == '"' {
-                        if pos + 1 < end_pos && chars[pos + 1] == '"' {
-                            pos += 2;
-                            continue;
-                        }
-                        tokens.push(Token {
-                            kind: TokenKind::StringLiteral,
-                            text: chars[token_start..=pos].iter().collect(),
-                            start: token_start,
-                            end: pos + 1,
-                        });
-                        state = LexerState::Normal;
-                        pos += 1;
-                        continue;
-                    }
-                    pos += 1;
-                }
-
-                LexerState::InBacktickIdentifier => {
-                    if c == '`' {
-                        if pos + 1 < end_pos && chars[pos + 1] == '`' {
-                            pos += 2;
-                            continue;
-                        }
-                        let name: String = chars[token_start + 1..pos]
-                            .iter()
-                            .collect::<String>()
-                            .replace("``", "`");
-                        tokens.push(Token {
-                            kind: TokenKind::BacktickIdentifier(name),
-                            text: chars[token_start..=pos].iter().collect(),
-                            start: token_start,
-                            end: pos + 1,
-                        });
-                        state = LexerState::Normal;
-                        pos += 1;
-                        continue;
-                    }
-                    pos += 1;
-                }
-
-                LexerState::InDollarQuote => {
-                    // Look for closing $tag$
-                    if c == '$' {
-                        let tag_start = pos;
-                        pos += 1;
-                        let mut closing_tag = String::new();
-                        while pos < end_pos && (chars[pos].is_alphanumeric() || chars[pos] == '_') {
-                            closing_tag.push(chars[pos]);
-                            pos += 1;
-                        }
-                        if pos < end_pos && chars[pos] == '$' && closing_tag == dollar_tag {
-                            pos += 1;
-                            tokens.push(Token {
-                                kind: TokenKind::StringLiteral,
-                                text: chars[token_start..pos].iter().collect(),
-                                start: token_start,
-                                end: pos,
-                            });
-                            state = LexerState::Normal;
-                            dollar_tag.clear();
-                            continue;
-                        }
-                        // Not closing tag, continue in dollar quote
-                        pos = tag_start + 1;
-                        continue;
-                    }
-                    pos += 1;
-                }
-
-                LexerState::InLineComment => {
-                    if c == '\n' {
-                        tokens.push(Token {
-                            kind: TokenKind::Comment,
-                            text: chars[token_start..pos].iter().collect(),
-                            start: token_start,
-                            end: pos,
-                        });
-                        state = LexerState::Normal;
-                        // Don't consume newline, let Normal state handle it
-                        continue;
-                    }
-                    pos += 1;
-                }
-
-                LexerState::InBlockComment => {
-                    if c == '*' && pos + 1 < end_pos && chars[pos + 1] == '/' {
-                        pos += 2;
-                        tokens.push(Token {
-                            kind: TokenKind::Comment,
-                            text: chars[token_start..pos].iter().collect(),
-                            start: token_start,
-                            end: pos,
-                        });
-                        state = LexerState::Normal;
-                        continue;
-                    }
-                    pos += 1;
-                }
-
-                LexerState::InEscapeString => {
-                    // Handle backslash escapes in E'...'
-                    if c == '\\' && pos + 1 < end_pos {
-                        pos += 2;
-                        continue;
-                    }
-                    if c == '\'' {
-                        tokens.push(Token {
-                            kind: TokenKind::StringLiteral,
-                            text: chars[token_start..=pos].iter().collect(),
-                            start: token_start,
-                            end: pos + 1,
-                        });
-                        state = LexerState::Normal;
-                        pos += 1;
-                        continue;
-                    }
-                    pos += 1;
-                }
+        while pos < chars.len() {
+            if chars[pos].is_whitespace() {
+                pos += 1;
+                continue;
             }
+            let token = self.next_token(&chars[pos..], pos);
+            debug_assert!(token.end > pos, "SQL lexer stalled at character {pos}");
+            pos = token.end;
+            tokens.push(token);
         }
-
-        // Handle unterminated tokens at cursor position
-        if state != LexerState::Normal {
-            let text: String = chars[token_start..end_pos].iter().collect();
-            let kind = match state {
-                LexerState::InSingleQuote
-                | LexerState::InDoubleQuoteString
-                | LexerState::InDollarQuote
-                | LexerState::InEscapeString => TokenKind::StringLiteral,
-                LexerState::InDoubleQuoteIdentifier => TokenKind::Identifier(text.clone()),
-                LexerState::InBacktickIdentifier => {
-                    TokenKind::BacktickIdentifier(text[1..].to_string())
-                }
-                LexerState::InLineComment | LexerState::InBlockComment => TokenKind::Comment,
-                LexerState::Normal => unreachable!(),
-            };
-            tokens.push(Token {
-                kind,
-                text,
-                start: token_start,
-                end: end_pos,
-            });
-        }
-
         tokens
+    }
+
+    fn next_token(&self, chars: &[char], start: usize) -> Token {
+        let token = |len: usize, kind| Token::from_chars(&chars[..len], start, |_| kind);
+        let operator = |len: usize| {
+            Token::from_chars(&chars[..len], start, |text| {
+                TokenKind::Operator(text.to_owned())
+            })
+        };
+        let first = chars[0];
+        let second = chars.get(1).copied();
+        let mysql = self.mysql_syntax();
+        let line_comment = || {
+            let len = chars
+                .iter()
+                .position(|&ch| ch == '\n')
+                .unwrap_or(chars.len());
+            token(len, TokenKind::Comment)
+        };
+        match first {
+            '(' | ')' | ',' | ';' | '.' | '[' | ']' => Token {
+                kind: TokenKind::Punctuation(first),
+                text: first.to_string(),
+                start,
+                end: start + 1,
+            },
+            '#' if mysql => line_comment(),
+            // MySQL treats -- as a comment only before ASCII whitespace or the end of input.
+            '-' if second == Some('-')
+                && (!mysql || chars.get(2).is_none_or(char::is_ascii_whitespace)) =>
+            {
+                line_comment()
+            }
+            '/' if second == Some('*') => {
+                let len = chars[2..]
+                    .windows(2)
+                    .position(|pair| pair == ['*', '/'])
+                    .map_or(chars.len(), |at| at + 4);
+                token(len, TokenKind::Comment)
+            }
+            'E' | 'e' if second == Some('\'') => {
+                let (len, _) = quoted_len(&chars[1..], QuoteEscape::Backslash);
+                token(len + 1, TokenKind::StringLiteral)
+            }
+            '$' => match dollar_string_len(chars) {
+                Some(len) => token(len, TokenKind::StringLiteral),
+                None => operator(1),
+            },
+
+            '"' if !mysql => {
+                let (len, _) = quoted_len(chars, QuoteEscape::Doubled);
+                Token::from_chars(&chars[..len], start, |text| {
+                    TokenKind::Identifier(text.to_owned())
+                })
+            }
+            '\'' | '"' => {
+                let escape = if mysql {
+                    QuoteEscape::Both
+                } else {
+                    QuoteEscape::Doubled
+                };
+                let (len, _) = quoted_len(chars, escape);
+                token(len, TokenKind::StringLiteral)
+            }
+            '`' if mysql => {
+                let (len, closed) = quoted_len(chars, QuoteEscape::Doubled);
+                Token::from_chars(&chars[..len], start, |text| {
+                    let name = if closed {
+                        text[1..text.len() - 1].replace("``", "`")
+                    } else {
+                        text[1..].to_string()
+                    };
+                    TokenKind::BacktickIdentifier(name)
+                })
+            }
+            ':' if second == Some(':') => operator(2),
+            _ if Self::is_operator_char(first) => operator(
+                chars
+                    .iter()
+                    .take_while(|&&ch| Self::is_operator_char(ch))
+                    .count(),
+            ),
+            '0'..='9' => {
+                let len = chars
+                    .iter()
+                    .take_while(|&&ch| ch.is_ascii_digit() || ch == '.')
+                    .count();
+                token(len, TokenKind::Number)
+            }
+            _ if first.is_alphabetic() || first == '_' => {
+                let len = chars
+                    .iter()
+                    .take_while(|&&ch| ch.is_alphanumeric() || ch == '_')
+                    .count();
+                Token::from_chars(&chars[..len], start, |text| {
+                    let upper = text.to_uppercase();
+                    if self.is_keyword(&upper) {
+                        TokenKind::Keyword(upper)
+                    } else {
+                        TokenKind::Identifier(text.to_owned())
+                    }
+                })
+            }
+            _ => token(1, TokenKind::Unknown),
+        }
     }
 
     pub fn tokenize_for_highlighting(&self, text: &str) -> Vec<SqlSyntaxToken> {
@@ -638,7 +355,7 @@ impl SqlLexer {
     }
 
     fn is_mysql_index_hint_scope(&self, tokens: &[Token], scope_index: usize) -> bool {
-        if !self.recognizes_index_hints() {
+        if !self.mysql_syntax() {
             return false;
         }
 
@@ -673,17 +390,13 @@ impl SqlLexer {
         )
     }
 
-    fn is_punctuation(c: char) -> bool {
-        matches!(c, '(' | ')' | ',' | ';' | '.' | '[' | ']')
-    }
-
     fn skip_mysql_modifiers(
         &self,
         tokens: &[Token],
         mut index: usize,
         modifiers: &[&str],
     ) -> usize {
-        if !self.recognizes_statement_modifiers() {
+        if !self.mysql_syntax() {
             return index;
         }
 
@@ -714,7 +427,7 @@ impl SqlLexer {
     }
 
     fn is_mysql_upsert_update(&self, tokens: &[Token], update_index: usize) -> bool {
-        if !self.recognizes_upsert_update() {
+        if !self.mysql_syntax() {
             return false;
         }
 
@@ -899,7 +612,7 @@ impl SqlLexer {
             }
         }
 
-        if self.recognizes_partition_selection()
+        if self.mysql_syntax()
             && *i < tokens.len()
             && matches!(&tokens[*i].kind, TokenKind::Keyword(kw) if kw == "PARTITION")
         {
@@ -1228,6 +941,8 @@ mod tests {
         #[case::decimal("1.2", 3, "1.2", TokenKind::Number)]
         #[case::quoted("\"t\"", 3, "\"t\"", TokenKind::Identifier("\"t\"".into()))]
         #[case::cast("::+", 3, "::", TokenKind::Operator("::".into()))]
+        #[case::overlapping_dollars("$$$ x", 5, "$$$ x", TokenKind::StringLiteral)]
+        #[case::underscore("_", 1, "_", TokenKind::Identifier("_".into()))]
         fn first_token_respects_its_boundary(
             #[case] sql: &str,
             #[case] cursor: usize,
@@ -1466,6 +1181,13 @@ mod tests {
 
         fn mysql_lexer() -> SqlLexer {
             SqlLexer::new(DatabaseType::MySQL)
+        }
+
+        #[test]
+        fn unclosed_backtick_keeps_the_last_character_of_the_name() {
+            let tokens = mysql_lexer().tokenize("`id", 3);
+
+            assert_eq!(tokens[0].kind, TokenKind::BacktickIdentifier("id".into()));
         }
 
         #[test]
