@@ -1,70 +1,13 @@
 use super::*;
 use harness::{table_detail_loaded_state, with_current_result};
-use sabiql_app::model::app_state::AppState;
 use sabiql_app::ports::inbound::{InputEvent, Key, KeyCombo};
 use sabiql_app::update::action::{Action, CursorMove, InputTarget, ModalKind};
 use sabiql_app::update::input::handle_event;
 use sabiql_app::update::reducer::reduce;
 use sabiql_domain::{Column, ConnectionId, DatabaseMetadata, QueryResult, TableSummary};
 
-fn json_detail_state() -> (AppState, std::time::Instant) {
-    let now = test_instant();
-    let mut state = create_test_state();
-    state
-        .session
-        .mark_connected(Arc::new(fixtures::sample_metadata()));
-    let mut table = fixtures::sample_postgres_table_detail();
-    table.columns.push(Column {
-        name: "settings".to_string(),
-        data_type: "jsonb".to_string(),
-        attributes: ColumnAttributes::NULLABLE,
-        default: None,
-        comment: None,
-        ordinal_position: 4,
-        character_set_name: None,
-        collation_name: None,
-        generation_expression: None,
-        generation_kind: None,
-    });
-    let _ = state.session.set_table_detail(table, 0);
-    state
-        .query
-        .set_current_result(Arc::new(QueryResult::success(
-            "SELECT id, name, email, settings FROM users LIMIT 100".to_string(),
-            vec![
-                "id".to_string(),
-                "name".to_string(),
-                "email".to_string(),
-                "settings".to_string(),
-            ],
-            vec![vec![
-                "1".to_string(),
-                "Alice".to_string(),
-                "alice@example.com".to_string(),
-                r#"{"theme":"dark","count":5,"nested":{"enabled":true,"roles":["admin","writer"]}}"#
-                    .to_string(),
-            ]],
-            1,
-            QuerySource::Preview,
-        )));
-    state.query.pagination.reset_for_table("public", "users");
-    state.focus_pane(FocusedPane::Result);
-    state.result_interaction.activate_cell(0, 3);
-    (state, now)
-}
-
-fn cell_detail_state() -> (AppState, std::time::Instant) {
-    let now = test_instant();
-    let mut state = create_test_state();
-    let mut metadata = fixtures::sample_metadata();
-    metadata.table_summaries = vec![TableSummary::new(
-        "public".to_string(),
-        "notes".to_string(),
-        Some(1),
-    )];
-    state.session.mark_connected(Arc::new(metadata));
-    let mut table = table::minimal("public", "notes");
-    table.columns = vec![
+fn notes_columns(body_attributes: ColumnAttributes) -> Vec<Column> {
+    vec![
         Column {
             name: "id".to_string(),
             data_type: "integer".to_string(),
@@ -80,7 +23,7 @@ fn cell_detail_state() -> (AppState, std::time::Instant) {
         Column {
             name: "body".to_string(),
             data_type: "TEXT".to_string(),
-            attributes: ColumnAttributes::NULLABLE,
+            attributes: body_attributes,
             default: None,
             comment: None,
             ordinal_position: 2,
@@ -89,7 +32,21 @@ fn cell_detail_state() -> (AppState, std::time::Instant) {
             generation_expression: None,
             generation_kind: None,
         },
-    ];
+    ]
+}
+
+fn cell_detail_state() -> (AppState, std::time::Instant) {
+    let now = test_instant();
+    let mut state = create_test_state();
+    let mut metadata = fixtures::sample_metadata();
+    metadata.table_summaries = vec![TableSummary::new(
+        "public".to_string(),
+        "notes".to_string(),
+        Some(1),
+    )];
+    state.session.mark_connected(Arc::new(metadata));
+    let mut table = table::minimal("public", "notes");
+    table.columns = notes_columns(ColumnAttributes::NULLABLE);
     table.primary_key = Some(vec!["id".to_string()]);
     let _ = state.session.set_table_detail(table, 0);
     state
@@ -122,32 +79,7 @@ fn sqlite_json_text_cell_detail_state() -> (AppState, std::time::Instant) {
     state.session.mark_connected(Arc::new(metadata));
     let mut table = fixtures::sample_postgres_table_detail();
     table.name = "notes".to_string();
-    table.columns = vec![
-        Column {
-            name: "id".to_string(),
-            data_type: "integer".to_string(),
-            attributes: ColumnAttributes::PRIMARY_KEY | ColumnAttributes::UNIQUE,
-            default: None,
-            comment: None,
-            ordinal_position: 1,
-            character_set_name: None,
-            collation_name: None,
-            generation_expression: None,
-            generation_kind: None,
-        },
-        Column {
-            name: "body".to_string(),
-            data_type: "TEXT".to_string(),
-            attributes: ColumnAttributes::empty(),
-            default: None,
-            comment: None,
-            ordinal_position: 2,
-            character_set_name: None,
-            collation_name: None,
-            generation_expression: None,
-            generation_kind: None,
-        },
-    ];
+    table.columns = notes_columns(ColumnAttributes::empty());
     table.primary_key = Some(vec!["id".to_string()]);
     let _ = state.session.set_table_detail(table, 0);
     state.ui.set_explorer_selection(Some(0));
@@ -207,7 +139,6 @@ fn row_detail_state() -> (AppState, std::time::Instant) {
 #[test]
 fn result_pane_scrolled_past_wide_column_fills_width() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     // payload's ideal width nearly fills the pane; scrolled past it, the
     // remaining narrow columns must fill the viewport instead of leaving
@@ -244,7 +175,7 @@ fn result_pane_scrolled_past_wide_column_fills_width() {
     state.focus_pane(FocusedPane::Result);
     state.result_interaction.set_horizontal_offset(2);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -252,7 +183,6 @@ fn result_pane_scrolled_past_wide_column_fills_width() {
 #[test]
 fn result_pane_right_edge_peeks_truncated_previous_column() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     // At the right edge the trailing columns leave leftover width; the
     // hidden wide description column shows up truncated instead of blank
@@ -288,7 +218,7 @@ fn result_pane_right_edge_peeks_truncated_previous_column() {
     state.focus_pane(FocusedPane::Result);
     state.result_interaction.set_horizontal_offset(2);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -335,13 +265,12 @@ fn result_pane_narrow_pane_keeps_horizontal_scroll() {
 #[test]
 fn result_pane_first_cell_active_mode() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     with_current_result(&mut state);
     state.focus_pane(FocusedPane::Result);
     state.result_interaction.activate_cell(0, 0);
 
-    let output = render_footer_to_string(&mut terminal, &mut state);
+    let output = default_footer(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -349,13 +278,12 @@ fn result_pane_first_cell_active_mode() {
 #[test]
 fn result_pane_cell_active_mode() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     with_current_result(&mut state);
     state.focus_pane(FocusedPane::Result);
     state.result_interaction.activate_cell(1, 2);
 
-    let output = render_footer_to_string(&mut terminal, &mut state);
+    let output = default_footer(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -363,7 +291,6 @@ fn result_pane_cell_active_mode() {
 #[test]
 fn result_pane_view_cell_active_hides_write_hints() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     with_current_result(&mut state);
     state.query.pagination.reset_for_table("public", "users");
@@ -374,7 +301,7 @@ fn result_pane_view_cell_active_hides_write_hints() {
     state.focus_pane(FocusedPane::Result);
     state.result_interaction.activate_cell(1, 2);
 
-    let output = render_footer_to_string(&mut terminal, &mut state);
+    let output = default_footer(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -382,7 +309,6 @@ fn result_pane_view_cell_active_hides_write_hints() {
 #[test]
 fn result_pane_cell_edit_mode() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     with_current_result(&mut state);
     state.focus_pane(FocusedPane::Result);
@@ -395,7 +321,7 @@ fn result_pane_cell_edit_mode() {
         .result_interaction
         .replace_cell_edit_draft("new@example.com".to_string());
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -403,7 +329,6 @@ fn result_pane_cell_edit_mode() {
 #[test]
 fn result_pane_cell_active_pending_draft() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     with_current_result(&mut state);
     state.focus_pane(FocusedPane::Result);
@@ -416,7 +341,7 @@ fn result_pane_cell_active_pending_draft() {
         .result_interaction
         .replace_cell_edit_draft("new@example.com".to_string());
 
-    let output = render_footer_to_string(&mut terminal, &mut state);
+    let output = default_footer(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -424,34 +349,32 @@ fn result_pane_cell_active_pending_draft() {
 #[test]
 fn result_pane_staged_delete_row() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     with_current_result(&mut state);
     state.focus_pane(FocusedPane::Result);
     state.result_interaction.activate_cell(0, 0);
     state.result_interaction.stage_row(1);
 
-    let output = render_footer_to_string(&mut terminal, &mut state);
+    let output = default_footer(&mut state);
 
     insta::assert_snapshot!(output);
 }
 
 #[test]
 fn result_pane_json_detail_mode() {
-    let (mut state, now) = json_detail_state();
-    let mut terminal = create_test_terminal();
+    let (mut state, now) = selected_json_cell();
 
     reduce(&mut state, Action::OpenModal(ModalKind::JsonDetail), now);
     assert_eq!(state.input_mode(), InputMode::JsonDetail);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
 
 #[test]
 fn json_detail_border_tracks_input_during_mode_transitions() {
-    let (mut state, now) = json_detail_state();
+    let (mut state, now) = selected_json_cell();
     let mut terminal = create_test_terminal();
     reduce(&mut state, Action::OpenModal(ModalKind::JsonDetail), now);
 
@@ -473,12 +396,11 @@ fn json_detail_border_tracks_input_during_mode_transitions() {
 #[test]
 fn result_pane_cell_detail_mode() {
     let (mut state, now) = cell_detail_state();
-    let mut terminal = create_test_terminal();
 
     reduce(&mut state, Action::ResultOpenCellDetail, now);
     assert_eq!(state.input_mode(), InputMode::CellDetail);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -486,19 +408,18 @@ fn result_pane_cell_detail_mode() {
 #[test]
 fn result_pane_sqlite_json_text_cell_detail_mode() {
     let (mut state, now) = sqlite_json_text_cell_detail_state();
-    let mut terminal = create_test_terminal();
 
     reduce(&mut state, Action::ResultOpenCellDetail, now);
     assert_eq!(state.input_mode(), InputMode::CellDetail);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
 
 #[test]
 fn result_pane_json_detail_shows_vertical_scrollbar() {
-    let (mut state, now) = json_detail_state();
+    let (mut state, now) = selected_json_cell();
     let mut terminal = create_test_terminal_sized(100, 25);
     let long_json = format!(
         "{{{}}}",
@@ -538,8 +459,7 @@ fn result_pane_json_detail_shows_vertical_scrollbar() {
 
 #[test]
 fn result_pane_json_edit_mode() {
-    let (mut state, now) = json_detail_state();
-    let mut terminal = create_test_terminal();
+    let (mut state, now) = selected_json_cell();
 
     reduce(&mut state, Action::OpenModal(ModalKind::JsonDetail), now);
     assert_eq!(state.input_mode(), InputMode::JsonDetail);
@@ -562,7 +482,7 @@ fn result_pane_json_edit_mode() {
     reduce(&mut state, Action::JsonEnterEdit, now);
     assert_eq!(state.input_mode(), InputMode::JsonEdit);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -625,12 +545,11 @@ fn result_pane_row_detail_renders_tail_beyond_u16_range() {
 #[test]
 fn result_pane_row_detail_mode() {
     let (mut state, now) = row_detail_state();
-    let mut terminal = create_test_terminal();
 
     reduce(&mut state, Action::OpenModal(ModalKind::RowDetail), now);
     assert_eq!(state.input_mode(), InputMode::RowDetail);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }

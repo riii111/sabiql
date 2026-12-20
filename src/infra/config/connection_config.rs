@@ -525,62 +525,6 @@ mysql_enable_cleartext_plugin = true
     }
 
     #[test]
-    fn sqlite_entry_rejects_empty_path() {
-        let entry = sqlite_entry(Some(""));
-
-        let result = ConnectionProfile::try_from(&entry);
-
-        assert!(matches!(
-            result,
-            Err(ConnectionProfileError::SqliteConfig(
-                SqliteConnectionConfigError::EmptyPath
-            ))
-        ));
-    }
-
-    #[test]
-    fn sqlite_entry_rejects_invalid_path() {
-        let entry = sqlite_entry(Some("/tmp/app\0.db"));
-
-        let result = ConnectionProfile::try_from(&entry);
-
-        assert!(matches!(
-            result,
-            Err(ConnectionProfileError::SqliteConfig(
-                SqliteConnectionConfigError::UnsupportedPath
-            ))
-        ));
-    }
-
-    #[test]
-    fn sqlite_entry_rejects_in_memory_database() {
-        let entry = sqlite_entry(Some(":memory:"));
-
-        let result = ConnectionProfile::try_from(&entry);
-
-        assert!(matches!(
-            result,
-            Err(ConnectionProfileError::SqliteConfig(
-                SqliteConnectionConfigError::UnsupportedInMemoryDatabase
-            ))
-        ));
-    }
-
-    #[test]
-    fn sqlite_entry_rejects_uri_filename() {
-        let entry = sqlite_entry(Some("file:/tmp/app.db?mode=ro"));
-
-        let result = ConnectionProfile::try_from(&entry);
-
-        assert!(matches!(
-            result,
-            Err(ConnectionProfileError::SqliteConfig(
-                SqliteConnectionConfigError::UnsupportedUriFilename
-            ))
-        ));
-    }
-
-    #[test]
     fn mysql_entry_round_trips_optional_database_and_tls_mode() {
         let profile = ConnectionProfile::try_from(&mysql_entry(mysql_fields(Some("app")))).unwrap();
         let serialized = serialized_mysql_fields(&profile);
@@ -759,5 +703,30 @@ mysql_enable_cleartext_plugin = true
             ConnectionProfile::try_from(&entry),
             Err(ConnectionProfileError::InvalidMySqlPort)
         ));
+    }
+
+    #[rstest::rstest]
+    #[case::empty_path("", SqliteConnectionConfigError::EmptyPath)]
+    #[case::invalid_path("/tmp/app\0.db", SqliteConnectionConfigError::UnsupportedPath)]
+    #[case::in_memory_database(
+        ":memory:",
+        SqliteConnectionConfigError::UnsupportedInMemoryDatabase
+    )]
+    #[case::uri_filename(
+        "file:/tmp/app.db?mode=ro",
+        SqliteConnectionConfigError::UnsupportedUriFilename
+    )]
+    fn sqlite_entry_reports_invalid_path(
+        #[case] path: &str,
+        #[case] expected: SqliteConnectionConfigError,
+    ) {
+        let entry = sqlite_entry(Some(path));
+
+        let result = ConnectionProfile::try_from(&entry);
+
+        assert_eq!(
+            result.unwrap_err(),
+            ConnectionProfileError::SqliteConfig(expected)
+        );
     }
 }

@@ -8,11 +8,10 @@ use sabiql_domain::{
 #[test]
 fn table_selection_with_preview() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     with_current_result(&mut state);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -20,14 +19,13 @@ fn table_selection_with_preview() {
 #[test]
 fn focus_on_result_pane() {
     let mut state = explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     state
         .query
         .set_current_result(Arc::new(fixtures::sample_query_result()));
     state.focus_pane(FocusedPane::Result);
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -35,14 +33,13 @@ fn focus_on_result_pane() {
 #[test]
 fn focus_mode_fullscreen_result() {
     let mut state = explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     state
         .query
         .set_current_result(Arc::new(fixtures::sample_query_result()));
     state.toggle_focus_mode();
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -50,13 +47,12 @@ fn focus_mode_fullscreen_result() {
 #[test]
 fn error_message_in_footer() {
     let mut state = explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     state
         .messages
         .set_error("Connection failed: timeout".to_string());
 
-    let output = render_footer_to_string(&mut terminal, &mut state);
+    let output = default_footer(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -64,13 +60,12 @@ fn error_message_in_footer() {
 #[test]
 fn long_error_message_wraps_into_footer_and_command_line() {
     let mut state = explorer_selected_state();
-    let mut terminal = create_test_terminal();
 
     state.messages.set_error(
         "Connection failed: the database server returned a detailed explanation that should remain visible until the next user operation instead of disappearing from the footer after a short timeout".to_string(),
     );
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -78,13 +73,12 @@ fn long_error_message_wraps_into_footer_and_command_line() {
 #[test]
 fn empty_query_result() {
     let mut state = table_detail_loaded_state();
-    let mut terminal = create_test_terminal();
 
     state
         .query
         .set_current_result(Arc::new(fixtures::empty_query_result()));
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -126,8 +120,7 @@ fn sqlite_explorer_shows_table_names_without_schema_or_kind_suffixes() {
     state.session.mark_connected(Arc::new(metadata));
     state.ui.set_explorer_selection(Some(0));
 
-    let mut terminal = create_test_terminal();
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -152,8 +145,7 @@ fn sqlite_header_shows_table_name_without_schema() {
         .session
         .select_table("main", "users", &mut state.query);
 
-    let mut terminal = create_test_terminal();
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -183,8 +175,7 @@ fn mysql_header_and_explorer_show_table_names() {
     );
     state.ui.set_explorer_selection(Some(0));
 
-    let mut terminal = create_test_terminal();
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }

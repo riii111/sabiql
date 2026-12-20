@@ -5,6 +5,7 @@ use crate::domain::{
 };
 
 use super::*;
+use crate::adapters::sqlite::test_support::TestDatabase;
 
 #[path = "executor_adhoc_session_tests.rs"]
 mod adhoc_session;

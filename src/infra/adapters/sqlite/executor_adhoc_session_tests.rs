@@ -7,14 +7,9 @@ mod query_results {
 
     #[tokio::test]
     async fn select_returns_query_result() {
-        let (_dir, dsn) =
-            test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);");
 
-        let result = adapter
-            .execute_adhoc(&dsn, "SELECT 1 AS value", AccessMode::ReadOnly)
-            .await
-            .unwrap();
+        let result = db.read_only("SELECT 1 AS value").await.unwrap();
 
         assert_eq!(result.columns, vec!["value"]);
         assert_eq!(test_support::display_row(&result, 0), vec!["1".to_string()]);
@@ -23,29 +18,20 @@ mod query_results {
 
     #[tokio::test]
     async fn runs_sql_larger_than_the_windows_command_line_limit() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
         let sql = format!("SELECT 1 AS value /* {} */", "x".repeat(32_768));
 
-        let result = adapter
-            .execute_adhoc(&dsn, &sql, AccessMode::ReadOnly)
-            .await
-            .unwrap();
+        let result = db.read_only(&sql).await.unwrap();
 
         assert_eq!(test_support::display_row(&result, 0), vec!["1".to_string()]);
     }
 
     #[tokio::test]
     async fn long_text_result_does_not_materialize_display_rows() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "SELECT replace(hex(zeroblob(2048)), '00', 'xx') AS body",
-                AccessMode::ReadOnly,
-            )
+        let result = db
+            .read_only("SELECT replace(hex(zeroblob(2048)), '00', 'xx') AS body")
             .await
             .unwrap();
 
@@ -60,18 +46,13 @@ mod query_results {
 
     #[tokio::test]
     async fn explain_query_plan_returns_readable_detail_lines() {
-        let (_dir, dsn) = test_support::make_sqlite_db(
+        let db = TestDatabase::new(
             "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
                  CREATE INDEX idx_users_name ON users(name);",
         );
-        let adapter = SqliteAdapter::new();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "EXPLAIN QUERY PLAN SELECT * FROM users WHERE name = 'alice'",
-                AccessMode::ReadOnly,
-            )
+        let result = db
+            .read_only("EXPLAIN QUERY PLAN SELECT * FROM users WHERE name = 'alice'")
             .await
             .unwrap();
 
@@ -90,18 +71,13 @@ mod query_results {
 
     #[tokio::test]
     async fn explain_query_plan_for_join_includes_both_scan_targets() {
-        let (_dir, dsn) = test_support::make_sqlite_db(
+        let db = TestDatabase::new(
             "CREATE TABLE users(id INTEGER PRIMARY KEY);
                  CREATE TABLE orders(id INTEGER, user_id INTEGER);",
         );
-        let adapter = SqliteAdapter::new();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "EXPLAIN QUERY PLAN SELECT * FROM users u JOIN orders o ON u.id = o.user_id",
-                AccessMode::ReadOnly,
-            )
+        let result = db
+            .read_only("EXPLAIN QUERY PLAN SELECT * FROM users u JOIN orders o ON u.id = o.user_id")
             .await
             .unwrap();
 
@@ -124,27 +100,18 @@ mod query_results {
 
     #[tokio::test]
     async fn explain_query_plan_delete_does_not_modify_database() {
-        let (_dir, dsn) = test_support::make_sqlite_db(
+        let db = TestDatabase::new(
             "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
                  INSERT INTO users(name) VALUES ('alice'), ('bob');
                  CREATE INDEX idx_users_name ON users(name);",
         );
-        let adapter = SqliteAdapter::new();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "EXPLAIN QUERY PLAN DELETE FROM users WHERE name = 'alice'",
-                AccessMode::ReadOnly,
-            )
+        let result = db
+            .read_only("EXPLAIN QUERY PLAN DELETE FROM users WHERE name = 'alice'")
             .await
             .unwrap();
-        let rows = adapter
-            .execute_adhoc(
-                &dsn,
-                "SELECT COUNT(*) AS total FROM users",
-                AccessMode::ReadOnly,
-            )
+        let rows = db
+            .read_only("SELECT COUNT(*) AS total FROM users")
             .await
             .unwrap();
 
@@ -195,18 +162,11 @@ mod trigger_execution {
                 VALUES (new.id, new.role, new.content);
             END
             ";
-        let (_dir, dsn) = test_support::make_sqlite_db(setup);
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new(setup);
 
-        adapter
-            .execute_adhoc(&dsn, trigger, AccessMode::ReadWrite)
-            .await
-            .unwrap();
+        db.read_write(trigger).await.unwrap();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'agent_messages_fts_ai'", AccessMode::ReadOnly)
+        let result = db.read_only("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'agent_messages_fts_ai'")
             .await
             .unwrap();
 
@@ -241,20 +201,12 @@ mod trigger_execution {
                 INSERT INTO audit(event_id, end_value) VALUES (new.id, new.end);
             END
             ";
-        let (_dir, dsn) = test_support::make_sqlite_db(setup);
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new(setup);
 
-        adapter
-            .execute_adhoc(&dsn, trigger, AccessMode::ReadWrite)
-            .await
-            .unwrap();
+        db.read_write(trigger).await.unwrap();
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'sync_end'",
-                AccessMode::ReadOnly,
-            )
+        let result = db
+            .read_only("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'sync_end'")
             .await
             .unwrap();
 
@@ -269,15 +221,11 @@ mod trigger_execution {
 
     #[tokio::test]
     async fn unclosed_create_trigger_fails_before_execution() {
-        let (_dir, dsn) =
-            test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::empty_users();
 
-        let error = adapter
-            .execute_adhoc(
-                &dsn,
+        let error = db
+            .read_write(
                 "CREATE TRIGGER t AFTER INSERT ON users BEGIN INSERT INTO logs(id) VALUES (1);",
-                AccessMode::ReadWrite,
             )
             .await
             .unwrap_err();
@@ -291,16 +239,10 @@ mod result_set_parsing {
 
     #[tokio::test]
     async fn select_preserves_quoted_newline_in_multicolumn_result() {
-        let (_dir, dsn) =
-            test_support::make_sqlite_db("CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT);");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT);");
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "SELECT 'line 1' || char(10) || 'line 2' AS body, 'ok' AS marker",
-                AccessMode::ReadOnly,
-            )
+        let result = db
+            .read_only("SELECT 'line 1' || char(10) || 'line 2' AS body, 'ok' AS marker")
             .await
             .unwrap();
 
@@ -314,13 +256,9 @@ mod result_set_parsing {
 
     #[tokio::test]
     async fn multi_select_preserves_quoted_newline_in_last_result() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
 
-        let result = adapter
-        .execute_adhoc(
-            &dsn,
-            "SELECT 1 AS ignored; SELECT 'line 1' || char(10) || 'line 2' AS body, 'ok' AS marker", AccessMode::ReadOnly)
+        let result = db.read_only("SELECT 1 AS ignored; SELECT 'line 1' || char(10) || 'line 2' AS body, 'ok' AS marker")
         .await
         .unwrap();
 
@@ -334,15 +272,10 @@ mod result_set_parsing {
 
     #[tokio::test]
     async fn multi_select_does_not_treat_data_row_as_next_header() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "SELECT 1 AS a, 2 AS b UNION ALL SELECT 3, 4; SELECT 5 AS c, 6 AS d",
-                AccessMode::ReadOnly,
-            )
+        let result = db
+            .read_only("SELECT 1 AS a, 2 AS b UNION ALL SELECT 3, 4; SELECT 5 AS c, 6 AS d")
             .await
             .unwrap();
 
@@ -356,15 +289,10 @@ mod result_set_parsing {
 
     #[tokio::test]
     async fn multi_select_empty_trailing_result_preserves_projection_columns() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "SELECT 1 AS a; SELECT 2 AS b WHERE false",
-                AccessMode::ReadOnly,
-            )
+        let result = db
+            .read_only("SELECT 1 AS a; SELECT 2 AS b WHERE false")
             .await
             .unwrap();
 
@@ -375,15 +303,10 @@ mod result_set_parsing {
 
     #[tokio::test]
     async fn empty_cte_select_preserves_projection_columns() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
 
-        let result = adapter
-            .execute_adhoc(
-                &dsn,
-                "WITH q(value) AS (VALUES (1)) SELECT value FROM q WHERE false",
-                AccessMode::ReadOnly,
-            )
+        let result = db
+            .read_only("WITH q(value) AS (VALUES (1)) SELECT value FROM q WHERE false")
             .await
             .unwrap();
 
@@ -394,14 +317,9 @@ mod result_set_parsing {
 
     #[tokio::test]
     async fn pragma_result_does_not_get_select_command_tag() {
-        let (_dir, dsn) =
-            test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::empty_users();
 
-        let result = adapter
-            .execute_adhoc(&dsn, "PRAGMA table_info(users)", AccessMode::ReadOnly)
-            .await
-            .unwrap();
+        let result = db.read_only("PRAGMA table_info(users)").await.unwrap();
 
         assert_eq!(
             result.columns,
@@ -424,39 +342,27 @@ mod session_configuration {
 
     #[tokio::test]
     async fn enables_foreign_keys_before_user_sql() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
 
-        let result = adapter
-            .execute_adhoc(&dsn, "PRAGMA foreign_keys", AccessMode::ReadWrite)
-            .await
-            .unwrap();
+        let result = db.read_write("PRAGMA foreign_keys").await.unwrap();
 
         assert_eq!(test_support::display_row(&result, 0), vec!["1".to_string()]);
     }
 
     #[tokio::test]
     async fn read_only_session_enables_query_only_before_user_sql() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
 
-        let result = adapter
-            .execute_adhoc(&dsn, "PRAGMA query_only", AccessMode::ReadOnly)
-            .await
-            .unwrap();
+        let result = db.read_only("PRAGMA query_only").await.unwrap();
 
         assert_eq!(test_support::display_row(&result, 0), vec!["1".to_string()]);
     }
 
     #[tokio::test]
     async fn applies_busy_timeout_before_user_sql() {
-        let (_dir, dsn) = test_support::make_sqlite_db("");
-        let adapter = SqliteAdapter::new();
+        let db = TestDatabase::new("");
 
-        let result = adapter
-            .execute_adhoc(&dsn, "PRAGMA busy_timeout", AccessMode::ReadOnly)
-            .await
-            .unwrap();
+        let result = db.read_only("PRAGMA busy_timeout").await.unwrap();
 
         assert_eq!(
             test_support::display_row(&result, 0),

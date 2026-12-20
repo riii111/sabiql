@@ -1125,34 +1125,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn short_string_returns_unchanged() {
-        let result = truncate_cell("hello", 10);
-
-        assert_eq!(result, "hello");
-    }
-
-    #[test]
-    fn exact_length_returns_unchanged() {
-        let result = truncate_cell("hello", 5);
-
-        assert_eq!(result, "hello");
-    }
-
-    #[test]
-    fn long_string_truncates_with_ellipsis() {
-        let result = truncate_cell("hello world", 8);
-
-        assert_eq!(result, "hello...");
-    }
-
-    #[test]
-    fn multibyte_truncates_by_display_width() {
-        let result = truncate_cell("こんにちは世界", 5);
-
-        assert_eq!(result, "こ...");
-    }
-
     #[rstest]
     #[case("日本語テスト", 12, "日本語テスト")]
     #[case("日本語テスト", 10, "日本語...")]
@@ -1172,34 +1144,6 @@ mod tests {
         assert!(UnicodeWidthStr::width(result.as_str()) <= max);
     }
 
-    #[test]
-    fn newline_shows_first_line_only() {
-        let result = truncate_cell("first\nsecond\nthird", 20);
-
-        assert_eq!(result, "first");
-    }
-
-    #[test]
-    fn newline_with_truncation_applies_to_first_line() {
-        let result = truncate_cell("this is a long first line\nsecond", 10);
-
-        assert_eq!(result, "this is...");
-    }
-
-    #[test]
-    fn empty_string_returns_empty() {
-        let result = truncate_cell("", 10);
-
-        assert_eq!(result, "");
-    }
-
-    #[test]
-    fn zero_width_returns_empty() {
-        let result = truncate_cell("hello", 0);
-
-        assert_eq!(result, "");
-    }
-
     #[rstest]
     #[case(1, ".")]
     #[case(2, "..")]
@@ -1208,6 +1152,29 @@ mod tests {
     #[case(5, "he...")]
     fn small_widths_stay_within_contract(#[case] max: usize, #[case] expected: &str) {
         let result = truncate_cell("hello world", max);
+
+        assert_eq!(result, expected);
+    }
+
+    #[rstest::rstest]
+    #[case::short_string("hello", 10, "hello")]
+    #[case::exact_length("hello", 5, "hello")]
+    #[case::long_string("hello world", 8, "hello...")]
+    #[case::multibyte_truncates_by_display_width("こんにちは世界", 5, "こ...")]
+    #[case::newline_shows_first_line_only("first\nsecond\nthird", 20, "first")]
+    #[case::newline_with_truncation_applies_to_first_line(
+        "this is a long first line\nsecond",
+        10,
+        "this is..."
+    )]
+    #[case::empty_string("", 10, "")]
+    #[case::zero_width("hello", 0, "")]
+    fn cell_text_uses_first_line_and_fits_display_width(
+        #[case] text: &str,
+        #[case] width: usize,
+        #[case] expected: &str,
+    ) {
+        let result = truncate_cell(text, width);
 
         assert_eq!(result, expected);
     }

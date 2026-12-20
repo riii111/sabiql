@@ -2,14 +2,13 @@ use crate::adapters::mysql::MySqlAdapter;
 use crate::adapters::mysql::test_support::run_mysql_cli_query_for_test;
 #[cfg(unix)]
 use crate::adapters::mysql::test_support::run_mysql_cli_script_for_test;
-use sabiql_app::ports::outbound::DbOperationError;
+use sabiql_app::ports::outbound::{AccessMode, DbOperationError};
 use sabiql_domain::connection::{
     ConnectionEndpoint, ConnectionProfile, MySqlConnectionConfig, MySqlSslMode,
 };
+use sabiql_domain::{QueryResult, Table};
 
 pub const MYSQL_FIXTURE_TABLE: &str = "mysql_cli_fixture";
-
-type MySqlFixtureTest<'db> = std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + 'db>>;
 
 pub struct MySqlTestDb {
     adapter: MySqlAdapter,
@@ -52,6 +51,24 @@ impl MySqlTestDb {
         &self.endpoint
     }
 
+    pub async fn read_only(&self, sql: &str) -> Result<QueryResult, DbOperationError> {
+        self.adapter
+            .execute_adhoc(&self.config, sql, AccessMode::ReadOnly)
+            .await
+    }
+
+    pub async fn read_write(&self, sql: &str) -> Result<QueryResult, DbOperationError> {
+        self.adapter
+            .execute_adhoc(&self.config, sql, AccessMode::ReadWrite)
+            .await
+    }
+
+    pub async fn detail(&self, schema: &str, table: &str) -> Result<Table, DbOperationError> {
+        self.adapter
+            .fetch_table_detail(&self.config, schema, table)
+            .await
+    }
+
     pub async fn global_sql_mode(&self) -> Result<String, String> {
         self.run_cli("SELECT @@GLOBAL.sql_mode")
             .await
@@ -83,10 +100,7 @@ impl MySqlTestDb {
     }
 }
 
-pub async fn with_mysql_test_db<F>(test: F)
-where
-    F: for<'db> FnOnce(&'db MySqlTestDb) -> MySqlFixtureTest<'db>,
-{
+pub async fn with_mysql_test_db(test: impl AsyncFnOnce(&MySqlTestDb) -> Result<(), String>) {
     let db = MySqlTestDb::setup().unwrap();
     let result = test(&db).await;
     if let Err(error) = result {

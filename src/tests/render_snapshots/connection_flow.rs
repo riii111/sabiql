@@ -9,7 +9,6 @@ fn repeated(ch: char, len: usize) -> String {
 #[test]
 fn connection_setup_form() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionSetup);
     state
@@ -23,7 +22,7 @@ fn connection_setup_form() {
         .unwrap()
         .set_content("postgres".to_string());
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -31,7 +30,6 @@ fn connection_setup_form() {
 #[test]
 fn connection_setup_sqlite_form() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionSetup);
     state
@@ -43,7 +41,7 @@ fn connection_setup_sqlite_form() {
         .unwrap()
         .set_content("/tmp/app.db".to_string());
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -51,7 +49,6 @@ fn connection_setup_sqlite_form() {
 #[test]
 fn connection_setup_mysql_form() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionSetup);
     state
@@ -68,7 +65,7 @@ fn connection_setup_mysql_form() {
         .unwrap()
         .set_content("mysql_user".to_string());
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -76,7 +73,6 @@ fn connection_setup_mysql_form() {
 #[test]
 fn connection_setup_mysql_cleartext_auth_notice() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionSetup);
     state
@@ -87,7 +83,7 @@ fn connection_setup_mysql_cleartext_auth_notice() {
     state.connection_setup.dropdown_next();
     state.connection_setup.confirm_dropdown();
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -121,7 +117,6 @@ fn connection_setup_mysql_preview_does_not_mask_empty_password() {
 #[test]
 fn connection_setup_empty_host_focused() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionSetup);
     focus_connection_field(&mut state, ConnectionField::Host);
@@ -132,7 +127,7 @@ fn connection_setup_empty_host_focused() {
         TextInputState::new("mydb", 4),
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -140,7 +135,6 @@ fn connection_setup_empty_host_focused() {
 #[test]
 fn connection_setup_empty_password_focused() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionSetup);
     focus_connection_field(&mut state, ConnectionField::Password);
@@ -155,7 +149,7 @@ fn connection_setup_empty_password_focused() {
         TextInputState::default(),
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -163,7 +157,6 @@ fn connection_setup_empty_password_focused() {
 #[test]
 fn connection_setup_preview_with_max_length_fields() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionSetup);
     set_connection_input(
@@ -197,7 +190,7 @@ fn connection_setup_preview_with_max_length_fields() {
         TextInputState::new(repeated('p', 255), 255),
     );
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -205,13 +198,12 @@ fn connection_setup_preview_with_max_length_fields() {
 #[test]
 fn connection_setup_ssl_mode_ide_hint() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionSetup);
     state.settings.load_keymap_preset(KeymapPreset::Ide);
     focus_connection_field(&mut state, ConnectionField::SslMode);
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -219,7 +211,6 @@ fn connection_setup_ssl_mode_ide_hint() {
 #[test]
 fn connection_setup_with_validation_errors() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionSetup);
     set_connection_input(&mut state, ConnectionField::Host, TextInputState::default());
@@ -233,7 +224,7 @@ fn connection_setup_with_validation_errors() {
         .connection_setup
         .set_validation_error(ConnectionField::Database, "Required");
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -241,7 +232,6 @@ fn connection_setup_with_validation_errors() {
 #[test]
 fn connection_error_collapsed() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionError);
     state
@@ -255,7 +245,7 @@ fn connection_error_collapsed() {
         ));
     state.connection_error.reset_view();
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -263,7 +253,6 @@ fn connection_error_collapsed() {
 #[test]
 fn mysql_active_connection_retryable_error_shows_retry_action() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.session.activate_connection(
         &sabiql_domain::ConnectionId::from_string("mysql-test"),
@@ -283,14 +272,13 @@ fn mysql_active_connection_retryable_error_shows_retry_action() {
             ),
         ));
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     insta::assert_snapshot!(output);
 }
 
 fn render_service_error_without_service_file_hint(save_and_connect: bool) -> String {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
     state.session.activate_connection(
         &sabiql_domain::ConnectionId::from_string("service"),
         "service",
@@ -312,7 +300,7 @@ fn render_service_error_without_service_file_hint(save_and_connect: bool) -> Str
     }
     state.modal.set_mode(InputMode::ConnectionError);
 
-    render_to_string(&mut terminal, &mut state)
+    default_screen(&mut state)
 }
 
 #[test]
@@ -328,7 +316,6 @@ fn connection_error_save_failure_hides_retry_in_modal_and_footer() {
 #[test]
 fn non_mysql_retryable_error_hides_retry_in_modal_and_footer() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
     state.session.activate_connection(
         &sabiql_domain::ConnectionId::from_string("postgres-test"),
         "postgres",
@@ -341,7 +328,7 @@ fn non_mysql_retryable_error_hides_retry_in_modal_and_footer() {
             &DbOperationError::Timeout("connection timed out".to_string()),
         ));
 
-    let output = render_to_string(&mut terminal, &mut state);
+    let output = default_screen(&mut state);
 
     assert!(output.contains("Actions:  e  Edit"));
     assert!(output.contains("e:Edit"));
@@ -358,7 +345,6 @@ fn connection_error_omits_service_file_hint_for_mysql_switch() {
 #[test]
 fn connection_error_expanded() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionError);
     state
@@ -371,7 +357,7 @@ fn connection_error_expanded() {
         ));
     state.connection_error.toggle_details();
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -379,7 +365,6 @@ fn connection_error_expanded() {
 #[test]
 fn connection_error_expanded_with_tabs() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state.modal.set_mode(InputMode::ConnectionError);
     state
@@ -392,7 +377,7 @@ fn connection_error_expanded_with_tabs() {
         ));
     state.connection_error.toggle_details();
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -400,7 +385,6 @@ fn connection_error_expanded_with_tabs() {
 #[test]
 fn connection_error_expanded_long_details_capped() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     let long_details = (1..=25)
         .map(|i| format!("ERROR line {i}: something went wrong in module_{i}"))
@@ -415,7 +399,7 @@ fn connection_error_expanded_long_details_capped() {
         ));
     state.connection_error.toggle_details();
 
-    let output = render_modal_to_string(&mut terminal, &mut state);
+    let output = default_modal(&mut state);
 
     insta::assert_snapshot!(output);
 }
@@ -423,13 +407,12 @@ fn connection_error_expanded_long_details_capped() {
 #[test]
 fn footer_shows_success_message() {
     let mut state = create_test_state();
-    let mut terminal = create_test_terminal();
 
     state
         .messages
         .set_success_at("Reconnected!".to_string(), std::time::Instant::now());
 
-    let output = render_footer_to_string(&mut terminal, &mut state);
+    let output = default_footer(&mut state);
 
     insta::assert_snapshot!(output);
 }

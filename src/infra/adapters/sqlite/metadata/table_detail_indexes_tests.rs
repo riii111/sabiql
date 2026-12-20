@@ -1,3 +1,4 @@
+use crate::adapters::sqlite::test_support::TestDatabase;
 use crate::adapters::test_support;
 
 use super::super::super::super::sqlite3::metadata::RawIndexColumn;
@@ -93,7 +94,7 @@ async fn partial_unique_index_does_not_mark_column_unique() {
 
 #[tokio::test]
 async fn partial_expression_index_preserves_metadata_and_definition() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         CREATE TABLE users(id INTEGER PRIMARY KEY, email TEXT);
         CREATE INDEX idx_users_email_lower
@@ -101,12 +102,8 @@ async fn partial_expression_index_preserves_metadata_and_definition() {
             WHERE email IS NOT NULL;
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "users")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "users").await.unwrap();
     let index = detail
         .indexes
         .iter()
@@ -125,7 +122,7 @@ async fn partial_expression_index_preserves_metadata_and_definition() {
 
 #[tokio::test]
 async fn partial_index_preserves_where_clause_in_definition() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         CREATE TABLE users(email TEXT);
         CREATE INDEX idx_users_email_active
@@ -133,12 +130,8 @@ async fn partial_index_preserves_where_clause_in_definition() {
             WHERE email IS NOT NULL;
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "users")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "users").await.unwrap();
     let index = detail
         .indexes
         .iter()
@@ -158,19 +151,15 @@ async fn partial_index_preserves_where_clause_in_definition() {
 
 #[tokio::test]
 async fn descending_and_collation_indexes_preserve_definition() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         CREATE TABLE users(name TEXT, created_at TEXT);
         CREATE INDEX idx_users_name_desc ON users(name DESC);
         CREATE INDEX idx_users_name_nocase ON users(name COLLATE NOCASE);
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "users")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "users").await.unwrap();
 
     let descending = detail
         .indexes

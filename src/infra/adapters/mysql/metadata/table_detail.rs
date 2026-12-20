@@ -1006,6 +1006,39 @@ mod tests {
     use super::*;
     use crate::domain::{QueryValue, TableKind};
 
+    const INDEX_FIELDS: &[&str] = &[
+        "INDEX_NAME",
+        "NON_UNIQUE",
+        "INDEX_TYPE",
+        "SEQ_IN_INDEX",
+        "COLUMN_NAME",
+        "SUB_PART",
+        "EXPRESSION",
+        "COLLATION",
+        "IS_VISIBLE",
+    ];
+
+    fn index_column(
+        name: &str,
+        non_unique: &str,
+        kind: &str,
+        sequence: &str,
+        column: &str,
+        prefix: Option<&str>,
+    ) -> Vec<QueryValue> {
+        vec![
+            QueryValue::text(name),
+            QueryValue::text(non_unique),
+            QueryValue::text(kind),
+            QueryValue::text(sequence),
+            QueryValue::text(column),
+            prefix.map_or(QueryValue::Null, QueryValue::text),
+            QueryValue::Null,
+            QueryValue::Null,
+            QueryValue::text("YES"),
+        ]
+    }
+
     fn parse_index_metadata(
         result: &MySqlResultSet,
     ) -> Result<Vec<MySqlIndexMetadata>, DbOperationError> {
@@ -1039,51 +1072,11 @@ mod tests {
     #[test]
     fn groups_indexes_by_name_and_orders_columns_by_sequence() {
         let result = result(
-            &[
-                "INDEX_NAME",
-                "NON_UNIQUE",
-                "INDEX_TYPE",
-                "SEQ_IN_INDEX",
-                "COLUMN_NAME",
-                "SUB_PART",
-                "EXPRESSION",
-                "COLLATION",
-                "IS_VISIBLE",
-            ],
+            INDEX_FIELDS,
             vec![
-                vec![
-                    QueryValue::Text("PRIMARY".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("2".to_string()),
-                    QueryValue::Text("second_key".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("PRIMARY".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("first_key".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("search_index".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("FULLTEXT".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("body".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
+                index_column("PRIMARY", "0", "BTREE", "2", "second_key", None),
+                index_column("PRIMARY", "0", "BTREE", "1", "first_key", None),
+                index_column("search_index", "1", "FULLTEXT", "1", "body", None),
             ],
         );
 
@@ -1144,94 +1137,14 @@ mod tests {
         let result = result(
             INDEX_RESULT_COLUMNS,
             vec![
-                vec![
-                    QueryValue::Text("uq_email".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("email".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("uq_email_prefix".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("email".to_string()),
-                    QueryValue::Text("8".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("uq_prefix_pair".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("email".to_string()),
-                    QueryValue::Text("8".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("uq_prefix_pair".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("2".to_string()),
-                    QueryValue::Text("id".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("uq_pair".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("first_key".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("uq_pair".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("2".to_string()),
-                    QueryValue::Text("second_key".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("PRIMARY".to_string()),
-                    QueryValue::Text("0".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("id".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
-                vec![
-                    QueryValue::Text("idx_email".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("email".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
+                index_column("uq_email", "0", "BTREE", "1", "email", None),
+                index_column("uq_email_prefix", "0", "BTREE", "1", "email", Some("8")),
+                index_column("uq_prefix_pair", "0", "BTREE", "1", "email", Some("8")),
+                index_column("uq_prefix_pair", "0", "BTREE", "2", "id", None),
+                index_column("uq_pair", "0", "BTREE", "1", "first_key", None),
+                index_column("uq_pair", "0", "BTREE", "2", "second_key", None),
+                index_column("PRIMARY", "0", "BTREE", "1", "id", None),
+                index_column("idx_email", "1", "BTREE", "1", "email", None),
                 vec![
                     QueryValue::Text("uq_expression".to_string()),
                     QueryValue::Text("0".to_string()),
@@ -1264,29 +1177,9 @@ mod tests {
     #[test]
     fn parses_functional_and_mixed_indexes_in_key_part_order() {
         let result = result(
-            &[
-                "INDEX_NAME",
-                "NON_UNIQUE",
-                "INDEX_TYPE",
-                "SEQ_IN_INDEX",
-                "COLUMN_NAME",
-                "SUB_PART",
-                "EXPRESSION",
-                "COLLATION",
-                "IS_VISIBLE",
-            ],
+            INDEX_FIELDS,
             vec![
-                vec![
-                    QueryValue::Text("idx_mixed".to_string()),
-                    QueryValue::Text("1".to_string()),
-                    QueryValue::Text("BTREE".to_string()),
-                    QueryValue::Text("2".to_string()),
-                    QueryValue::Text("sort_key".to_string()),
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Null,
-                    QueryValue::Text("YES".to_string()),
-                ],
+                index_column("idx_mixed", "1", "BTREE", "2", "sort_key", None),
                 vec![
                     QueryValue::Text("idx_functional".to_string()),
                     QueryValue::Text("1".to_string()),
@@ -1344,17 +1237,7 @@ mod tests {
     #[test]
     fn rejects_index_key_part_without_column_or_expression() {
         let result = result(
-            &[
-                "INDEX_NAME",
-                "NON_UNIQUE",
-                "INDEX_TYPE",
-                "SEQ_IN_INDEX",
-                "COLUMN_NAME",
-                "SUB_PART",
-                "EXPRESSION",
-                "COLLATION",
-                "IS_VISIBLE",
-            ],
+            INDEX_FIELDS,
             vec![vec![
                 QueryValue::Text("idx_invalid".to_string()),
                 QueryValue::Text("1".to_string()),

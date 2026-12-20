@@ -556,54 +556,37 @@ mod tests {
         use super::super::select_result_segment;
 
         #[test]
-        fn tag_then_csv_returns_csv() {
-            let segments = vec!["UPDATE 3", "id,name\n1,Alice"];
-            assert_eq!(select_result_segment(&segments), Some("id,name\n1,Alice"));
-        }
-
-        #[test]
-        fn csv_then_tag_returns_csv() {
-            let segments = vec!["id,name\n1,Alice", "DELETE 2"];
-            assert_eq!(select_result_segment(&segments), Some("id,name\n1,Alice"));
-        }
-
-        #[test]
-        fn two_result_sets_returns_last() {
-            let segments = vec!["a\n1", "b\n2"];
-            assert_eq!(select_result_segment(&segments), Some("b\n2"));
-        }
-
-        #[test]
         fn tags_only_returns_none() {
             let segments = vec!["BEGIN", "UPDATE 1", "COMMIT"];
             assert_eq!(select_result_segment(&segments), None);
         }
 
-        #[test]
-        fn empty_leading_result_set_returns_last() {
-            let segments = vec!["id,name", "age,email\n30,alice@example.com"];
-            assert_eq!(
-                select_result_segment(&segments),
-                Some("age,email\n30,alice@example.com")
-            );
-        }
-
-        #[test]
-        fn empty_trailing_result_set_is_selected_over_earlier_data() {
-            let segments = vec!["id,name\n1,Alice", "age,email"];
-            assert_eq!(select_result_segment(&segments), Some("age,email"));
-        }
-
-        #[test]
-        fn data_rows_identical_to_header_stay_in_segment() {
-            let segments = vec!["id,name\n1,Alice", "id,name\nid,name"];
-            assert_eq!(select_result_segment(&segments), Some("id,name\nid,name"));
-        }
-
-        #[test]
-        fn blank_segments_are_skipped() {
-            let segments = vec!["a\n1", ""];
-            assert_eq!(select_result_segment(&segments), Some("a\n1"));
+        #[rstest::rstest]
+        #[case::tag_then_csv("UPDATE 3", "id,name\n1,Alice", "id,name\n1,Alice")]
+        #[case::csv_then_tag("id,name\n1,Alice", "DELETE 2", "id,name\n1,Alice")]
+        #[case::two_result_sets_returns_last("a\n1", "b\n2", "b\n2")]
+        #[case::empty_leading_result_set_returns_last(
+            "id,name",
+            "age,email\n30,alice@example.com",
+            "age,email\n30,alice@example.com"
+        )]
+        #[case::empty_trailing_result_set_is_selected_over_earlier_data(
+            "id,name\n1,Alice",
+            "age,email",
+            "age,email"
+        )]
+        #[case::data_rows_identical_to_header_stay_in_segment(
+            "id,name\n1,Alice",
+            "id,name\nid,name",
+            "id,name\nid,name"
+        )]
+        #[case::blank_segments_are_skipped("a\n1", "", "a\n1")]
+        fn selects_the_last_result_set(
+            #[case] first: &str,
+            #[case] last: &str,
+            #[case] expected: &str,
+        ) {
+            assert_eq!(select_result_segment(&[first, last]), Some(expected));
         }
     }
 

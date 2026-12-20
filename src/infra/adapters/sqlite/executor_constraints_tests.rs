@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn foreign_key_restrict_rejects_parent_delete_with_child_row() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
             CREATE TABLE orgs(id INTEGER PRIMARY KEY);
             CREATE TABLE users(
@@ -13,15 +13,9 @@ async fn foreign_key_restrict_rejects_parent_delete_with_child_row() {
             INSERT INTO users(id, org_id) VALUES (1, 1);
             ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let result = adapter
-        .execute_write(&dsn, "DELETE FROM orgs WHERE id = 1", AccessMode::ReadWrite)
-        .await;
-    let children = adapter
-        .execute_adhoc(&dsn, "SELECT id FROM users", AccessMode::ReadOnly)
-        .await
-        .unwrap();
+    let result = db.write("DELETE FROM orgs WHERE id = 1").await;
+    let children = db.read_only("SELECT id FROM users").await.unwrap();
 
     assert!(matches!(
         result,
@@ -36,26 +30,16 @@ async fn foreign_key_restrict_rejects_parent_delete_with_child_row() {
 
 #[tokio::test]
 async fn unique_constraint_failure_keeps_sqlite_details() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         "CREATE TABLE users(id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL);",
     );
-    let adapter = SqliteAdapter::new();
 
-    adapter
-        .execute_write(
-            &dsn,
-            "INSERT INTO users(id, email) VALUES (1, 'a@example.com')",
-            AccessMode::ReadWrite,
-        )
+    db.write("INSERT INTO users(id, email) VALUES (1, 'a@example.com')")
         .await
         .unwrap();
 
-    let result = adapter
-        .execute_write(
-            &dsn,
-            "INSERT INTO users(id, email) VALUES (2, 'a@example.com')",
-            AccessMode::ReadWrite,
-        )
+    let result = db
+        .write("INSERT INTO users(id, email) VALUES (2, 'a@example.com')")
         .await;
 
     assert!(matches!(
@@ -67,12 +51,9 @@ async fn unique_constraint_failure_keeps_sqlite_details() {
 
 #[tokio::test]
 async fn syntax_error_stays_query_failed_with_details() {
-    let (_dir, dsn) = test_support::make_sqlite_db("");
-    let adapter = SqliteAdapter::new();
+    let db = TestDatabase::new("");
 
-    let result = adapter
-        .execute_adhoc(&dsn, "SELEKT 1", AccessMode::ReadOnly)
-        .await;
+    let result = db.read_only("SELEKT 1").await;
 
     assert!(matches!(result, Err(DbOperationError::QueryFailed(message))
                 if message.to_ascii_lowercase().contains("syntax error")));
@@ -80,7 +61,7 @@ async fn syntax_error_stays_query_failed_with_details() {
 
 #[tokio::test]
 async fn foreign_key_cascade_applies_to_parent_delete() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
             CREATE TABLE orgs(id INTEGER PRIMARY KEY);
             CREATE TABLE users(
@@ -91,16 +72,9 @@ async fn foreign_key_cascade_applies_to_parent_delete() {
             INSERT INTO users(id, org_id) VALUES (1, 1);
             ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let result = adapter
-        .execute_write(&dsn, "DELETE FROM orgs WHERE id = 1", AccessMode::ReadWrite)
-        .await
-        .unwrap();
-    let children = adapter
-        .execute_adhoc(&dsn, "SELECT id FROM users", AccessMode::ReadOnly)
-        .await
-        .unwrap();
+    let result = db.write("DELETE FROM orgs WHERE id = 1").await.unwrap();
+    let children = db.read_only("SELECT id FROM users").await.unwrap();
 
     assert_eq!(result.affected_rows, 1);
     assert_eq!(children.data_row_count(), 0);
@@ -108,20 +82,15 @@ async fn foreign_key_cascade_applies_to_parent_delete() {
 
 #[tokio::test]
 async fn returns_affected_rows() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
             CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
             INSERT INTO users(id, name) VALUES (1, 'a'), (2, 'b');
             ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let result = adapter
-        .execute_write(
-            &dsn,
-            "DELETE FROM users WHERE id IN (1, 2)",
-            AccessMode::ReadWrite,
-        )
+    let result = db
+        .write("DELETE FROM users WHERE id IN (1, 2)")
         .await
         .unwrap();
 

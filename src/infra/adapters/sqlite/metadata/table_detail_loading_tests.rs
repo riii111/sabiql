@@ -1,3 +1,4 @@
+use crate::adapters::sqlite::test_support::TestDatabase;
 use crate::adapters::test_support;
 use crate::app::ports::outbound::DbOperationError;
 use crate::domain::{FkAction, IndexType, TableKind};
@@ -250,34 +251,27 @@ async fn completion_batch_skips_empty_and_non_main_requests() {
 
 #[tokio::test]
 async fn non_main_schema_returns_object_missing() {
-    let (_dir, dsn) = test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-    let adapter = SqliteAdapter::new();
+    let db = TestDatabase::new("CREATE TABLE users(id INTEGER PRIMARY KEY);");
 
-    let result = adapter.fetch_table_detail(&dsn, "other", "users").await;
+    let result = db.detail("other", "users").await;
 
     assert!(matches!(result, Err(DbOperationError::ObjectMissing(_))));
 }
 
 #[tokio::test]
 async fn missing_table_returns_object_missing() {
-    let (_dir, dsn) = test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-    let adapter = SqliteAdapter::new();
+    let db = TestDatabase::new("CREATE TABLE users(id INTEGER PRIMARY KEY);");
 
-    let result = adapter.fetch_table_detail(&dsn, "main", "missing").await;
+    let result = db.detail("main", "missing").await;
 
     assert!(matches!(result, Err(DbOperationError::ObjectMissing(_))));
 }
 
 #[tokio::test]
 async fn resolves_table_name_case_insensitively() {
-    let (_dir, dsn) =
-        test_support::make_sqlite_db("CREATE TABLE MixedCase(id INTEGER PRIMARY KEY);");
-    let adapter = SqliteAdapter::new();
+    let db = TestDatabase::new("CREATE TABLE MixedCase(id INTEGER PRIMARY KEY);");
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "mixedcase")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "mixedcase").await.unwrap();
 
     assert_eq!(detail.primary_key, Some(vec!["id".to_string()]));
     assert_eq!(detail.kind_info.kind, TableKind::Table);
@@ -285,7 +279,7 @@ async fn resolves_table_name_case_insensitively() {
 
 #[tokio::test]
 async fn loads_columns_indexes_and_foreign_keys() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
         CREATE TABLE orgs(id INTEGER PRIMARY KEY);
         CREATE TABLE users(
@@ -298,12 +292,8 @@ async fn loads_columns_indexes_and_foreign_keys() {
         INSERT INTO users(id, email, org_id) VALUES (1, 'a@example.com', 1);
         ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let detail = adapter
-        .fetch_table_detail(&dsn, "main", "users")
-        .await
-        .unwrap();
+    let detail = db.detail("main", "users").await.unwrap();
 
     assert_eq!(detail.primary_key, Some(vec!["id".to_string()]));
     assert_eq!(detail.row_count_estimate, Some(1));

@@ -22,18 +22,14 @@ async fn metadata_and_rows_use_at_most_two_sqlite_processes() {
 
 #[tokio::test]
 async fn returns_columns_rows_and_respects_pagination() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
             CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
             INSERT INTO users(id, name) VALUES (2, 'b'), (1, 'a'), (3, 'c');
             ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let result = adapter
-        .execute_preview(&dsn, "main", "users", 1, 1)
-        .await
-        .unwrap();
+    let result = db.preview("main", "users", 1, 1).await.unwrap();
 
     assert_eq!(result.source, QuerySource::Preview);
     assert_eq!(result.columns, vec!["id", "name"]);
@@ -45,18 +41,14 @@ async fn returns_columns_rows_and_respects_pagination() {
 
 #[tokio::test]
 async fn primary_keyless_preview_exposes_only_user_columns() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
             CREATE TABLE logs(rowid TEXT, message TEXT);
             INSERT INTO logs(rowid, message) VALUES ('user-visible', 'first');
             ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let result = adapter
-        .execute_preview(&dsn, "main", "logs", 10, 0)
-        .await
-        .unwrap();
+    let result = db.preview("main", "logs", 10, 0).await.unwrap();
 
     assert_eq!(result.columns, vec!["rowid", "message"]);
     assert_eq!(
@@ -67,28 +59,23 @@ async fn primary_keyless_preview_exposes_only_user_columns() {
 
 #[tokio::test]
 async fn rejects_non_main_schema() {
-    let (_dir, dsn) = test_support::make_sqlite_db("CREATE TABLE users(id INTEGER PRIMARY KEY);");
-    let adapter = SqliteAdapter::new();
+    let db = TestDatabase::new("CREATE TABLE users(id INTEGER PRIMARY KEY);");
 
-    let result = adapter.execute_preview(&dsn, "other", "users", 10, 0).await;
+    let result = db.preview("other", "users", 10, 0).await;
 
     assert!(matches!(result, Err(DbOperationError::ObjectMissing(_))));
 }
 
 #[tokio::test]
 async fn preserves_nul_text_primary_key_for_preview_and_delete() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
             CREATE TABLE users(id TEXT PRIMARY KEY, name TEXT);
             INSERT INTO users(id, name) VALUES ('a' || char(0) || 'bc', 'target'), ('only', 'other');
             ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let preview = adapter
-        .execute_preview(&dsn, "main", "users", 10, 0)
-        .await
-        .unwrap();
+    let preview = db.preview("main", "users", 10, 0).await.unwrap();
 
     assert_eq!(
         preview.value_at(0, 0),
@@ -104,16 +91,10 @@ async fn preserves_nul_text_primary_key_for_preview_and_delete() {
             QueryValue::Text("a\0bc".to_string()),
         )]],
     );
-    let write = adapter
-        .execute_write(&dsn, &delete_sql, AccessMode::ReadWrite)
-        .await
-        .unwrap();
+    let write = db.write(&delete_sql).await.unwrap();
     assert_eq!(write.affected_rows, 1);
 
-    let remaining = adapter
-        .execute_preview(&dsn, "main", "users", 10, 0)
-        .await
-        .unwrap();
+    let remaining = db.preview("main", "users", 10, 0).await.unwrap();
     assert_eq!(remaining.row_count(), 1);
     assert_eq!(
         remaining.value_at(0, 0),
@@ -123,18 +104,14 @@ async fn preserves_nul_text_primary_key_for_preview_and_delete() {
 
 #[tokio::test]
 async fn excludes_hidden_columns_from_preview_select_list() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
             CREATE VIRTUAL TABLE notes_fts USING fts5(body);
             INSERT INTO notes_fts(body) VALUES ('hello');
             ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let result = adapter
-        .execute_preview(&dsn, "main", "notes_fts", 10, 0)
-        .await
-        .unwrap();
+    let result = db.preview("main", "notes_fts", 10, 0).await.unwrap();
 
     assert_eq!(result.columns, vec!["body"]);
     assert_eq!(
@@ -145,13 +122,9 @@ async fn excludes_hidden_columns_from_preview_select_list() {
 
 #[tokio::test]
 async fn empty_rowid_table_preview_keeps_all_visible_columns() {
-    let (_dir, dsn) = test_support::make_sqlite_db("CREATE TABLE users(name TEXT, email TEXT);");
-    let adapter = SqliteAdapter::new();
+    let db = TestDatabase::new("CREATE TABLE users(name TEXT, email TEXT);");
 
-    let result = adapter
-        .execute_preview(&dsn, "main", "users", 10, 0)
-        .await
-        .unwrap();
+    let result = db.preview("main", "users", 10, 0).await.unwrap();
 
     assert_eq!(result.columns, vec!["name", "email"]);
     assert_eq!(result.data_row_count(), 0);
@@ -160,19 +133,15 @@ async fn empty_rowid_table_preview_keeps_all_visible_columns() {
 
 #[tokio::test]
 async fn preserves_distinct_c0_text_values_in_preview() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
             CREATE TABLE users(id INTEGER PRIMARY KEY, value TEXT);
             INSERT INTO users(value) VALUES (char(1) || char(1));
             INSERT INTO users(value) VALUES (char(1) || char(92) || 'u0001');
             ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let result = adapter
-        .execute_preview(&dsn, "main", "users", 10, 0)
-        .await
-        .unwrap();
+    let result = db.preview("main", "users", 10, 0).await.unwrap();
 
     assert_eq!(
         result.value_at(0, 1),
@@ -186,18 +155,14 @@ async fn preserves_distinct_c0_text_values_in_preview() {
 
 #[tokio::test]
 async fn preserves_sentinel_like_text_without_nul_in_preview() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
             CREATE TABLE users(id INTEGER PRIMARY KEY, token TEXT);
             INSERT INTO users(token) VALUES (char(1) || 'SABIQL_HEX:4142');
             ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let result = adapter
-        .execute_preview(&dsn, "main", "users", 10, 0)
-        .await
-        .unwrap();
+    let result = db.preview("main", "users", 10, 0).await.unwrap();
 
     assert_eq!(
         result.value_at(0, 1),
@@ -210,7 +175,7 @@ async fn preserves_sentinel_like_text_without_nul_in_preview() {
 
 #[tokio::test]
 async fn keeps_generated_columns_in_preview_select_list() {
-    let (_dir, dsn) = test_support::make_sqlite_db(
+    let db = TestDatabase::new(
         r"
             CREATE TABLE users(
                 id INTEGER PRIMARY KEY,
@@ -220,12 +185,8 @@ async fn keeps_generated_columns_in_preview_select_list() {
             INSERT INTO users(name) VALUES ('alice');
             ",
     );
-    let adapter = SqliteAdapter::new();
 
-    let result = adapter
-        .execute_preview(&dsn, "main", "users", 10, 0)
-        .await
-        .unwrap();
+    let result = db.preview("main", "users", 10, 0).await.unwrap();
 
     assert_eq!(result.columns, vec!["id", "name", "name_upper"]);
     assert_eq!(
