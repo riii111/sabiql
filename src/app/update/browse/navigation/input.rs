@@ -123,9 +123,8 @@ mod tests {
     use super::*;
     use crate::model::shared::text_input::TextInputState;
     use crate::update::action::{Action, InputTarget, ListTarget};
-    use crate::update::reducer::route;
-    use crate::update::test_fixtures::edit_text;
-    use std::time::Instant;
+
+    use crate::update::test_fixtures::TestActions;
 
     mod paste {
         use super::*;
@@ -135,14 +134,10 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.modal.set_mode(InputMode::TablePicker);
 
-            route(
-                &mut state,
-                Action::Paste {
-                    target: InputTarget::Filter,
-                    text: "hel\nlo\r\n".to_string(),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::Paste {
+                target: InputTarget::Filter,
+                text: "hel\nlo\r\n".to_string(),
+            });
 
             assert_eq!(state.ui.table_picker().filter_input().content(), "hello");
         }
@@ -153,14 +148,10 @@ mod tests {
             state.modal.set_mode(InputMode::TablePicker);
             state.ui.table_picker_mut().set_selection(5);
 
-            route(
-                &mut state,
-                Action::Paste {
-                    target: InputTarget::Filter,
-                    text: "x".to_string(),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::Paste {
+                target: InputTarget::Filter,
+                text: "x".to_string(),
+            });
 
             assert_eq!(state.ui.table_picker().selected(), 0);
         }
@@ -170,14 +161,10 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.modal.set_mode(InputMode::CommandLine);
 
-            route(
-                &mut state,
-                Action::Paste {
-                    target: InputTarget::CommandLine,
-                    text: "qu\nit".to_string(),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::Paste {
+                target: InputTarget::CommandLine,
+                text: "qu\nit".to_string(),
+            });
 
             assert_eq!(state.command_line_input.content(), "quit");
         }
@@ -187,14 +174,10 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.modal.set_mode(InputMode::ErTablePicker);
 
-            route(
-                &mut state,
-                Action::Paste {
-                    target: InputTarget::ErFilter,
-                    text: "public.users".to_string(),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::Paste {
+                target: InputTarget::ErFilter,
+                text: "public.users".to_string(),
+            });
 
             assert_eq!(
                 state.ui.er_picker().filter_input().content(),
@@ -208,14 +191,10 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.modal.set_mode(InputMode::ErTablePicker);
 
-            route(
-                &mut state,
-                Action::Paste {
-                    target: InputTarget::ErFilter,
-                    text: "public\n.users\r\n".to_string(),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::Paste {
+                target: InputTarget::ErFilter,
+                text: "public\n.users\r\n".to_string(),
+            });
 
             assert_eq!(
                 state.ui.er_picker().filter_input().content(),
@@ -231,14 +210,10 @@ mod tests {
             state.query_history_picker.set_selection_for_test(3);
             assert_eq!(state.query_history_picker.scroll_offset(), 2);
 
-            route(
-                &mut state,
-                Action::Paste {
-                    target: InputTarget::QueryHistoryFilter,
-                    text: "us\ners\r\n".to_string(),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::Paste {
+                target: InputTarget::QueryHistoryFilter,
+                text: "us\ners\r\n".to_string(),
+            });
 
             assert_eq!(state.query_history_picker.filter_input().content(), "users");
             assert_eq!(state.query_history_picker.selected(), 0);
@@ -253,10 +228,10 @@ mod tests {
         fn enter_from_normal_and_exit_returns_to_normal() {
             let mut state = AppState::new("test".to_string());
 
-            route(&mut state, Action::EnterCommandLine, Instant::now());
+            state.route_now(Action::EnterCommandLine);
             assert_eq!(state.input_mode(), InputMode::CommandLine);
 
-            route(&mut state, Action::ExitCommandLine, Instant::now());
+            state.route_now(Action::ExitCommandLine);
             assert_eq!(state.input_mode(), InputMode::Normal);
         }
 
@@ -265,10 +240,10 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.modal.set_mode(InputMode::CellEdit);
 
-            route(&mut state, Action::EnterCommandLine, Instant::now());
+            state.route_now(Action::EnterCommandLine);
             assert_eq!(state.input_mode(), InputMode::CommandLine);
 
-            route(&mut state, Action::ExitCommandLine, Instant::now());
+            state.route_now(Action::ExitCommandLine);
             assert_eq!(state.input_mode(), InputMode::CellEdit);
         }
     }
@@ -297,14 +272,10 @@ mod tests {
             let mut state = state_with_tables(5);
             state.modal.set_mode(InputMode::TablePicker);
 
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::TablePicker,
-                    motion: ListMotion::Next,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ListSelect {
+                target: ListTarget::TablePicker,
+                motion: ListMotion::Next,
+            });
 
             assert_eq!(state.ui.table_picker().selected(), 1);
         }
@@ -315,14 +286,10 @@ mod tests {
             state.modal.set_mode(InputMode::TablePicker);
             state.ui.table_picker_mut().set_selection(2);
 
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::TablePicker,
-                    motion: ListMotion::Next,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ListSelect {
+                target: ListTarget::TablePicker,
+                motion: ListMotion::Next,
+            });
 
             assert_eq!(state.ui.table_picker().selected(), 2);
         }
@@ -333,14 +300,10 @@ mod tests {
             state.modal.set_mode(InputMode::TablePicker);
             state.ui.table_picker_mut().set_selection(3);
 
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::TablePicker,
-                    motion: ListMotion::Previous,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ListSelect {
+                target: ListTarget::TablePicker,
+                motion: ListMotion::Previous,
+            });
 
             assert_eq!(state.ui.table_picker().selected(), 2);
         }
@@ -350,14 +313,10 @@ mod tests {
             let mut state = state_with_tables(5);
             state.modal.set_mode(InputMode::TablePicker);
 
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::TablePicker,
-                    motion: ListMotion::Previous,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ListSelect {
+                target: ListTarget::TablePicker,
+                motion: ListMotion::Previous,
+            });
 
             assert_eq!(state.ui.table_picker().selected(), 0);
         }
@@ -367,14 +326,10 @@ mod tests {
             let mut state = state_with_tables(5);
             state.modal.set_mode(InputMode::ErTablePicker);
 
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::ErTablePicker,
-                    motion: ListMotion::Next,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ListSelect {
+                target: ListTarget::ErTablePicker,
+                motion: ListMotion::Next,
+            });
 
             assert_eq!(state.ui.er_picker().selected(), 1);
         }
@@ -384,14 +339,10 @@ mod tests {
             let mut state = state_with_tables(5);
             state.modal.set_mode(InputMode::ErTablePicker);
 
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::ErTablePicker,
-                    motion: ListMotion::Previous,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ListSelect {
+                target: ListTarget::ErTablePicker,
+                motion: ListMotion::Previous,
+            });
 
             assert_eq!(state.ui.er_picker().selected(), 0);
         }
@@ -401,14 +352,10 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             open_modal_command_palette(&mut state);
 
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::CommandPalette,
-                    motion: ListMotion::Next,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ListSelect {
+                target: ListTarget::CommandPalette,
+                motion: ListMotion::Next,
+            });
 
             assert_eq!(state.ui.table_picker().selected(), 1);
         }
@@ -418,14 +365,10 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.modal.set_mode(InputMode::CommandPalette);
 
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::CommandPalette,
-                    motion: ListMotion::Previous,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ListSelect {
+                target: ListTarget::CommandPalette,
+                motion: ListMotion::Previous,
+            });
 
             assert_eq!(state.ui.table_picker().selected(), 0);
         }
@@ -440,21 +383,13 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.command_line_input = TextInputState::new("before after", 7);
 
-            edit_text(
-                &mut state,
-                &Action::TextKill {
-                    target: InputTarget::CommandLine,
-                    direction: TextKillDirection::ToLineEnd,
-                },
-                Instant::now(),
-            );
-            edit_text(
-                &mut state,
-                &Action::TextYank {
-                    target: InputTarget::CommandLine,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextKill {
+                target: InputTarget::CommandLine,
+                direction: TextKillDirection::ToLineEnd,
+            });
+            state.route_now(Action::TextYank {
+                target: InputTarget::CommandLine,
+            });
 
             assert_eq!(state.command_line_input.content(), "before after");
         }

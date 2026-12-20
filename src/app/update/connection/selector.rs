@@ -126,7 +126,8 @@ mod tests {
     use crate::model::shared::ui_state::ResultNavMode;
     use crate::test_support::endpoint;
     use crate::update::action::{Action, ModalKind};
-    use crate::update::reducer::route;
+
+    use crate::update::test_fixtures::TestActions;
 
     fn create_profile(name: &str) -> ConnectionProfile {
         ConnectionProfile::new_postgres(
@@ -153,11 +154,7 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.ui.set_connection_list_selection(Some(3));
 
-            let effects = route(
-                &mut state,
-                Action::OpenModal(ModalKind::ConnectionSelector),
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::OpenModal(ModalKind::ConnectionSelector));
 
             assert_eq!(state.input_mode(), InputMode::ConnectionSelector);
             assert!(effects.iter().any(|e| matches!(e, Effect::LoadConnections)));
@@ -175,11 +172,7 @@ mod tests {
             state.set_connections(vec![profile]);
             state.ui.set_connection_list_selected_raw(0);
 
-            route(
-                &mut state,
-                Action::RequestDeleteSelectedConnection,
-                Instant::now(),
-            );
+            state.route_now(Action::RequestDeleteSelectedConnection);
 
             assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
             assert_eq!(state.confirm_dialog.title(), "Delete Connection");
@@ -211,11 +204,7 @@ mod tests {
                 &endpoint::postgres("postgres://localhost/db"),
             );
 
-            route(
-                &mut state,
-                Action::RequestDeleteSelectedConnection,
-                Instant::now(),
-            );
+            state.route_now(Action::RequestDeleteSelectedConnection);
 
             assert!(
                 state
@@ -237,11 +226,7 @@ mod tests {
             state.set_connections(vec![]);
             state.modal.set_mode(InputMode::Normal);
 
-            route(
-                &mut state,
-                Action::RequestDeleteSelectedConnection,
-                Instant::now(),
-            );
+            state.route_now(Action::RequestDeleteSelectedConnection);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
         }
@@ -255,11 +240,7 @@ mod tests {
             state.modal.set_mode(InputMode::ConnectionSelector);
             state.modal.set_mode(InputMode::ConnectionSelector);
 
-            route(
-                &mut state,
-                Action::RequestDeleteSelectedConnection,
-                Instant::now(),
-            );
+            state.route_now(Action::RequestDeleteSelectedConnection);
 
             assert_eq!(
                 state.modal.return_destination(),
@@ -289,11 +270,7 @@ mod tests {
             let id_to_delete = profile1.id.clone();
             state.set_connections(vec![profile1, profile2]);
 
-            route(
-                &mut state,
-                Action::ConnectionDeleted(Ok(id_to_delete)),
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionDeleted(Ok(id_to_delete)));
 
             assert_eq!(state.connections().len(), 1);
             assert_eq!(state.connections()[0].name.as_str(), "Second");
@@ -326,20 +303,12 @@ mod tests {
                 &target.endpoint,
             );
 
-            route(
-                &mut state,
-                Action::ConnectionDeleted(Ok(deleted_id)),
-                Instant::now(),
-            );
-            route(
-                &mut state,
-                Action::MySqlConnectionProbed {
-                    target,
-                    run_id: probe_run_id,
-                    outcome: Ok(0),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionDeleted(Ok(deleted_id)));
+            state.route_now(Action::MySqlConnectionProbed {
+                target,
+                run_id: probe_run_id,
+                outcome: Ok(0),
+            });
 
             assert_eq!(state.session.active_connection_id(), Some(&current_id));
             assert!(state.session.pending_mysql_connection_probe().is_none());
@@ -372,20 +341,12 @@ mod tests {
             );
 
             delete_connection(&mut state, deleted_id.clone());
-            route(
-                &mut state,
-                Action::MySqlConnectionProbed {
-                    target,
-                    run_id: probe_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
-                },
-                Instant::now(),
-            );
-            route(
-                &mut state,
-                Action::ConnectionDeleted(Ok(deleted_id)),
-                Instant::now(),
-            );
+            state.route_now(Action::MySqlConnectionProbed {
+                target,
+                run_id: probe_run_id,
+                outcome: Err(DbOperationError::ConnectionFailed("refused".to_string())),
+            });
+            state.route_now(Action::ConnectionDeleted(Ok(deleted_id)));
 
             assert_eq!(state.modal.active_mode(), InputMode::Normal);
             assert!(state.connection_error.error_info().is_none());
@@ -438,11 +399,7 @@ mod tests {
                 .table_prefetch
                 .begin(vec!["public.users".to_string()], true);
 
-            route(
-                &mut state,
-                Action::ConnectionDeleted(Ok(profile_id)),
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionDeleted(Ok(profile_id)));
 
             assert_eq!(state.query.pagination.current_page(), 0);
             assert_eq!(
@@ -500,11 +457,7 @@ mod tests {
                 .set_core_loaded(diagnostics_run_id, SqliteDiagnosticsSnapshot::default());
             let _ = state.sqlite_diagnostics.begin_quick_check();
 
-            route(
-                &mut state,
-                Action::ConnectionDeleted(Ok(profile_id)),
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionDeleted(Ok(profile_id)));
 
             assert_eq!(state.ui.inspector_tab, InspectorTab::Info);
             assert_eq!(state.ui.inspector_scroll_offset, 0);
@@ -523,11 +476,7 @@ mod tests {
             state.set_connections(vec![profile1, profile2]);
             state.ui.set_connection_list_selected_raw(1);
 
-            route(
-                &mut state,
-                Action::ConnectionDeleted(Ok(id_to_delete)),
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionDeleted(Ok(id_to_delete)));
 
             assert_eq!(state.ui.connection_list_selected(), 0);
         }
@@ -539,11 +488,7 @@ mod tests {
             let profile_id = profile.id.clone();
             state.set_connections(vec![profile]);
 
-            route(
-                &mut state,
-                Action::ConnectionDeleted(Ok(profile_id)),
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionDeleted(Ok(profile_id)));
 
             assert!(state.connections().is_empty());
             assert_eq!(state.input_mode(), InputMode::ConnectionSetup);
@@ -564,11 +509,7 @@ mod tests {
             );
             state.modal.set_mode(InputMode::Normal);
 
-            route(
-                &mut state,
-                Action::ConnectionDeleted(Ok(profile_id)),
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionDeleted(Ok(profile_id)));
 
             assert!(state.connections().is_empty());
             assert_ne!(state.input_mode(), InputMode::ConnectionSetup);

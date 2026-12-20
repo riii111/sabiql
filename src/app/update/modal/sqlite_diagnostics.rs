@@ -78,26 +78,20 @@ pub(in crate::update) fn scroll_sqlite_diagnostics(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
 
     use super::*;
     use crate::domain::ConnectionId;
     use crate::test_support::endpoint;
     use crate::update::action::{Action, ModalKind, ScrollTarget};
-    use crate::update::reducer::{reduce, route};
-    use crate::update::test_fixtures;
 
-    fn reduce_at_boundary(state: &mut AppState, action: Action) -> Vec<Effect> {
-        reduce(state, action, Instant::now())
-    }
+    use crate::update::test_fixtures::{self, TestActions};
 
     #[test]
     fn open_starts_split_fetch_for_sqlite_connection() {
         let mut state = AppState::new("test".to_string());
         test_fixtures::activate_sqlite_connection(&mut state, "sqlite:///tmp/app.db");
 
-        let effects =
-            reduce_at_boundary(&mut state, Action::OpenModal(ModalKind::SqliteDiagnostics));
+        let effects = state.reduce_now(Action::OpenModal(ModalKind::SqliteDiagnostics));
 
         assert_eq!(state.input_mode(), InputMode::SqliteDiagnostics);
         assert_eq!(effects.len(), 1);
@@ -120,7 +114,7 @@ mod tests {
             },
         );
 
-        let effects = reduce_at_boundary(&mut state, Action::RunSqliteDiagnosticsQuickCheck);
+        let effects = state.reduce_now(Action::RunSqliteDiagnosticsQuickCheck);
 
         assert!(state.sqlite_diagnostics.is_quick_check_running());
         assert!(matches!(
@@ -138,8 +132,7 @@ mod tests {
             &endpoint::postgres("postgres://localhost/db"),
         );
 
-        let effects =
-            reduce_at_boundary(&mut state, Action::OpenModal(ModalKind::SqliteDiagnostics));
+        let effects = state.reduce_now(Action::OpenModal(ModalKind::SqliteDiagnostics));
 
         assert_eq!(state.input_mode(), InputMode::Normal);
         assert!(effects.is_empty());
@@ -163,7 +156,7 @@ mod tests {
             },
         );
 
-        let effects = reduce_at_boundary(&mut state, Action::RunSqliteDiagnosticsQuickCheck);
+        let effects = state.reduce_now(Action::RunSqliteDiagnosticsQuickCheck);
 
         assert!(effects.is_empty());
         assert!(!state.sqlite_diagnostics.is_quick_check_running());
@@ -177,8 +170,7 @@ mod tests {
         state.modal.set_mode(InputMode::SqliteDiagnostics);
         state.sqlite_diagnostics.begin_core_fetch();
 
-        let effects =
-            reduce_at_boundary(&mut state, Action::CloseModal(ModalKind::SqliteDiagnostics));
+        let effects = state.reduce_now(Action::CloseModal(ModalKind::SqliteDiagnostics));
 
         assert_eq!(state.input_mode(), InputMode::Normal);
         assert!(state.sqlite_diagnostics.snapshot().is_none());
@@ -216,14 +208,10 @@ mod tests {
             .set_core_loaded(current_run_id, current_snapshot.clone());
         let quick_check_running_before = state.sqlite_diagnostics.is_quick_check_running();
 
-        route(
-            &mut state,
-            Action::SqliteDiagnosticsQuickCheckLoaded {
-                run_id: stale_quick_check_run_id,
-                quick_check: DiagnosticField::ok("ok"),
-            },
-            Instant::now(),
-        );
+        state.route_now(Action::SqliteDiagnosticsQuickCheckLoaded {
+            run_id: stale_quick_check_run_id,
+            quick_check: DiagnosticField::ok("ok"),
+        });
 
         assert!(stale_run_id < current_run_id);
         assert!(stale_quick_check_run_id < current_run_id);
@@ -247,14 +235,10 @@ mod tests {
         state.sqlite_diagnostics.clear();
         let current_run_id = state.sqlite_diagnostics.begin_core_fetch();
 
-        route(
-            &mut state,
-            Action::SqliteDiagnosticsCoreLoaded {
-                run_id: stale_run_id,
-                snapshot: Box::new(SqliteDiagnosticsSnapshot::default()),
-            },
-            Instant::now(),
-        );
+        state.route_now(Action::SqliteDiagnosticsCoreLoaded {
+            run_id: stale_run_id,
+            snapshot: Box::new(SqliteDiagnosticsSnapshot::default()),
+        });
 
         assert!(stale_run_id < current_run_id);
         assert!(state.sqlite_diagnostics.snapshot().is_none());
@@ -269,15 +253,11 @@ mod tests {
         test_fixtures::activate_sqlite_connection(&mut state, "sqlite:///tmp/app.db");
         state.sqlite_diagnostics.apply_viewport_metrics(5, 10);
 
-        route(
-            &mut state,
-            Action::Scroll {
-                target: ScrollTarget::SqliteDiagnostics,
-                direction: ScrollDirection::Down,
-                amount: ScrollAmount::Line,
-            },
-            Instant::now(),
-        );
+        state.route_now(Action::Scroll {
+            target: ScrollTarget::SqliteDiagnostics,
+            direction: ScrollDirection::Down,
+            amount: ScrollAmount::Line,
+        });
 
         assert_eq!(state.sqlite_diagnostics.scroll_offset(), 0);
     }

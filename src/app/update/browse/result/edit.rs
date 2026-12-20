@@ -128,11 +128,10 @@ mod tests {
     use crate::test_support::endpoint;
     use crate::update::action::CursorMove;
     use crate::update::action::InputTarget;
-    use crate::update::reducer::route;
-    use crate::update::test_fixtures::edit_text;
+
+    use crate::update::test_fixtures::{self, TestActions, preview_row, typed_preview_row};
     use rstest::rstest;
     use std::sync::Arc;
-    use std::time::Instant;
 
     mod cell_edit_entry_guardrails {
         use crate::test_support;
@@ -152,13 +151,7 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state
                 .query
-                .set_current_result(Arc::new(QueryResult::success(
-                    String::new(),
-                    vec!["id".to_string(), "name".to_string()],
-                    vec![vec!["1".to_string(), "alice".to_string()]],
-                    1,
-                    QuerySource::Preview,
-                )));
+                .set_current_result(preview_row("", [("id", "1"), ("name", "alice")], 1));
             state.query.pagination.reset_for_table("public", "users");
             state.result_interaction.activate_cell(0, 1);
             state
@@ -178,7 +171,7 @@ mod tests {
                 .replace_cell_edit_draft("modified".to_string());
             state.modal.set_mode(InputMode::Normal);
 
-            route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            state.route_now(Action::ResultEnterCellEdit);
 
             assert_eq!(state.input_mode(), InputMode::CellEdit);
             assert_eq!(
@@ -200,7 +193,7 @@ mod tests {
                 .result_interaction
                 .replace_cell_edit_draft("stale-modified".to_string());
 
-            route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            state.route_now(Action::ResultEnterCellEdit);
 
             assert_eq!(state.input_mode(), InputMode::CellEdit);
             assert_eq!(state.result_interaction.cell_edit().col(), Some(1));
@@ -215,22 +208,18 @@ mod tests {
             #[case] expected_error: &str,
         ) {
             let mut state = AppState::new("test".to_string());
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    String::new(),
-                    vec!["id".to_string(), "payload".to_string()],
-                    vec![vec![QueryValue::text("1"), cell_value]],
-                    1,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "",
+                [("id", QueryValue::text("1")), ("payload", cell_value)],
+                1,
+            ));
             state.query.pagination.reset_for_table("public", "users");
             state.result_interaction.activate_cell(0, 1);
             state
                 .session
                 .set_table_detail_raw(Some(minimal_users_table()));
 
-            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            let effects = state.route_now(Action::ResultEnterCellEdit);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -245,25 +234,21 @@ mod tests {
                 "sqlite",
                 &endpoint::sqlite("sqlite:///tmp/app.db"),
             );
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    String::new(),
-                    vec!["id".to_string(), "payload".to_string()],
-                    vec![vec![
-                        QueryValue::SqlLiteral("1".to_string()),
-                        QueryValue::SqlLiteral("42".to_string()),
-                    ]],
-                    1,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "",
+                [
+                    ("id", QueryValue::SqlLiteral("1".to_string())),
+                    ("payload", QueryValue::SqlLiteral("42".to_string())),
+                ],
+                1,
+            ));
             state.query.pagination.reset_for_table("public", "users");
             state.result_interaction.activate_cell(0, 1);
             state
                 .session
                 .set_table_detail_raw(Some(minimal_users_table()));
 
-            route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            state.route_now(Action::ResultEnterCellEdit);
 
             assert_eq!(state.input_mode(), InputMode::CellEdit);
             assert_eq!(state.result_interaction.cell_edit().draft_value(), "42");
@@ -272,22 +257,21 @@ mod tests {
         #[test]
         fn text_with_nul_keeps_raw_draft_on_entry() {
             let mut state = AppState::new("test".to_string());
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    String::new(),
-                    vec!["id".to_string(), "payload".to_string()],
-                    vec![vec![QueryValue::text("1"), QueryValue::text("a\0b")]],
-                    1,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "",
+                [
+                    ("id", QueryValue::text("1")),
+                    ("payload", QueryValue::text("a\0b")),
+                ],
+                1,
+            ));
             state.query.pagination.reset_for_table("public", "users");
             state.result_interaction.activate_cell(0, 1);
             state
                 .session
                 .set_table_detail_raw(Some(minimal_users_table()));
 
-            route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            state.route_now(Action::ResultEnterCellEdit);
 
             assert_eq!(state.input_mode(), InputMode::CellEdit);
             assert_eq!(
@@ -307,7 +291,7 @@ mod tests {
                 ..test_support::table::minimal("", "")
             }));
 
-            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            let effects = state.route_now(Action::ResultEnterCellEdit);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -324,7 +308,7 @@ mod tests {
             table.kind_info = test_support::table::view_kind_info();
             state.session.set_table_detail_raw(Some(table));
 
-            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            let effects = state.route_now(Action::ResultEnterCellEdit);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -350,7 +334,7 @@ mod tests {
             ];
             state.session.set_table_detail_raw(Some(table));
 
-            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            let effects = state.route_now(Action::ResultEnterCellEdit);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -371,7 +355,7 @@ mod tests {
                 .begin_cell_edit(0, 1, "alice".to_string());
             state.modal.set_mode(InputMode::CellEdit);
 
-            route(&mut state, Action::ResultCancelCellEdit, Instant::now());
+            state.route_now(Action::ResultCancelCellEdit);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(!state.result_interaction.cell_edit().is_active());
@@ -391,7 +375,7 @@ mod tests {
                 .replace_cell_edit_draft("bob".to_string());
             state.modal.set_mode(InputMode::CellEdit);
 
-            route(&mut state, Action::ResultCancelCellEdit, Instant::now());
+            state.route_now(Action::ResultCancelCellEdit);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(state.result_interaction.cell_edit().is_active());
@@ -467,7 +451,7 @@ mod tests {
         fn json_cell_routes_to_json_detail_instead_of_cell_edit() {
             let mut state = state_with_json_column();
 
-            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            let effects = state.route_now(Action::ResultEnterCellEdit);
 
             assert!(effects.is_empty());
             assert_ne!(state.input_mode(), InputMode::CellEdit);
@@ -477,7 +461,7 @@ mod tests {
         fn json_cell_after_hidden_primary_key_opens_json_detail() {
             let mut state = state_with_hidden_primary_key_json_column();
 
-            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            let effects = state.route_now(Action::ResultEnterCellEdit);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::JsonDetail);
@@ -486,25 +470,17 @@ mod tests {
         #[test]
         fn mysql_json_sql_null_uses_null_edit_reason() {
             let mut state = state_with_json_column();
-            state.session.activate_connection(
-                &ConnectionId::from_string("mysql-test"),
-                "mysql",
-                &endpoint::mysql("mysql://localhost/test", None),
-            );
+            test_fixtures::activate_fixed_mysql(&mut state);
             let mut table = state.session.table_detail().expect("table detail").clone();
             table.columns[1].data_type = "json".to_string();
             state.session.set_table_detail_raw(Some(table));
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success_with_values(
-                    String::new(),
-                    vec!["id".to_string(), "name".to_string()],
-                    vec![vec![QueryValue::text("1"), QueryValue::Null]],
-                    1,
-                    QuerySource::Preview,
-                )));
+            state.query.set_current_result(typed_preview_row(
+                "",
+                [("id", QueryValue::text("1")), ("name", QueryValue::Null)],
+                1,
+            ));
 
-            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            let effects = state.route_now(Action::ResultEnterCellEdit);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -517,13 +493,9 @@ mod tests {
         #[test]
         fn sqlite_json_cell_opens_inline_edit() {
             let mut state = state_with_json_column();
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
+            test_fixtures::activate_fixed_sqlite(&mut state);
 
-            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            let effects = state.route_now(Action::ResultEnterCellEdit);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::CellEdit);
@@ -533,25 +505,17 @@ mod tests {
         #[test]
         fn sqlite_text_json_cell_edits_raw_value() {
             let mut state = cell_edit_entry_guardrails::preview_state_with_selection();
-            state.session.activate_connection(
-                &ConnectionId::from_string("sqlite-test"),
-                "sqlite",
-                &endpoint::sqlite("sqlite:///tmp/app.db"),
-            );
-            state
-                .query
-                .set_current_result(Arc::new(QueryResult::success(
-                    String::new(),
-                    vec!["id".to_string(), "name".to_string()],
-                    vec![vec!["1".to_string(), r#"{"b":2,"a":1}"#.to_string()]],
-                    1,
-                    QuerySource::Preview,
-                )));
+            test_fixtures::activate_fixed_sqlite(&mut state);
+            state.query.set_current_result(preview_row(
+                "",
+                [("id", "1"), ("name", r#"{"b":2,"a":1}"#)],
+                1,
+            ));
             state
                 .session
                 .set_table_detail_raw(Some(cell_edit_entry_guardrails::minimal_users_table()));
 
-            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            let effects = state.route_now(Action::ResultEnterCellEdit);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::CellEdit);
@@ -573,7 +537,7 @@ mod tests {
                 .set_table_detail_raw(Some(cell_edit_entry_guardrails::minimal_users_table()));
             state.session.enable_read_only();
 
-            let effects = route(&mut state, Action::ResultEnterCellEdit, Instant::now());
+            let effects = state.route_now(Action::ResultEnterCellEdit);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -603,13 +567,9 @@ mod tests {
         fn delete_at_end_is_noop() {
             let mut state = state_in_cell_edit("abc", 3);
 
-            edit_text(
-                &mut state,
-                &Action::TextDelete {
-                    target: InputTarget::ResultCellEdit,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextDelete {
+                target: InputTarget::ResultCellEdit,
+            });
 
             assert_eq!(state.result_interaction.cell_edit().draft_value(), "abc");
         }
@@ -618,14 +578,10 @@ mod tests {
         fn move_cursor_right_increments() {
             let mut state = state_in_cell_edit("abc", 1);
 
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::ResultCellEdit,
-                    direction: CursorMove::Right,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextMoveCursor {
+                target: InputTarget::ResultCellEdit,
+                direction: CursorMove::Right,
+            });
 
             assert_eq!(state.result_interaction.cell_edit().input().cursor(), 2);
         }
@@ -634,14 +590,10 @@ mod tests {
         fn move_cursor_end_jumps_to_end() {
             let mut state = state_in_cell_edit("abc", 0);
 
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::ResultCellEdit,
-                    direction: CursorMove::LineEnd,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextMoveCursor {
+                target: InputTarget::ResultCellEdit,
+                direction: CursorMove::LineEnd,
+            });
 
             assert_eq!(state.result_interaction.cell_edit().input().cursor(), 3);
         }

@@ -50,6 +50,7 @@ pub(super) fn check_er_completion(state: &mut AppState) -> Vec<Effect> {
 mod tests {
     use crate::test_support;
     use crate::test_support::endpoint;
+    use crate::update::test_fixtures::TestActions;
 
     use super::*;
     use crate::cmd::effect::Effect;
@@ -59,9 +60,8 @@ mod tests {
     use crate::model::shared::input_mode::InputMode;
     use crate::ports::outbound::DbOperationError;
     use crate::update::action::{Action, ModalKind};
-    use crate::update::reducer::route;
+
     use std::sync::Arc;
-    use std::time::Instant;
 
     fn state_with_dsn(dsn: &str) -> AppState {
         let mut state = AppState::new("test".to_string());
@@ -119,11 +119,7 @@ mod tests {
         assert!(state.table_prefetch.failed_prefetch("public.users"));
         assert!(state.table_prefetch.failed_prefetch("public.orders"));
         assert_eq!(state.er_preparation.status(), ErStatus::Idle);
-        route(
-            &mut state,
-            Action::CloseModal(ModalKind::CellDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::CloseModal(ModalKind::CellDetail));
         assert_eq!(state.input_mode(), InputMode::Normal);
         assert!(state.er_failure_previous_detail.is_none());
     }
@@ -140,11 +136,7 @@ mod tests {
             .table_prefetch
             .fail("public.users".into(), "denied".into());
         check_er_completion(&mut state);
-        route(
-            &mut state,
-            Action::CloseModal(ModalKind::CellDetail),
-            Instant::now(),
-        );
+        state.route_now(Action::CloseModal(ModalKind::CellDetail));
         assert_eq!(state.input_mode(), InputMode::CellDetail);
         assert_eq!(state.cell_detail.content(), "before");
         assert!(state.cell_detail.is_active());
@@ -173,14 +165,10 @@ mod tests {
             let stale_run_id = state.session.begin_metadata_refresh();
             let _current_run_id = state.session.begin_metadata_refresh();
 
-            let effects = route(
-                &mut state,
-                Action::MetadataLoaded {
-                    run_id: stale_run_id,
-                    outcome: Ok(metadata_with_users()),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::MetadataLoaded {
+                run_id: stale_run_id,
+                outcome: Ok(metadata_with_users()),
+            });
 
             assert!(effects.is_empty());
             assert!(state.session.metadata().is_none());
@@ -193,16 +181,12 @@ mod tests {
             let current_generation = state.session.selection_generation();
             let _ = state.session.begin_table_detail_run();
 
-            route(
-                &mut state,
-                Action::TableDetailLoaded {
-                    endpoint: endpoint::postgres("postgres://localhost/test"),
-                    run_id,
-                    outcome: Ok(empty_table("public", "users")),
-                    generation: current_generation,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TableDetailLoaded {
+                endpoint: endpoint::postgres("postgres://localhost/test"),
+                run_id,
+                outcome: Ok(empty_table("public", "users")),
+                generation: current_generation,
+            });
 
             assert!(state.session.table_detail().is_none());
         }
@@ -215,16 +199,12 @@ mod tests {
                 .select_table("public", "users", &mut state.query);
             let run_id = state.session.begin_table_detail_run();
 
-            route(
-                &mut state,
-                Action::TableDetailLoaded {
-                    endpoint: endpoint::postgres("postgres://localhost/test"),
-                    run_id,
-                    outcome: Err(DbOperationError::PermissionDenied("denied".to_string())),
-                    generation,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TableDetailLoaded {
+                endpoint: endpoint::postgres("postgres://localhost/test"),
+                run_id,
+                outcome: Err(DbOperationError::PermissionDenied("denied".to_string())),
+                generation,
+            });
 
             assert!(matches!(
                 state.session.table_detail_state(),
@@ -245,30 +225,22 @@ mod tests {
             let detail_run_id = state.session.begin_table_detail_run();
             let metadata_run_id = state.session.begin_metadata_refresh();
 
-            route(
-                &mut state,
-                Action::MetadataLoaded {
-                    run_id: metadata_run_id,
-                    outcome: Err(DbOperationError::PermissionDenied("denied".to_string())),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::MetadataLoaded {
+                run_id: metadata_run_id,
+                outcome: Err(DbOperationError::PermissionDenied("denied".to_string())),
+            });
             assert!(matches!(
                 state.session.table_detail_state(),
                 TableDetailState::Error(_)
             ));
             assert!(!state.session.is_current_table_detail_run(detail_run_id));
 
-            route(
-                &mut state,
-                Action::TableDetailLoaded {
-                    endpoint: endpoint::postgres("postgres://localhost/test"),
-                    run_id: detail_run_id,
-                    outcome: Ok(empty_table("public", "users")),
-                    generation,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TableDetailLoaded {
+                endpoint: endpoint::postgres("postgres://localhost/test"),
+                run_id: detail_run_id,
+                outcome: Ok(empty_table("public", "users")),
+                generation,
+            });
 
             assert!(matches!(
                 state.session.table_detail_state(),
@@ -289,16 +261,12 @@ mod tests {
                     .select_table("public", "orders", &mut state.query);
             let current_run_id = state.session.begin_table_detail_run();
 
-            route(
-                &mut state,
-                Action::TableDetailLoaded {
-                    endpoint: endpoint::postgres("postgres://localhost/test"),
-                    run_id: current_run_id,
-                    outcome: Err(DbOperationError::PermissionDenied("denied".to_string())),
-                    generation: stale_generation,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TableDetailLoaded {
+                endpoint: endpoint::postgres("postgres://localhost/test"),
+                run_id: current_run_id,
+                outcome: Err(DbOperationError::PermissionDenied("denied".to_string())),
+                generation: stale_generation,
+            });
 
             assert_eq!(state.session.selection_generation(), current_generation);
             assert!(matches!(
@@ -323,7 +291,7 @@ mod tests {
                 .session
                 .set_connection_state(ConnectionState::Connected);
 
-            let effects = route(&mut state, Action::ReloadMetadata, Instant::now());
+            let effects = state.route_now(Action::ReloadMetadata);
 
             assert!(
                 effects
@@ -368,7 +336,7 @@ mod tests {
 
             let metadata = make_metadata(vec![("public", "orders")]);
             let action = metadata_loaded_action(&mut state, metadata);
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert!(matches!(
                 effects.as_slice(),
@@ -396,14 +364,10 @@ mod tests {
             state.modal.set_mode(InputMode::SqliteDiagnostics);
             let metadata_run_id = state.session.begin_metadata_refresh();
 
-            let effects = route(
-                &mut state,
-                Action::MetadataLoaded {
-                    run_id: metadata_run_id,
-                    outcome: Ok(make_metadata(vec![("public", "orders")])),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::MetadataLoaded {
+                run_id: metadata_run_id,
+                outcome: Ok(make_metadata(vec![("public", "orders")])),
+            });
 
             assert!(
                 effects
@@ -428,7 +392,7 @@ mod tests {
             // "orders" comes before "users" alphabetically, so "users" → index 1
             let metadata = make_metadata(vec![("public", "orders"), ("public", "users")]);
             let action = metadata_loaded_action(&mut state, metadata);
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert_eq!(state.query.pagination.table(), "users");
             assert_eq!(state.ui.explorer_selected(), 1);
@@ -445,7 +409,7 @@ mod tests {
 
             let metadata = make_metadata(vec![("public", "orders"), ("public", "users")]);
             let action = metadata_loaded_action(&mut state, metadata);
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert!(matches!(
                 effects.as_slice(),

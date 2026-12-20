@@ -138,7 +138,6 @@ pub(in crate::update) fn retry_connection(state: &mut AppState) -> Vec<Effect> {
 #[cfg(test)]
 mod tests {
     use crate::update::action::Action;
-    use std::time::Instant;
 
     use super::*;
     use crate::domain::ConnectionId;
@@ -146,8 +145,8 @@ mod tests {
     use crate::model::connection::state::ConnectionState;
     use crate::test_support::endpoint;
     use crate::update::action::ScrollTarget;
-    use crate::update::reducer::route;
-    use crate::update::test_fixtures;
+
+    use crate::update::test_fixtures::{self, TestActions};
 
     mod scroll_down {
         use super::*;
@@ -172,11 +171,11 @@ mod tests {
 
             let action = scroll_down_action();
 
-            route(&mut state, action.clone(), Instant::now());
-            route(&mut state, action.clone(), Instant::now());
+            state.route_now(action.clone());
+            state.route_now(action.clone());
             assert_eq!(state.connection_error.scroll_offset(), 2);
 
-            route(&mut state, action, Instant::now());
+            state.route_now(action);
             assert_eq!(state.connection_error.scroll_offset(), 2);
         }
     }
@@ -194,7 +193,7 @@ mod tests {
             );
             state.modal.set_mode(InputMode::ConnectionError);
 
-            route(&mut state, Action::ReenterConnectionSetup, Instant::now());
+            state.route_now(Action::ReenterConnectionSetup);
 
             assert_eq!(state.input_mode(), InputMode::ConnectionError);
         }
@@ -211,7 +210,7 @@ mod tests {
             );
             state.modal.set_mode(InputMode::ConnectionError);
 
-            route(&mut state, Action::ReenterConnectionSetup, Instant::now());
+            state.route_now(Action::ReenterConnectionSetup);
 
             assert_eq!(state.input_mode(), InputMode::ConnectionError);
         }
@@ -222,7 +221,7 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/db");
             state.modal.set_mode(InputMode::ConnectionError);
 
-            route(&mut state, Action::ReenterConnectionSetup, Instant::now());
+            state.route_now(Action::ReenterConnectionSetup);
 
             assert_eq!(state.input_mode(), InputMode::ConnectionSetup);
         }
@@ -239,7 +238,7 @@ mod tests {
         state.session.set_connection_state(ConnectionState::Failed);
         state.modal.set_mode(InputMode::ConnectionError);
 
-        let effects = route(&mut state, Action::RetryConnection, Instant::now());
+        let effects = state.route_now(Action::RetryConnection);
 
         assert!(effects.iter().any(|effect| matches!(
             effect,
@@ -276,7 +275,7 @@ mod tests {
         state.session.set_connection_state(ConnectionState::Failed);
         state.modal.set_mode(InputMode::ConnectionError);
 
-        let effects = route(&mut state, Action::RetryConnection, Instant::now());
+        let effects = state.route_now(Action::RetryConnection);
 
         assert!(effects.is_empty());
         assert_eq!(state.input_mode(), InputMode::ConnectionError);
@@ -315,7 +314,7 @@ mod tests {
         ));
         state.modal.set_mode(InputMode::ConnectionError);
 
-        route(&mut state, Action::CloseConnectionError, Instant::now());
+        state.route_now(Action::CloseConnectionError);
 
         assert!(state.session.pending_mysql_connection_probe().is_none());
         assert!(state.connection_error.error_info().is_none());
@@ -352,7 +351,7 @@ mod tests {
         state.modal.set_mode(InputMode::ConnectionError);
 
         assert!(!state.session.has_pending_connection_switch());
-        route(&mut state, Action::CloseConnectionError, Instant::now());
+        state.route_now(Action::CloseConnectionError);
 
         assert!(state.session.pending_mysql_connection_probe().is_none());
         assert!(state.connection_error.error_info().is_none());
@@ -392,7 +391,7 @@ mod tests {
         ));
         state.modal.set_mode(InputMode::ConnectionError);
 
-        route(&mut state, Action::ReenterConnectionSetup, Instant::now());
+        state.route_now(Action::ReenterConnectionSetup);
 
         assert_eq!(state.input_mode(), InputMode::ConnectionError);
         assert_eq!(

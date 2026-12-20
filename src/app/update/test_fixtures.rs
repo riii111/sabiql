@@ -9,12 +9,75 @@ use crate::policy::write::write_guardrails::{
 };
 use crate::test_support::endpoint;
 use crate::test_support::table::minimal as minimal_table;
-use crate::update::action::WriteOutcome;
 use crate::update::action::{Action, ConnectionTarget, QueryContext};
+use crate::update::action::{ScrollAmount, ScrollDirection, ScrollTarget, WriteOutcome};
 use crate::update::connection::lifecycle;
 use crate::update::reducer::{reduce, route};
 use std::sync::Arc;
 use std::time::Instant;
+
+pub(super) trait TestActions {
+    fn route_now(&mut self, action: Action) -> Vec<Effect>;
+    fn reduce_now(&mut self, action: Action) -> Vec<Effect>;
+}
+
+impl TestActions for AppState {
+    fn route_now(&mut self, action: Action) -> Vec<Effect> {
+        route(self, action, Instant::now())
+    }
+
+    fn reduce_now(&mut self, action: Action) -> Vec<Effect> {
+        reduce(self, action, Instant::now())
+    }
+}
+
+pub(super) fn preview_row<const N: usize>(
+    sql: &str,
+    cells: [(&str, &str); N],
+    elapsed_ms: u64,
+) -> Arc<QueryResult> {
+    let (columns, row) = cells
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .unzip();
+    Arc::new(QueryResult::success(
+        sql.to_owned(),
+        columns,
+        vec![row],
+        elapsed_ms,
+        QuerySource::Preview,
+    ))
+}
+
+pub(super) fn typed_preview_row<const N: usize>(
+    sql: &str,
+    cells: [(&str, QueryValue); N],
+    elapsed_ms: u64,
+) -> Arc<QueryResult> {
+    let (columns, row) = cells
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .unzip();
+    Arc::new(QueryResult::success_with_values(
+        sql.to_owned(),
+        columns,
+        vec![row],
+        elapsed_ms,
+        QuerySource::Preview,
+    ))
+}
+
+pub(super) fn sql_modal_state() -> AppState {
+    let mut state = AppState::new("test".to_string());
+    state.modal.set_mode(InputMode::SqlModal);
+    state
+}
+
+pub(super) fn sql_modal_with_query(sql: &str) -> AppState {
+    let mut state = sql_modal_state();
+    state.sql_modal.editor.set_content(sql.to_string());
+    state
+}
 
 pub fn activate_postgres_connection(state: &mut AppState, label: &str) {
     state
@@ -32,6 +95,22 @@ pub fn activate_mysql_connection(state: &mut AppState, label: &str) {
     state
         .session
         .activate_connection(&ConnectionId::new(), "mysql", &endpoint::mysql(label, None));
+}
+
+pub fn activate_fixed_sqlite(state: &mut AppState) {
+    state.session.activate_connection(
+        &ConnectionId::from_string("sqlite-test"),
+        "sqlite",
+        &endpoint::sqlite("sqlite:///tmp/app.db"),
+    );
+}
+
+pub fn activate_fixed_mysql(state: &mut AppState) {
+    state.session.activate_connection(
+        &ConnectionId::from_string("mysql-test"),
+        "mysql",
+        &endpoint::mysql("mysql://localhost/test", None),
+    );
 }
 
 pub fn state_after_delete_success() -> AppState {
@@ -102,13 +181,7 @@ pub fn complete_table_preview(state: &mut AppState, now: Instant) {
                 generation,
                 target_page: 0,
             },
-            outcome: Ok(Arc::new(QueryResult::success(
-                "SELECT * FROM users".to_string(),
-                vec!["id".to_string()],
-                vec![vec!["1".to_string()]],
-                1,
-                QuerySource::Preview,
-            ))),
+            outcome: Ok(preview_row("SELECT * FROM users", [("id", "1")], 1)),
         },
         now,
     );
@@ -141,8 +214,16 @@ pub fn seed_table_detail_cache(state: &mut AppState, qualified_name: &str) {
         .insert(qualified_name.to_string(), minimal_table(schema, name));
 }
 
-pub fn edit_text(state: &mut AppState, action: &Action, now: Instant) -> Vec<Effect> {
-    route(state, action.clone(), now)
+pub fn scroll_action(
+    target: ScrollTarget,
+    direction: ScrollDirection,
+    amount: ScrollAmount,
+) -> Action {
+    Action::Scroll {
+        target,
+        direction,
+        amount,
+    }
 }
 
 pub fn switch_connection(state: &mut AppState, target: ConnectionTarget) -> Vec<Effect> {

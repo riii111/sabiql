@@ -111,7 +111,7 @@ pub(super) mod tests {
     };
     use crate::model::app_state::AppState;
     use crate::update::action::{Action, QueryContext};
-    use crate::update::test_fixtures;
+    use crate::update::test_fixtures::{self, preview_row};
 
     #[test]
     fn table_load_reloads_only_detail_while_mysql_probe_is_pending() {
@@ -200,13 +200,7 @@ pub(super) mod tests {
     }
 
     pub fn editable_preview_result() -> Arc<QueryResult> {
-        Arc::new(QueryResult::success(
-            "SELECT * FROM users".to_string(),
-            vec!["id".to_string(), "name".to_string()],
-            vec![vec!["1".to_string(), "Alice".to_string()]],
-            10,
-            QuerySource::Preview,
-        ))
+        preview_row("SELECT * FROM users", [("id", "1"), ("name", "Alice")], 10)
     }
 
     pub fn users_table_detail() -> Table {
@@ -248,17 +242,15 @@ pub(super) mod tests {
     }
 
     pub fn editable_preview_result_with_json() -> Arc<QueryResult> {
-        Arc::new(QueryResult::success(
-            "SELECT * FROM users".to_string(),
-            vec!["id".to_string(), "name".to_string(), "metadata".to_string()],
-            vec![vec![
-                "1".to_string(),
-                "Alice".to_string(),
-                r#"{"role":"admin"}"#.to_string(),
-            ]],
+        preview_row(
+            "SELECT * FROM users",
+            [
+                ("id", "1"),
+                ("name", "Alice"),
+                ("metadata", r#"{"role":"admin"}"#),
+            ],
             10,
-            QuerySource::Preview,
-        ))
+        )
     }
 
     // Mirrors the executor's command-tag path: affected rows become row_count

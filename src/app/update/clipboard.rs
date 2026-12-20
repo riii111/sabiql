@@ -29,6 +29,7 @@ pub(in crate::update) fn copied(
 
 #[cfg(test)]
 mod tests {
+    use crate::update::test_fixtures::TestActions;
     use rstest::rstest;
 
     use super::*;
@@ -97,14 +98,10 @@ mod tests {
     ) {
         let mut state = AppState::new("test".to_string());
 
-        route(
-            &mut state,
-            Action::Copied {
-                target,
-                outcome: Err(ClipboardError::Unavailable("no display".into())),
-            },
-            Instant::now(),
-        );
+        state.route_now(Action::Copied {
+            target,
+            outcome: Err(ClipboardError::Unavailable("no display".into())),
+        });
 
         assert_eq!(state.messages.last_error.as_deref(), Some(expected));
         assert!(state.flash_timers.result().is_none());

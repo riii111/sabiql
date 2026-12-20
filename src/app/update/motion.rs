@@ -94,6 +94,9 @@ fn scroll_offset(state: &AppState, pane: ScrolledPane) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use crate::update::action::ScrollAmount::{HalfPage, Line};
+    use crate::update::action::ScrollDirection::{Down, Right, Up};
+    use crate::update::test_fixtures::scroll_action;
     use std::time::Duration;
 
     use super::*;
@@ -101,7 +104,7 @@ mod tests {
 
     use crate::domain::{QueryResult, QuerySource};
     use crate::model::shared::input_mode::InputMode;
-    use crate::update::action::ScrollDirection;
+
     use crate::update::reducer::reduce;
 
     fn motion_state() -> AppState {
@@ -111,11 +114,7 @@ mod tests {
     }
 
     fn page_down() -> Action {
-        Action::Scroll {
-            target: ScrollTarget::Result,
-            direction: ScrollDirection::Down,
-            amount: ScrollAmount::HalfPage,
-        }
+        scroll_action(ScrollTarget::Result, Down, HalfPage)
     }
 
     #[test]
@@ -206,11 +205,7 @@ mod tests {
         let mut state = motion_state();
         state.modal.set_mode(InputMode::Help);
         let now = Instant::now();
-        let action = Action::Scroll {
-            target: ScrollTarget::Help,
-            direction: ScrollDirection::Down,
-            amount: ScrollAmount::HalfPage,
-        };
+        let action = scroll_action(ScrollTarget::Help, Down, HalfPage);
         let probe = MotionProbe::capture(&state, &action);
 
         state.ui.help_mut().set_scroll_offset(12);
@@ -226,11 +221,7 @@ mod tests {
         let probe = MotionProbe::capture(&state, &page_down());
         state.result_interaction.set_scroll_offset(20);
         probe.record(&mut state, now);
-        let line_up = Action::Scroll {
-            target: ScrollTarget::Result,
-            direction: ScrollDirection::Up,
-            amount: ScrollAmount::Line,
-        };
+        let line_up = scroll_action(ScrollTarget::Result, Up, Line);
 
         let probe = MotionProbe::capture(&state, &line_up);
         state.result_interaction.set_scroll_offset(19);
@@ -352,11 +343,7 @@ mod tests {
         let start = Instant::now();
         reduce(&mut state, page_down(), start);
         let target = state.result_interaction.scroll_offset();
-        let line_up = Action::Scroll {
-            target: ScrollTarget::Result,
-            direction: ScrollDirection::Up,
-            amount: ScrollAmount::Line,
-        };
+        let line_up = scroll_action(ScrollTarget::Result, Up, Line);
 
         reduce(&mut state, line_up, start + Duration::from_millis(30));
 
@@ -384,11 +371,7 @@ mod tests {
         let target = state.result_interaction.scroll_offset();
         let drawn_at = start + Duration::from_millis(30);
         state.motion.note_frame(drawn_at);
-        let right = Action::Scroll {
-            target: ScrollTarget::Result,
-            direction: ScrollDirection::Right,
-            amount: ScrollAmount::Line,
-        };
+        let right = scroll_action(ScrollTarget::Result, Right, Line);
 
         reduce(&mut state, right, drawn_at);
 
@@ -403,11 +386,7 @@ mod tests {
     fn line_scroll_draws_new_offset_immediately() {
         let mut state = motion_state();
         let now = Instant::now();
-        let line_down = Action::Scroll {
-            target: ScrollTarget::Result,
-            direction: ScrollDirection::Down,
-            amount: ScrollAmount::Line,
-        };
+        let line_down = scroll_action(ScrollTarget::Result, Down, Line);
         let probe = MotionProbe::capture(&state, &line_down);
 
         state.result_interaction.set_scroll_offset(1);

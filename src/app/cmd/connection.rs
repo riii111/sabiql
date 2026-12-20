@@ -200,6 +200,7 @@ async fn normalize_sqlite_profile(
 
 #[cfg(test)]
 mod tests {
+    use crate::cmd::test_fixtures::RunnerFixture;
     use std::sync::Arc;
     use tokio::sync::mpsc;
 
@@ -215,7 +216,6 @@ mod tests {
     use crate::ports::outbound::connection_store::MockConnectionStore;
     use crate::ports::outbound::metadata::MockMetadataProvider;
     use crate::ports::outbound::mysql_connection_probe::MockMySqlConnectionProbe;
-    use crate::ports::outbound::query_executor::MockQueryExecutor;
     use crate::ports::outbound::{
         ConnectionStoreError, DbOperationError, MySqlConnectionProbeResult,
     };
@@ -278,13 +278,12 @@ mod tests {
             });
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_probe(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(store),
-                tx,
-                Arc::new(probe),
-            );
+            let runner = RunnerFixture {
+                connection_store: Arc::new(store),
+                mysql_connection_probe: Arc::new(probe),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
@@ -326,13 +325,12 @@ mod tests {
             let mut store = MockConnectionStore::new();
             store.expect_save().never();
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_probe(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(store),
-                tx,
-                Arc::new(probe),
-            );
+            let runner = RunnerFixture {
+                connection_store: Arc::new(store),
+                mysql_connection_probe: Arc::new(probe),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
             let run = test_fixtures::run_one_effect(
                 &runner,
                 Effect::SaveAndConnect {
@@ -379,13 +377,12 @@ mod tests {
             let mut store = MockConnectionStore::new();
             store.expect_save().never();
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner_with_probe(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(store),
-                tx,
-                Arc::new(probe),
-            );
+            let runner = RunnerFixture {
+                connection_store: Arc::new(store),
+                mysql_connection_probe: Arc::new(probe),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
             let mut renderer = NoopRenderer;
             let mut state = AppState::new("test".to_string());
 
@@ -429,12 +426,12 @@ mod tests {
             let mut store = MockConnectionStore::new();
             store.expect_save().never();
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(provider),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(store),
-                tx,
-            );
+            let runner = RunnerFixture {
+                metadata_provider: Arc::new(provider),
+                connection_store: Arc::new(store),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
 
             runner
                 .execute_effects(
@@ -471,12 +468,12 @@ mod tests {
             let mut store = MockConnectionStore::new();
             store.expect_save().once().returning(|_| Ok(()));
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(provider),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(store),
-                tx,
-            );
+            let runner = RunnerFixture {
+                metadata_provider: Arc::new(provider),
+                connection_store: Arc::new(store),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
 
             let run = test_fixtures::run_one_effect(
                 &runner,
@@ -517,12 +514,12 @@ mod tests {
                 ))))
             });
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(provider),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(store),
-                tx,
-            );
+            let runner = RunnerFixture {
+                metadata_provider: Arc::new(provider),
+                connection_store: Arc::new(store),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
 
             let run = test_fixtures::run_one_effect(
                 &runner,
@@ -620,12 +617,11 @@ mod tests {
             });
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(mock_store),
-                tx,
-            );
+            let runner = RunnerFixture {
+                connection_store: Arc::new(mock_store),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
 
             let run = test_fixtures::run_one_effect(
                 &runner,
@@ -667,12 +663,11 @@ mod tests {
             let mut store = MockConnectionStore::new();
             store.expect_save().never();
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(store),
-                tx,
-            );
+            let runner = RunnerFixture {
+                connection_store: Arc::new(store),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
             let mut renderer = NoopRenderer;
             let mut state = AppState::new("test".to_string());
 
@@ -713,12 +708,11 @@ mod tests {
             mock_store.expect_save().never();
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(mock_store),
-                tx,
-            );
+            let runner = RunnerFixture {
+                connection_store: Arc::new(mock_store),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
 
             let run = test_fixtures::run_one_effect(
                 &runner,
@@ -763,12 +757,11 @@ mod tests {
             mock_store.expect_delete().once().returning(|_| Ok(()));
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(mock_store),
-                tx,
-            );
+            let runner = RunnerFixture {
+                connection_store: Arc::new(mock_store),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
 
             let id = ConnectionId::new();
             let run = test_fixtures::run_one_effect(
@@ -797,12 +790,11 @@ mod tests {
                 .returning(|_| Err(ConnectionStoreError::NotFound("id".to_string())));
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(mock_store),
-                tx,
-            );
+            let runner = RunnerFixture {
+                connection_store: Arc::new(mock_store),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
 
             let id = ConnectionId::new();
             let run = test_fixtures::run_one_effect(
@@ -839,12 +831,11 @@ mod tests {
                 .returning(|_| Ok(None));
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(mock_store),
-                tx,
-            );
+            let runner = RunnerFixture {
+                connection_store: Arc::new(mock_store),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
 
             let run = test_fixtures::run_one_effect(
                 &runner,
@@ -879,12 +870,11 @@ mod tests {
             });
 
             let (tx, mut rx) = mpsc::channel(8);
-            let runner = test_fixtures::make_runner(
-                Arc::new(MockMetadataProvider::new()),
-                Arc::new(MockQueryExecutor::new()),
-                Arc::new(mock_store),
-                tx,
-            );
+            let runner = RunnerFixture {
+                connection_store: Arc::new(mock_store),
+                ..RunnerFixture::default()
+            }
+            .build(tx);
 
             let run = test_fixtures::run_one_effect(
                 &runner,

@@ -19,13 +19,9 @@ mod tests {
     use crate::update::action::{
         Action, ErDiagramInfo, SmartErRefreshError, SmartErRefreshSnapshot,
     };
-    use crate::update::reducer::route;
-    use crate::update::test_fixtures;
-    use std::sync::Arc;
 
-    fn reduce_er(state: &mut AppState, action: &Action, now: Instant) -> Vec<Effect> {
-        route(state, action.clone(), now)
-    }
+    use crate::update::test_fixtures::{self, TestActions};
+    use std::sync::Arc;
 
     fn state_with_dsn(dsn: &str) -> AppState {
         let mut state = AppState::new("test".to_string());
@@ -166,7 +162,7 @@ mod tests {
             ];
 
             for action in actions {
-                let effects = reduce_er(&mut state, &action, Instant::now());
+                let effects = state.route_now(action.clone());
                 assert!(effects.is_empty());
             }
             assert!(diagram::er_generate_from_cache(&mut state).is_empty());
@@ -190,18 +186,14 @@ mod tests {
                 &endpoint::mysql("mysql://localhost/target", Some("target")),
             );
 
-            let effects = reduce_er(
-                &mut state,
-                &Action::ErDiagramOpened {
-                    run_id,
-                    outcome: Ok(ErDiagramInfo {
-                        path: "diagram.svg".to_string(),
-                        table_count: 1,
-                        total_tables: 1,
-                    }),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::ErDiagramOpened {
+                run_id,
+                outcome: Ok(ErDiagramInfo {
+                    path: "diagram.svg".to_string(),
+                    table_count: 1,
+                    total_tables: 1,
+                }),
+            });
             assert!(effects.is_empty());
             assert_eq!(state.er_preparation.status(), ErStatus::Waiting);
 
@@ -314,18 +306,14 @@ mod tests {
             state.er_preparation.mark_rendering();
             state.er_preparation.reset();
 
-            let effects = reduce_er(
-                &mut state,
-                &Action::ErDiagramOpened {
-                    run_id,
-                    outcome: Ok(ErDiagramInfo {
-                        path: "stale.svg".to_string(),
-                        table_count: 1,
-                        total_tables: 1,
-                    }),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::ErDiagramOpened {
+                run_id,
+                outcome: Ok(ErDiagramInfo {
+                    path: "stale.svg".to_string(),
+                    table_count: 1,
+                    total_tables: 1,
+                }),
+            });
 
             assert!(effects.is_empty());
             assert!(state.messages.last_success().is_none());
@@ -529,11 +517,7 @@ mod tests {
             let mut state = state_with_dsn("postgres://localhost/test");
             set_waiting_run_id(&mut state, 1);
 
-            reduce_er(
-                &mut state,
-                &action("postgres://localhost/test", 1),
-                Instant::now(),
-            );
+            state.route_now(action("postgres://localhost/test", 1));
 
             assert_eq!(
                 state
@@ -549,7 +533,7 @@ mod tests {
             let mut state = state_with_dsn("postgres://localhost/test");
             set_waiting_run_id(&mut state, 1);
 
-            let effects = reduce_er(&mut state, &fetched(&["new_table"], &[]), Instant::now());
+            let effects = state.route_now(fetched(&["new_table"], &[]));
 
             assert!(
                 effects
@@ -569,18 +553,14 @@ mod tests {
             let mut state = state_with_pending_mysql_probe();
             let run_id = state.er_preparation.start_waiting_run();
 
-            reduce_er(
-                &mut state,
-                &Action::SmartErRefreshFetched {
-                    endpoint: endpoint::mysql("mysql://localhost/current", Some("current")),
-                    run_id,
-                    outcome: Ok(SmartErRefreshSnapshot {
-                        new_metadata: make_metadata(1),
-                        signature_snapshot: Arc::new(TableSignatureSnapshot { signatures: vec![] }),
-                    }),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::SmartErRefreshFetched {
+                endpoint: endpoint::mysql("mysql://localhost/current", Some("current")),
+                run_id,
+                outcome: Ok(SmartErRefreshSnapshot {
+                    new_metadata: make_metadata(1),
+                    signature_snapshot: Arc::new(TableSignatureSnapshot { signatures: vec![] }),
+                }),
+            });
 
             assert!(!state.table_detail_cache.contains("public.items"));
         }
@@ -591,21 +571,15 @@ mod tests {
             set_waiting_run_id(&mut state, 2);
 
             assert!(
-                reduce_er(
-                    &mut state,
-                    &action("postgres://localhost/test", 1),
-                    Instant::now(),
-                )
-                .is_empty()
+                state
+                    .route_now(action("postgres://localhost/test", 1))
+                    .is_empty()
             );
 
             assert!(
-                reduce_er(
-                    &mut state,
-                    &action("postgres://localhost/other", 2),
-                    Instant::now(),
-                )
-                .is_empty()
+                state
+                    .route_now(action("postgres://localhost/other", 2))
+                    .is_empty()
             );
         }
     }
@@ -626,18 +600,14 @@ mod tests {
 
             test_fixtures::seed_table_detail_cache(&mut state, "public.cached");
 
-            let effects = reduce_er(
-                &mut state,
-                &Action::SmartErRefreshFetched {
-                    endpoint: endpoint::postgres("postgres://localhost/test"),
-                    run_id: 1,
-                    outcome: Err(SmartErRefreshError {
-                        error: DbOperationError::Timeout("timed out".to_string()),
-                        new_metadata: None,
-                    }),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::SmartErRefreshFetched {
+                endpoint: endpoint::postgres("postgres://localhost/test"),
+                run_id: 1,
+                outcome: Err(SmartErRefreshError {
+                    error: DbOperationError::Timeout("timed out".to_string()),
+                    new_metadata: None,
+                }),
+            });
 
             assert!(state.er_preparation.last_signatures().is_empty());
             assert!(state.messages.last_error.is_some());
@@ -662,18 +632,14 @@ mod tests {
             set_waiting_run_id(&mut state, 5);
             state.session.set_metadata(Some(make_metadata(5)));
 
-            let effects = reduce_er(
-                &mut state,
-                &Action::SmartErRefreshFetched {
-                    endpoint: endpoint::postgres("postgres://localhost/test"),
-                    run_id: 3,
-                    outcome: Err(SmartErRefreshError {
-                        error: DbOperationError::Timeout("timed out".to_string()),
-                        new_metadata: None,
-                    }),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::SmartErRefreshFetched {
+                endpoint: endpoint::postgres("postgres://localhost/test"),
+                run_id: 3,
+                outcome: Err(SmartErRefreshError {
+                    error: DbOperationError::Timeout("timed out".to_string()),
+                    new_metadata: None,
+                }),
+            });
 
             assert!(effects.is_empty());
         }
@@ -685,14 +651,10 @@ mod tests {
             state.er_preparation.reset();
             let before_status = state.er_preparation.status();
 
-            let effects = reduce_er(
-                &mut state,
-                &Action::ErDiagramOpened {
-                    run_id,
-                    outcome: Err("stale failure".to_string()),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::ErDiagramOpened {
+                run_id,
+                outcome: Err("stale failure".to_string()),
+            });
 
             assert!(effects.is_empty());
             assert_eq!(state.er_preparation.status(), before_status);
@@ -705,18 +667,14 @@ mod tests {
             set_waiting_run_id(&mut state, 1);
             state.session.set_metadata(Some(make_metadata(5)));
 
-            let effects = reduce_er(
-                &mut state,
-                &Action::SmartErRefreshFetched {
-                    endpoint: endpoint::postgres("postgres://other/test"),
-                    run_id: 1,
-                    outcome: Err(SmartErRefreshError {
-                        error: DbOperationError::Timeout("timed out".to_string()),
-                        new_metadata: None,
-                    }),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::SmartErRefreshFetched {
+                endpoint: endpoint::postgres("postgres://other/test"),
+                run_id: 1,
+                outcome: Err(SmartErRefreshError {
+                    error: DbOperationError::Timeout("timed out".to_string()),
+                    new_metadata: None,
+                }),
+            });
 
             assert!(effects.is_empty());
             assert_eq!(state.er_preparation.status(), ErStatus::Waiting);
@@ -729,18 +687,14 @@ mod tests {
             let mut state = state_with_dsn("postgres://localhost/test");
             set_waiting_run_id(&mut state, 1);
 
-            let effects = reduce_er(
-                &mut state,
-                &Action::SmartErRefreshFetched {
-                    endpoint: endpoint::postgres("postgres://localhost/test"),
-                    run_id: 1,
-                    outcome: Err(SmartErRefreshError {
-                        error: DbOperationError::Timeout("timed out".to_string()),
-                        new_metadata: None,
-                    }),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::SmartErRefreshFetched {
+                endpoint: endpoint::postgres("postgres://localhost/test"),
+                run_id: 1,
+                outcome: Err(SmartErRefreshError {
+                    error: DbOperationError::Timeout("timed out".to_string()),
+                    new_metadata: None,
+                }),
+            });
 
             assert_eq!(state.er_preparation.status(), ErStatus::Idle);
             assert!(effects.is_empty());
@@ -755,18 +709,14 @@ mod tests {
 
             test_fixtures::seed_table_detail_cache(&mut state, "public.cached");
 
-            let effects = reduce_er(
-                &mut state,
-                &Action::SmartErRefreshFetched {
-                    endpoint: endpoint::postgres("postgres://localhost/test"),
-                    run_id: 1,
-                    outcome: Err(SmartErRefreshError {
-                        error: DbOperationError::QueryFailed("sig fetch failed".to_string()),
-                        new_metadata: Some(make_metadata(20)),
-                    }),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::SmartErRefreshFetched {
+                endpoint: endpoint::postgres("postgres://localhost/test"),
+                run_id: 1,
+                outcome: Err(SmartErRefreshError {
+                    error: DbOperationError::QueryFailed("sig fetch failed".to_string()),
+                    new_metadata: Some(make_metadata(20)),
+                }),
+            });
 
             assert_eq!(
                 state

@@ -564,6 +564,8 @@ fn select_table(state: &mut AppState, table: &TableSummary, now: Instant) -> Vec
 
 #[cfg(test)]
 mod tests {
+    use crate::update::action::ScrollAmount::{FullPage, HalfPage, Line, ToEnd, ToStart};
+    use crate::update::action::ScrollDirection::{Down, Left, Right, Up};
     use std::sync::Arc;
 
     use super::*;
@@ -579,7 +581,7 @@ mod tests {
     use crate::update::action::QueryContext;
     use crate::update::action::{ConnectionSaveError, ConnectionTarget};
     use crate::update::action::{InputTarget, SelectMotion};
-    use crate::update::test_fixtures;
+    use crate::update::test_fixtures::{self, TestActions, preview_row, scroll_action};
     fn create_test_state() -> AppState {
         AppState::new("test_project".to_string())
     }
@@ -592,9 +594,8 @@ mod tests {
         #[test]
         fn quit_sets_should_quit_and_cancels_tracked_tasks() {
             let mut state = create_test_state();
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::Quit, now);
+            let effects = state.reduce_now(Action::Quit);
 
             assert!(state.should_quit);
             assert!(matches!(effects.as_slice(), [Effect::CancelTrackedTasks]));
@@ -605,7 +606,7 @@ mod tests {
             let mut state = create_test_state();
             state.result_interaction.start_yank_operator();
 
-            reduce(&mut state, Action::Render, Instant::now());
+            state.reduce_now(Action::Render);
 
             assert!(state.result_interaction.is_yank_operator_pending());
         }
@@ -613,9 +614,8 @@ mod tests {
         #[test]
         fn toggle_focus_returns_no_effects() {
             let mut state = create_test_state();
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::ToggleFocus, now);
+            let effects = state.reduce_now(Action::ToggleFocus);
 
             assert!(state.ui.is_focus_mode());
             assert!(effects.is_empty());
@@ -632,11 +632,7 @@ mod tests {
                 .edit_cell_text(TextEdit::Insert('x'), None);
             state.modal.set_mode(InputMode::CellEdit);
 
-            reduce(
-                &mut state,
-                Action::SetFocusedPane(FocusedPane::Inspector),
-                Instant::now(),
-            );
+            state.reduce_now(Action::SetFocusedPane(FocusedPane::Inspector));
 
             assert_eq!(state.ui.focused_pane(), FocusedPane::Inspector);
             assert_eq!(state.input_mode(), InputMode::Normal);
@@ -651,9 +647,8 @@ mod tests {
             state.ui.terminal_height = 10;
             state.ui.help_mut().set_scroll_offset(usize::MAX);
             state.ui.help_mut().set_horizontal_offset(usize::MAX);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::Resize(100, 50), now);
+            let effects = state.reduce_now(Action::Resize(100, 50));
 
             assert_eq!(state.ui.terminal_height, 50);
             let document = HelpDocument::from_state(&state);
@@ -687,9 +682,8 @@ mod tests {
         #[test]
         fn render_returns_render_effect() {
             let mut state = create_test_state();
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::Render, now);
+            let effects = state.reduce_now(Action::Render);
 
             assert_eq!(effects.len(), 1);
             assert!(matches!(effects[0], Effect::Render));
@@ -704,9 +698,8 @@ mod tests {
             let mut state = create_test_state();
             state.focus_pane(FocusedPane::Explorer);
             state.ui.set_explorer_selected_raw(0);
-            let now = Instant::now();
 
-            reduce(&mut state, action, now);
+            state.reduce_now(action);
 
             assert_eq!(state.ui.explorer_selected(), 0);
         }
@@ -745,7 +738,7 @@ mod tests {
             );
             state.modal.set_mode(InputMode::TablePicker);
 
-            let effects = reduce(&mut state, Action::ConfirmSelection, Instant::now());
+            let effects = state.reduce_now(Action::ConfirmSelection);
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::TablePicker);
@@ -762,7 +755,7 @@ mod tests {
         use crate::domain::{DiagnosticField, SqliteDiagnosticsSnapshot};
         use crate::model::shared::flash_timer::FlashId;
         use crate::update::action::ExplainPlan;
-        use crate::update::action::{ErDiagramInfo, ScrollAmount, ScrollDirection, ScrollTarget};
+        use crate::update::action::{ErDiagramInfo, ScrollTarget};
 
         fn sqlite_state() -> AppState {
             let mut state = create_test_state();
@@ -872,11 +865,7 @@ mod tests {
             let mut compare_state = sqlite_state();
             assert_unsupported_action_is_a_noop(
                 &mut compare_state,
-                Action::Scroll {
-                    target: ScrollTarget::ExplainCompare,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::Line,
-                },
+                scroll_action(ScrollTarget::ExplainCompare, Down, Line),
             );
         }
 
@@ -928,23 +917,14 @@ mod tests {
 
     mod scroll_actions {
         use super::*;
-        use crate::update::action::{ScrollAmount, ScrollDirection, ScrollTarget};
+        use crate::update::action::ScrollTarget;
 
         #[test]
         fn result_scroll_up_decrements_offset() {
             let mut state = create_test_state();
             state.result_interaction.set_scroll_offset(5);
-            let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Result,
-                    direction: ScrollDirection::Up,
-                    amount: ScrollAmount::Line,
-                },
-                now,
-            );
+            let effects = state.reduce_now(scroll_action(ScrollTarget::Result, Up, Line));
 
             assert_eq!(state.result_interaction.scroll_offset(), 4);
             assert!(effects.is_empty());
@@ -954,17 +934,8 @@ mod tests {
         fn result_scroll_up_saturates_at_zero() {
             let mut state = create_test_state();
             state.result_interaction.set_scroll_offset(0);
-            let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Result,
-                    direction: ScrollDirection::Up,
-                    amount: ScrollAmount::Line,
-                },
-                now,
-            );
+            let effects = state.reduce_now(scroll_action(ScrollTarget::Result, Up, Line));
 
             assert_eq!(state.result_interaction.scroll_offset(), 0);
             assert!(effects.is_empty());
@@ -974,17 +945,8 @@ mod tests {
         fn result_scroll_top_resets_to_zero() {
             let mut state = create_test_state();
             state.result_interaction.set_scroll_offset(10);
-            let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Result,
-                    direction: ScrollDirection::Up,
-                    amount: ScrollAmount::ToStart,
-                },
-                now,
-            );
+            let effects = state.reduce_now(scroll_action(ScrollTarget::Result, Up, ToStart));
 
             assert_eq!(state.result_interaction.scroll_offset(), 0);
             assert!(effects.is_empty());
@@ -1011,17 +973,8 @@ mod tests {
         fn help_scroll_top_resets_offset_to_zero() {
             let mut state = create_test_state();
             state.ui.help_mut().set_scroll_offset(8);
-            let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Help,
-                    direction: ScrollDirection::Up,
-                    amount: ScrollAmount::ToStart,
-                },
-                now,
-            );
+            let effects = state.reduce_now(scroll_action(ScrollTarget::Help, Up, ToStart));
 
             assert_eq!(state.ui.help().scroll_offset(), 0);
             assert!(effects.is_empty());
@@ -1030,17 +983,8 @@ mod tests {
         #[test]
         fn help_scroll_bottom_moves_to_max_scroll() {
             let mut state = create_test_state();
-            let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Help,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::ToEnd,
-                },
-                now,
-            );
+            let effects = state.reduce_now(scroll_action(ScrollTarget::Help, Down, ToEnd));
 
             assert_eq!(state.ui.help().scroll_offset(), help_max_scroll(&state));
             assert!(effects.is_empty());
@@ -1051,17 +995,8 @@ mod tests {
             let mut state = create_test_state();
             state.ui.terminal_height = 24;
             state.ui.help_mut().set_scroll_offset(1);
-            let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Help,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::HalfPage,
-                },
-                now,
-            );
+            let effects = state.reduce_now(scroll_action(ScrollTarget::Help, Down, HalfPage));
 
             assert_eq!(state.ui.help().scroll_offset(), 8);
             assert!(effects.is_empty());
@@ -1072,17 +1007,8 @@ mod tests {
             let mut state = create_test_state();
             state.ui.terminal_height = 24;
             state.ui.help_mut().set_scroll_offset(2);
-            let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Help,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::FullPage,
-                },
-                now,
-            );
+            let effects = state.reduce_now(scroll_action(ScrollTarget::Help, Down, FullPage));
 
             assert_eq!(state.ui.help().scroll_offset(), 16);
             assert!(effects.is_empty());
@@ -1097,11 +1023,7 @@ mod tests {
 
             reduce(
                 &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Help,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::FullPage,
-                },
+                scroll_action(ScrollTarget::Help, Down, FullPage),
                 now,
             );
 
@@ -1109,21 +1031,13 @@ mod tests {
 
             reduce(
                 &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Help,
-                    direction: ScrollDirection::Up,
-                    amount: ScrollAmount::FullPage,
-                },
+                scroll_action(ScrollTarget::Help, Up, FullPage),
                 now,
             );
 
             reduce(
                 &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Help,
-                    direction: ScrollDirection::Up,
-                    amount: ScrollAmount::ToStart,
-                },
+                scroll_action(ScrollTarget::Help, Up, ToStart),
                 now,
             );
 
@@ -1140,11 +1054,7 @@ mod tests {
 
             reduce(
                 &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Help,
-                    direction: ScrollDirection::Right,
-                    amount: ScrollAmount::Line,
-                },
+                scroll_action(ScrollTarget::Help, Right, Line),
                 now,
             );
 
@@ -1155,11 +1065,7 @@ mod tests {
 
             reduce(
                 &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Help,
-                    direction: ScrollDirection::Left,
-                    amount: ScrollAmount::Line,
-                },
+                scroll_action(ScrollTarget::Help, Left, Line),
                 now,
             );
 
@@ -1175,9 +1081,8 @@ mod tests {
             state.modal.set_mode(InputMode::Help);
             state.ui.help_mut().set_scroll_offset(3);
             state.ui.help_mut().set_horizontal_offset(4);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::CloseModal(ModalKind::Help), now);
+            let effects = state.reduce_now(Action::CloseModal(ModalKind::Help));
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert_eq!(state.ui.help().scroll_offset(), 0);
@@ -1193,9 +1098,8 @@ mod tests {
         fn open_table_picker_sets_mode_and_clears_filter() {
             let mut state = create_test_state();
             state.ui.table_picker_mut().insert_filter_str("test");
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::OpenModal(ModalKind::TablePicker), now);
+            let effects = state.reduce_now(Action::OpenModal(ModalKind::TablePicker));
 
             assert_eq!(state.input_mode(), InputMode::TablePicker);
             assert!(state.ui.table_picker().filter_input().content().is_empty());
@@ -1207,9 +1111,8 @@ mod tests {
         fn close_table_picker_returns_to_normal() {
             let mut state = create_test_state();
             state.modal.set_mode(InputMode::TablePicker);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::CloseModal(ModalKind::TablePicker), now);
+            let effects = state.reduce_now(Action::CloseModal(ModalKind::TablePicker));
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(effects.is_empty());
@@ -1277,15 +1180,10 @@ mod tests {
         fn sql_modal_backspace_sets_debounce_state() {
             let mut state = create_test_state();
             state.sql_modal.editor.set_content("ab".to_string());
-            let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::TextBackspace {
-                    target: InputTarget::SqlModal,
-                },
-                now,
-            );
+            let effects = state.reduce_now(Action::TextBackspace {
+                target: InputTarget::SqlModal,
+            });
 
             assert_eq!(state.sql_modal.editor.content(), "a");
             assert_eq!(state.sql_modal.editor.cursor(), 1);
@@ -1339,9 +1237,8 @@ mod tests {
                 true,
             );
             state.sql_modal.completion_next();
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::CompletionNext, now);
+            let effects = state.reduce_now(Action::CompletionNext);
 
             assert_eq!(state.sql_modal.completion().selected_index, 0);
             assert!(effects.is_empty());
@@ -1355,9 +1252,8 @@ mod tests {
                 0,
                 true,
             );
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::CompletionPrev, now);
+            let effects = state.reduce_now(Action::CompletionPrev);
 
             assert_eq!(state.sql_modal.completion().selected_index, 1);
             assert!(effects.is_empty());
@@ -1374,9 +1270,8 @@ mod tests {
             state
                 .sql_modal
                 .apply_completion_update(&[make_candidate("users")], 7, true);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::CompletionAccept, now);
+            let effects = state.reduce_now(Action::CompletionAccept);
 
             assert_eq!(state.sql_modal.editor.content(), "SELECT ");
             assert_eq!(state.sql_modal.editor.cursor(), 0);
@@ -1387,7 +1282,7 @@ mod tests {
 
     mod response_handlers {
         use super::*;
-        use crate::domain::{DatabaseMetadata, MetadataState, QueryResult, QuerySource};
+        use crate::domain::{DatabaseMetadata, MetadataState};
         use crate::model::connection::error::test_support;
         use crate::model::connection::state::ConnectionState;
 
@@ -1429,14 +1324,10 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             let run_id = state.session.begin_effective_user_fetch();
 
-            reduce(
-                &mut state,
-                Action::EffectiveUserLoaded {
-                    run_id,
-                    effective_user: Some("postgres".to_string()),
-                },
-                Instant::now(),
-            );
+            state.reduce_now(Action::EffectiveUserLoaded {
+                run_id,
+                effective_user: Some("postgres".to_string()),
+            });
 
             assert_eq!(state.session.effective_user(), Some("postgres"));
         }
@@ -1448,14 +1339,10 @@ mod tests {
             let old_run_id = state.session.begin_effective_user_fetch();
             let _ = state.session.begin_effective_user_fetch();
 
-            reduce(
-                &mut state,
-                Action::EffectiveUserLoaded {
-                    run_id: old_run_id,
-                    effective_user: Some("old_user".to_string()),
-                },
-                Instant::now(),
-            );
+            state.reduce_now(Action::EffectiveUserLoaded {
+                run_id: old_run_id,
+                effective_user: Some("old_user".to_string()),
+            });
 
             assert!(state.session.effective_user().is_none());
         }
@@ -1465,7 +1352,7 @@ mod tests {
             let mut state = create_test_state();
             let metadata_action =
                 metadata_loaded_action(&mut state, DatabaseMetadata::new("test".to_string()));
-            let metadata_effects = reduce(&mut state, metadata_action, Instant::now());
+            let metadata_effects = state.reduce_now(metadata_action);
             let user_run_id = metadata_effects
                 .iter()
                 .find_map(|effect| match effect {
@@ -1474,7 +1361,7 @@ mod tests {
                 })
                 .expect("metadata load should start user fetch");
 
-            let reload_effects = reduce(&mut state, Action::ReloadMetadata, Instant::now());
+            let reload_effects = state.reduce_now(Action::ReloadMetadata);
             let reload_run_id = reload_effects
                 .iter()
                 .find_map(|effect| match effect {
@@ -1483,28 +1370,20 @@ mod tests {
                 })
                 .expect("reload should start metadata fetch");
 
-            reduce(
-                &mut state,
-                Action::MetadataLoaded {
-                    run_id: reload_run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed(
-                        "reload failed".to_string(),
-                    )),
-                },
-                Instant::now(),
-            );
+            state.reduce_now(Action::MetadataLoaded {
+                run_id: reload_run_id,
+                outcome: Err(DbOperationError::ConnectionFailed(
+                    "reload failed".to_string(),
+                )),
+            });
 
             assert!(state.session.connection_state().is_connected());
             assert!(state.session.is_current_effective_user_run(user_run_id));
 
-            reduce(
-                &mut state,
-                Action::EffectiveUserLoaded {
-                    run_id: user_run_id,
-                    effective_user: Some("postgres".to_string()),
-                },
-                Instant::now(),
-            );
+            state.reduce_now(Action::EffectiveUserLoaded {
+                run_id: user_run_id,
+                effective_user: Some("postgres".to_string()),
+            });
 
             assert_eq!(state.session.effective_user(), Some("postgres"));
         }
@@ -1550,30 +1429,19 @@ mod tests {
                 .select_table("public", "users", &mut state.query);
             state
                 .query
-                .set_current_result(Arc::new(QueryResult::success(
-                    "SELECT 1".to_string(),
-                    vec!["col".to_string()],
-                    vec![vec!["val".to_string()]],
-                    10,
-                    QuerySource::Preview,
-                )));
+                .set_current_result(preview_row("SELECT 1", [("col", "val")], 10));
             state
                 .session
                 .set_connection_state(ConnectionState::Connecting);
             state.session.set_metadata_state(MetadataState::Loading);
             let run_id = state.session.begin_metadata_refresh();
-            let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::MetadataLoaded {
-                    run_id,
-                    outcome: Err(DbOperationError::ConnectionFailed(
-                        "connection refused".to_string(),
-                    )),
-                },
-                now,
-            );
+            state.reduce_now(Action::MetadataLoaded {
+                run_id,
+                outcome: Err(DbOperationError::ConnectionFailed(
+                    "connection refused".to_string(),
+                )),
+            });
 
             assert!(state.session.metadata().is_none());
             assert!(state.session.tables().is_empty());
@@ -1621,9 +1489,8 @@ mod tests {
                 "error",
             ));
             state.focus_pane(FocusedPane::Result); // Any pane works
-            let now = Instant::now();
 
-            reduce(&mut state, Action::ConfirmSelection, now);
+            state.reduce_now(Action::ConfirmSelection);
 
             assert_eq!(state.input_mode(), InputMode::ConnectionError);
         }
@@ -1700,9 +1567,8 @@ mod tests {
         #[test]
         fn copy_failure_does_not_schedule_feedback_deadline() {
             let mut state = state_with_error();
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::CopyConnectionError, now);
+            let effects = state.reduce_now(Action::CopyConnectionError);
 
             let [Effect::CopyToClipboard { target, .. }] = effects.as_slice() else {
                 panic!("expected clipboard effect");
@@ -1802,11 +1668,10 @@ mod tests {
         fn reload_metadata_returns_effects_in_execution_order() {
             let mut state = create_test_state();
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
-            let now = Instant::now();
 
             test_fixtures::seed_table_detail_cache(&mut state, "public.cached");
 
-            let effects = reduce(&mut state, Action::ReloadMetadata, now);
+            let effects = state.reduce_now(Action::ReloadMetadata);
 
             assert!(matches!(
                 effects.as_slice(),
@@ -2040,24 +1905,19 @@ mod tests {
                 .database
                 .set_content("mydb".to_string());
             let run_id = state.session.begin_connection_save();
-            let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::ConnectionSaved {
-                    run_id,
-                    outcome: Ok(SavedConnection {
-                        target: ConnectionTarget {
-                            id: ConnectionId::new(),
-                            name: "Test Connection".to_string(),
-                            endpoint: endpoint::postgres("postgres://db.example.com/mydb"),
-                        },
-                        mysql_lower_case_table_names: None,
-                        metadata: Some(Arc::new(DatabaseMetadata::new("validated".to_string()))),
-                    }),
-                },
-                now,
-            );
+            let effects = state.reduce_now(Action::ConnectionSaved {
+                run_id,
+                outcome: Ok(SavedConnection {
+                    target: ConnectionTarget {
+                        id: ConnectionId::new(),
+                        name: "Test Connection".to_string(),
+                        endpoint: endpoint::postgres("postgres://db.example.com/mydb"),
+                    },
+                    mysql_lower_case_table_names: None,
+                    metadata: Some(Arc::new(DatabaseMetadata::new("validated".to_string()))),
+                }),
+            });
 
             assert!(!state.connection_setup.is_first_run());
             assert_eq!(
@@ -2082,18 +1942,13 @@ mod tests {
             let mut state = create_test_state();
             state.modal.set_mode(InputMode::ConnectionSetup);
             let run_id = state.session.begin_connection_save();
-            let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::ConnectionSaved {
-                    run_id,
-                    outcome: Err(ConnectionSaveError::Store(
-                        "IO error: Write error".to_string(),
-                    )),
-                },
-                now,
-            );
+            let effects = state.reduce_now(Action::ConnectionSaved {
+                run_id,
+                outcome: Err(ConnectionSaveError::Store(
+                    "IO error: Write error".to_string(),
+                )),
+            });
 
             assert!(state.messages.last_error.is_some());
             assert!(effects.is_empty());
@@ -2104,9 +1959,8 @@ mod tests {
             let mut state = create_test_state();
             state.modal.set_mode(InputMode::ConnectionSetup);
             state.connection_setup.set_first_run(true);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::ConnectionSetupCancel, now);
+            let effects = state.reduce_now(Action::ConnectionSetupCancel);
 
             assert_eq!(state.input_mode(), InputMode::ConfirmDialog);
             assert!(matches!(
@@ -2121,9 +1975,8 @@ mod tests {
             let mut state = create_test_state();
             state.modal.set_mode(InputMode::ConnectionSetup);
             state.connection_setup.set_first_run(false);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::ConnectionSetupCancel, now);
+            let effects = state.reduce_now(Action::ConnectionSetupCancel);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(matches!(effects.as_slice(), [Effect::CancelConnectionTask]));
@@ -2147,9 +2000,8 @@ mod tests {
             state
                 .confirm_dialog
                 .open("", "", ConfirmIntent::QuitNoConnection);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::ConfirmDialogConfirm, now);
+            let effects = state.reduce_now(Action::ConfirmDialogConfirm);
 
             assert!(state.should_quit);
             assert!(state.confirm_dialog.intent().is_none());
@@ -2163,9 +2015,8 @@ mod tests {
             state
                 .confirm_dialog
                 .open("", "", ConfirmIntent::QuitNoConnection);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::ConfirmDialogCancel, now);
+            let effects = state.reduce_now(Action::ConfirmDialogCancel);
 
             assert!(state.confirm_dialog.intent().is_none());
             assert_eq!(state.input_mode(), InputMode::ConnectionSetup);
@@ -2310,9 +2161,8 @@ mod tests {
                 .session
                 .set_connection_state(ConnectionState::NotConnected);
             state.modal.set_mode(InputMode::Normal);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::TryConnect, now);
+            let effects = state.reduce_now(Action::TryConnect);
 
             assert!(state.session.connection_state().is_connecting());
             assert!(matches!(
@@ -2333,9 +2183,8 @@ mod tests {
                 .session
                 .set_connection_state(ConnectionState::NotConnected);
             state.modal.set_mode(InputMode::Normal);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::TryConnect, now);
+            let effects = state.reduce_now(Action::TryConnect);
 
             assert!(state.session.connection_state().is_not_connected());
             assert!(effects.is_empty());
@@ -2349,9 +2198,8 @@ mod tests {
                 .session
                 .set_connection_state(ConnectionState::Connecting);
             state.modal.set_mode(InputMode::Normal);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::TryConnect, now);
+            let effects = state.reduce_now(Action::TryConnect);
 
             assert!(state.session.connection_state().is_connecting());
             assert!(effects.is_empty());
@@ -2365,9 +2213,8 @@ mod tests {
                 .session
                 .set_connection_state(ConnectionState::Connected);
             state.modal.set_mode(InputMode::Normal);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::TryConnect, now);
+            let effects = state.reduce_now(Action::TryConnect);
 
             assert!(state.session.connection_state().is_connected());
             assert!(effects.is_empty());
@@ -2381,9 +2228,8 @@ mod tests {
                 .session
                 .set_connection_state(ConnectionState::NotConnected);
             state.modal.set_mode(InputMode::ConnectionSetup);
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::TryConnect, now);
+            let effects = state.reduce_now(Action::TryConnect);
 
             assert!(state.session.connection_state().is_not_connected());
             assert!(effects.is_empty());
@@ -2398,16 +2244,11 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             let run_id = state.session.begin_metadata_refresh();
             let metadata = DatabaseMetadata::new("test".to_string());
-            let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::MetadataLoaded {
-                    run_id,
-                    outcome: Ok(Arc::new(metadata)),
-                },
-                now,
-            );
+            state.reduce_now(Action::MetadataLoaded {
+                run_id,
+                outcome: Ok(Arc::new(metadata)),
+            });
 
             assert!(state.session.connection_state().is_connected());
             assert!(matches!(
@@ -2431,18 +2272,13 @@ mod tests {
                 .set_connection_state(ConnectionState::Connected);
             state.session.set_metadata_state(MetadataState::Loaded);
             let run_id = state.session.begin_metadata_refresh();
-            let now = Instant::now();
 
-            reduce(
-                &mut state,
-                Action::MetadataLoaded {
-                    run_id,
-                    outcome: Err(DbOperationError::QueryFailed(
-                        "permission denied".to_string(),
-                    )),
-                },
-                now,
-            );
+            state.reduce_now(Action::MetadataLoaded {
+                run_id,
+                outcome: Err(DbOperationError::QueryFailed(
+                    "permission denied".to_string(),
+                )),
+            });
 
             // Connection state should remain Connected
             assert!(state.session.connection_state().is_connected());
@@ -2473,9 +2309,8 @@ mod tests {
             state.session.set_connection_state(ConnectionState::Failed);
             state.session.set_metadata_state(MetadataState::Error);
             state.modal.set_mode(InputMode::ConnectionError);
-            let now = Instant::now();
 
-            reduce(&mut state, Action::ReenterConnectionSetup, now);
+            state.reduce_now(Action::ReenterConnectionSetup);
 
             assert!(state.session.connection_state().is_not_connected());
             assert!(matches!(
@@ -2674,24 +2509,16 @@ mod tests {
                 .expect("cached user miss should trigger a refetch");
             assert_ne!(new_a_run_id, old_a_run_id);
 
-            reduce(
-                &mut state,
-                Action::EffectiveUserLoaded {
-                    run_id: old_a_run_id,
-                    effective_user: Some("old_a_user".to_string()),
-                },
-                Instant::now(),
-            );
+            state.reduce_now(Action::EffectiveUserLoaded {
+                run_id: old_a_run_id,
+                effective_user: Some("old_a_user".to_string()),
+            });
             assert!(state.session.effective_user().is_none());
 
-            reduce(
-                &mut state,
-                Action::EffectiveUserLoaded {
-                    run_id: new_a_run_id,
-                    effective_user: Some("a_user".to_string()),
-                },
-                Instant::now(),
-            );
+            state.reduce_now(Action::EffectiveUserLoaded {
+                run_id: new_a_run_id,
+                effective_user: Some("a_user".to_string()),
+            });
             assert_eq!(state.session.effective_user(), Some("a_user"));
         }
     }
@@ -2721,9 +2548,8 @@ mod tests {
             state
                 .ui
                 .toggle_er_selected_table("public.users".to_string());
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::OpenModal(ModalKind::ErTablePicker), now);
+            let effects = state.reduce_now(Action::OpenModal(ModalKind::ErTablePicker));
 
             assert_eq!(state.input_mode(), InputMode::ErTablePicker);
             assert!(state.ui.er_picker().filter_input().content().is_empty());
@@ -2735,9 +2561,8 @@ mod tests {
         fn open_without_metadata_sets_pending() {
             let mut state = create_test_state();
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::OpenModal(ModalKind::ErTablePicker), now);
+            let effects = state.reduce_now(Action::OpenModal(ModalKind::ErTablePicker));
 
             assert!(state.ui.pending_er_picker());
             assert!(state.messages.last_success.is_some());
@@ -2817,13 +2642,8 @@ mod tests {
             state.modal.set_mode(InputMode::ErTablePicker);
 
             state.ui.er_picker_mut().insert_filter_str("test");
-            let now = Instant::now();
 
-            let effects = reduce(
-                &mut state,
-                Action::CloseModal(ModalKind::ErTablePicker),
-                now,
-            );
+            let effects = state.reduce_now(Action::CloseModal(ModalKind::ErTablePicker));
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(state.ui.er_picker().filter_input().content().is_empty());
@@ -2838,9 +2658,8 @@ mod tests {
             state
                 .ui
                 .toggle_er_selected_table("public.users".to_string());
-            let now = Instant::now();
 
-            let effects = reduce(&mut state, Action::ErConfirmSelection, now);
+            let effects = state.reduce_now(Action::ErConfirmSelection);
 
             assert_eq!(
                 state.er_preparation.target_tables(),
@@ -2856,9 +2675,7 @@ mod tests {
             let mut state = state_with_metadata();
             state.modal.set_mode(InputMode::ErTablePicker);
 
-            let now = Instant::now();
-
-            let effects = reduce(&mut state, Action::ErConfirmSelection, now);
+            let effects = state.reduce_now(Action::ErConfirmSelection);
 
             assert_eq!(state.input_mode(), InputMode::ErTablePicker);
             assert!(state.messages.last_error.is_some());
@@ -3073,23 +2890,18 @@ mod tests {
             let mut state = state_in_palette_mode(preset);
             let entry_index = palette_index_of(&state, |a| same_palette_action(a, &target_action));
             state.ui.table_picker_mut().set_selection(entry_index);
-            let now = Instant::now();
 
-            reduce(&mut state, Action::ConfirmSelection, now);
+            state.reduce_now(Action::ConfirmSelection);
 
             assert_eq!(state.input_mode(), expected_mode);
         }
 
         fn type_palette_filter(state: &mut AppState, text: &str) {
             for ch in text.chars() {
-                reduce(
-                    state,
-                    Action::TextInput {
-                        target: InputTarget::Filter,
-                        ch,
-                    },
-                    Instant::now(),
-                );
+                state.reduce_now(Action::TextInput {
+                    target: InputTarget::Filter,
+                    ch,
+                });
             }
         }
 
@@ -3098,7 +2910,7 @@ mod tests {
             let mut state = state_in_palette_mode(KeymapPreset::Default);
             type_palette_filter(&mut state, "settings");
 
-            reduce(&mut state, Action::ConfirmSelection, Instant::now());
+            state.reduce_now(Action::ConfirmSelection);
 
             assert_eq!(state.input_mode(), InputMode::Settings);
         }
@@ -3108,7 +2920,7 @@ mod tests {
             let mut state = state_in_palette_mode(KeymapPreset::Default);
             type_palette_filter(&mut state, "zzzzqx");
 
-            reduce(&mut state, Action::ConfirmSelection, Instant::now());
+            state.reduce_now(Action::ConfirmSelection);
 
             assert_eq!(state.input_mode(), InputMode::CommandPalette);
             assert_eq!(state.ui.table_picker().filter_input().content(), "zzzzqx");
@@ -3132,14 +2944,10 @@ mod tests {
             let mut state = state_in_palette_mode(KeymapPreset::Default);
             type_palette_filter(&mut state, "settings");
 
-            reduce(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::CommandPalette,
-                    motion: ListMotion::Next,
-                },
-                Instant::now(),
-            );
+            state.reduce_now(Action::ListSelect {
+                target: ListTarget::CommandPalette,
+                motion: ListMotion::Next,
+            });
 
             assert_eq!(state.ui.table_picker().selected(), 0);
         }
@@ -3162,11 +2970,10 @@ mod tests {
             open_modal_command_palette(&mut state);
             let entry_index = palette_index_of(&state, |a| matches!(a, Action::ReloadMetadata));
             state.ui.table_picker_mut().set_selection(entry_index);
-            let now = Instant::now();
 
             test_fixtures::seed_table_detail_cache(&mut state, "public.cached");
 
-            let effects = reduce(&mut state, Action::ConfirmSelection, now);
+            let effects = state.reduce_now(Action::ConfirmSelection);
 
             assert!(matches!(
                 effects.as_slice(),
@@ -3201,9 +3008,8 @@ mod tests {
             });
 
             state.ui.table_picker_mut().set_selection(entry_index);
-            let now = Instant::now();
 
-            reduce(&mut state, Action::ConfirmSelection, now);
+            state.reduce_now(Action::ConfirmSelection);
 
             assert_ne!(
                 state.input_mode(),
@@ -3218,13 +3024,7 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             state
                 .query
-                .set_current_result(Arc::new(QueryResult::success(
-                    "SELECT 1".to_string(),
-                    vec!["col".to_string()],
-                    vec![vec!["value".to_string()]],
-                    1,
-                    QuerySource::Preview,
-                )));
+                .set_current_result(preview_row("SELECT 1", [("col", "value")], 1));
             open_modal_command_palette(&mut state);
             let selected =
                 palette_index_of(&state, |action| matches!(action, Action::RequestCsvExport));
@@ -3232,7 +3032,7 @@ mod tests {
             state.ui.table_picker_mut().set_selection(selected);
 
             state.query.clear_current_result();
-            let effects = reduce(&mut state, Action::ConfirmSelection, Instant::now());
+            let effects = state.reduce_now(Action::ConfirmSelection);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(effects.is_empty());
@@ -3309,9 +3109,8 @@ mod tests {
         fn yank_pending_reset_on_non_yank_action() {
             let mut state = create_test_state();
             state.result_interaction.start_yank_operator();
-            let now = Instant::now();
 
-            reduce(&mut state, Action::Select(SelectMotion::Next), now);
+            state.reduce_now(Action::Select(SelectMotion::Next));
 
             assert!(!state.result_interaction.is_yank_operator_pending());
         }

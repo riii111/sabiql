@@ -77,9 +77,11 @@ mod tests {
     use crate::domain::{Column, ColumnAttributes, ConnectionId, Table};
     use crate::model::shared::inspector_tab::InspectorTab;
     use crate::test_support::endpoint;
+    use crate::update::action::ScrollAmount::{FullPage, HalfPage, ToEnd, ToStart};
+    use crate::update::action::ScrollDirection::{Down, Up};
     use crate::update::action::{Action, ScrollTarget};
-    use crate::update::reducer::route;
-    use std::time::Instant;
+
+    use crate::update::test_fixtures::{TestActions, scroll_action};
 
     mod tabs {
         use super::*;
@@ -97,7 +99,7 @@ mod tests {
             activate_sqlite_connection(&mut state, "sqlite://test.db");
             state.ui.inspector_tab = InspectorTab::Info;
 
-            route(&mut state, action, Instant::now());
+            state.route_now(action);
 
             assert_eq!(state.ui.inspector_tab, expected);
         }
@@ -142,15 +144,7 @@ mod tests {
             let mut state = state_with_table_detail(20);
             state.ui.inspector_scroll_offset = 10;
 
-            route(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Inspector,
-                    direction: ScrollDirection::Up,
-                    amount: ScrollAmount::ToStart,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::Inspector, Up, ToStart));
 
             assert_eq!(state.ui.inspector_scroll_offset, 0);
         }
@@ -163,15 +157,7 @@ mod tests {
                 .inspector_view_model()
                 .max_scroll(state.ui.inspector_pane_height);
 
-            route(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Inspector,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::ToEnd,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::Inspector, Down, ToEnd));
 
             assert_eq!(state.ui.inspector_scroll_offset, expected_max);
         }
@@ -181,15 +167,7 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.ui.inspector_pane_height = 10;
 
-            route(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Inspector,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::ToEnd,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::Inspector, Down, ToEnd));
 
             assert_eq!(state.ui.inspector_scroll_offset, 0);
         }
@@ -199,15 +177,7 @@ mod tests {
             let mut state = state_with_table_detail(20);
             state.ui.inspector_scroll_offset = 1;
 
-            route(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Inspector,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::HalfPage,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::Inspector, Down, HalfPage));
 
             assert_eq!(state.ui.inspector_scroll_offset, 3);
         }
@@ -217,15 +187,7 @@ mod tests {
             let mut state = state_with_table_detail(20);
             state.ui.inspector_scroll_offset = 12;
 
-            route(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Inspector,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::FullPage,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::Inspector, Down, FullPage));
 
             assert_eq!(state.ui.inspector_scroll_offset, 15);
         }
@@ -234,15 +196,7 @@ mod tests {
         fn inspector_page_scroll_stays_zero_when_content_fits_viewport() {
             let mut state = state_with_table_detail(4);
 
-            route(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Inspector,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::FullPage,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::Inspector, Down, FullPage));
 
             assert_eq!(state.ui.inspector_scroll_offset, 0);
         }
@@ -267,15 +221,7 @@ mod tests {
                     .inspector_view_model()
                     .max_scroll(state.ui.inspector_pane_height);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Inspector,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::ToEnd,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(scroll_action(ScrollTarget::Inspector, Down, ToEnd));
 
                 assert_eq!(state.ui.inspector_scroll_offset, expected_max);
             }
@@ -290,15 +236,7 @@ mod tests {
                     .inspector_view_model()
                     .max_scroll(state.ui.inspector_pane_height);
 
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Inspector,
-                        direction: ScrollDirection::Down,
-                        amount: ScrollAmount::ToEnd,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(scroll_action(ScrollTarget::Inspector, Down, ToEnd));
 
                 assert_eq!(state.ui.inspector_scroll_offset, expected_max);
             }
@@ -312,15 +250,7 @@ mod tests {
             state.ui.inspector_tab = InspectorTab::Ddl;
             state.ui.inspector_scroll_offset = 1;
 
-            route(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Inspector,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::HalfPage,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::Inspector, Down, HalfPage));
 
             assert_eq!(state.ui.inspector_scroll_offset, 3);
         }
@@ -333,15 +263,7 @@ mod tests {
             state.ui.inspector_tab = InspectorTab::Ddl;
             state.ui.inspector_scroll_offset = 1;
 
-            route(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Inspector,
-                    direction: ScrollDirection::Down,
-                    amount: ScrollAmount::FullPage,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::Inspector, Down, FullPage));
 
             assert_eq!(state.ui.inspector_scroll_offset, 5);
         }
@@ -356,15 +278,7 @@ mod tests {
             state.ui.inspector_tab = InspectorTab::Ddl;
             state.ui.inspector_scroll_offset = 1;
 
-            route(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Inspector,
-                    direction: ScrollDirection::Down,
-                    amount,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::Inspector, Down, amount));
 
             assert_eq!(state.ui.inspector_scroll_offset, 0);
         }

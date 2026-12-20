@@ -245,123 +245,55 @@ impl SqliteDiagnosticsProvider for NoopSqliteDiagnosticsProvider {
     }
 }
 
-pub fn make_runner(
-    metadata_provider: Arc<dyn MetadataProvider>,
-    query_executor: Arc<dyn QueryExecutor>,
-    connection_store: Arc<dyn ConnectionStore>,
-    action_tx: mpsc::Sender<Action>,
-) -> EffectRunner {
-    make_runner_with_cached_result_exporter_and_probe(
-        metadata_provider,
-        query_executor,
-        connection_store,
-        action_tx,
-        Arc::new(NoopMySqlConnectionProbe),
-        Arc::new(TestCachedResultExporter),
-    )
+pub(super) struct RunnerFixture {
+    pub(super) metadata_provider: Arc<dyn MetadataProvider>,
+    pub(super) query_executor: Arc<dyn QueryExecutor>,
+    pub(super) connection_store: Arc<dyn ConnectionStore>,
+    pub(super) mysql_connection_probe: Arc<dyn MySqlConnectionProbe>,
+    pub(super) cached_result_exporter: Arc<dyn CachedResultExporter>,
+    pub(super) settings_store: Arc<dyn SettingsStore>,
 }
 
-pub fn make_runner_with_cached_result_exporter(
-    metadata_provider: Arc<dyn MetadataProvider>,
-    query_executor: Arc<dyn QueryExecutor>,
-    connection_store: Arc<dyn ConnectionStore>,
-    action_tx: mpsc::Sender<Action>,
-    cached_result_exporter: Arc<dyn CachedResultExporter>,
-) -> EffectRunner {
-    make_runner_with_cached_result_exporter_and_probe(
-        metadata_provider,
-        query_executor,
-        connection_store,
-        action_tx,
-        Arc::new(NoopMySqlConnectionProbe),
-        cached_result_exporter,
-    )
+impl Default for RunnerFixture {
+    fn default() -> Self {
+        Self {
+            metadata_provider: Arc::new(MockMetadataProvider::new()),
+            query_executor: Arc::new(MockQueryExecutor::new()),
+            connection_store: Arc::new(MockConnectionStore::new()),
+            mysql_connection_probe: Arc::new(NoopMySqlConnectionProbe),
+            cached_result_exporter: Arc::new(TestCachedResultExporter),
+            settings_store: Arc::new(NoopSettingsStore),
+        }
+    }
 }
 
-pub fn make_runner_with_probe(
-    metadata_provider: Arc<dyn MetadataProvider>,
-    query_executor: Arc<dyn QueryExecutor>,
-    connection_store: Arc<dyn ConnectionStore>,
-    action_tx: mpsc::Sender<Action>,
-    mysql_connection_probe: Arc<dyn MySqlConnectionProbe>,
-) -> EffectRunner {
-    make_runner_with_cached_result_exporter_and_probe(
-        metadata_provider,
-        query_executor,
-        connection_store,
-        action_tx,
-        mysql_connection_probe,
-        Arc::new(TestCachedResultExporter),
-    )
-}
-
-fn make_runner_with_cached_result_exporter_and_probe(
-    metadata_provider: Arc<dyn MetadataProvider>,
-    query_executor: Arc<dyn QueryExecutor>,
-    connection_store: Arc<dyn ConnectionStore>,
-    action_tx: mpsc::Sender<Action>,
-    mysql_connection_probe: Arc<dyn MySqlConnectionProbe>,
-    cached_result_exporter: Arc<dyn CachedResultExporter>,
-) -> EffectRunner {
-    make_runner_with_all(
-        metadata_provider,
-        query_executor,
-        connection_store,
-        action_tx,
-        mysql_connection_probe,
-        cached_result_exporter,
-        Arc::new(NoopSettingsStore),
-    )
-}
-
-pub fn make_runner_with_settings_store(
-    action_tx: mpsc::Sender<Action>,
-    settings_store: Arc<dyn SettingsStore>,
-) -> EffectRunner {
-    make_runner_with_all(
-        Arc::new(MockMetadataProvider::new()),
-        Arc::new(MockQueryExecutor::new()),
-        Arc::new(MockConnectionStore::new()),
-        action_tx,
-        Arc::new(NoopMySqlConnectionProbe),
-        Arc::new(TestCachedResultExporter),
-        settings_store,
-    )
-}
-
-fn make_runner_with_all(
-    metadata_provider: Arc<dyn MetadataProvider>,
-    query_executor: Arc<dyn QueryExecutor>,
-    connection_store: Arc<dyn ConnectionStore>,
-    action_tx: mpsc::Sender<Action>,
-    mysql_connection_probe: Arc<dyn MySqlConnectionProbe>,
-    cached_result_exporter: Arc<dyn CachedResultExporter>,
-    settings_store: Arc<dyn SettingsStore>,
-) -> EffectRunner {
-    EffectRunner::new(
-        metadata_provider,
-        ConnectionDeps {
-            mysql_connection_probe,
-            connection_store,
-            pg_service_entry_reader: Arc::new(NoopPgServiceEntryReader),
-            sqlite_path_validator: Arc::new(TestFsSqlitePathValidator),
-        },
-        QueryDeps {
-            query_executor,
-            query_history_store: Arc::new(NoopQueryHistoryStore),
-            sqlite_diagnostics: Arc::new(NoopSqliteDiagnosticsProvider),
-            cached_result_exporter,
-        },
-        ErDeps {
-            er_exporter: Arc::new(NoopErExporter),
-        },
-        UtilityDeps {
-            clipboard: Arc::new(NoopClipboardWriter),
-            folder_opener: Arc::new(NoopFolderOpener),
-        },
-        settings_store,
-        action_tx,
-    )
+impl RunnerFixture {
+    pub(super) fn build(self, action_tx: mpsc::Sender<Action>) -> EffectRunner {
+        EffectRunner::new(
+            self.metadata_provider,
+            ConnectionDeps {
+                mysql_connection_probe: self.mysql_connection_probe,
+                connection_store: self.connection_store,
+                pg_service_entry_reader: Arc::new(NoopPgServiceEntryReader),
+                sqlite_path_validator: Arc::new(TestFsSqlitePathValidator),
+            },
+            QueryDeps {
+                query_executor: self.query_executor,
+                query_history_store: Arc::new(NoopQueryHistoryStore),
+                sqlite_diagnostics: Arc::new(NoopSqliteDiagnosticsProvider),
+                cached_result_exporter: self.cached_result_exporter,
+            },
+            ErDeps {
+                er_exporter: Arc::new(NoopErExporter),
+            },
+            UtilityDeps {
+                clipboard: Arc::new(NoopClipboardWriter),
+                folder_opener: Arc::new(NoopFolderOpener),
+            },
+            self.settings_store,
+            action_tx,
+        )
+    }
 }
 
 pub fn sample_query_result() -> QueryResult {

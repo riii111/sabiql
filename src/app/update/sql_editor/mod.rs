@@ -21,26 +21,15 @@ mod tests {
     use crate::test_support::{begin_sql_confirmation, endpoint};
     use crate::update::action::{Action, CursorMove, InputTarget, ModalKind};
     use crate::update::input::handle_event;
-    use crate::update::reducer::route;
-    use crate::update::test_fixtures;
-    use crate::update::test_fixtures::edit_text;
-    use std::sync::Arc;
-    use std::time::Instant;
 
-    fn reduce_sql_modal(state: &mut AppState, action: &Action, now: Instant) -> Vec<Effect> {
-        route(state, action.clone(), now)
-    }
+    use crate::update::test_fixtures::{self, TestActions, sql_modal_state, sql_modal_with_query};
+    use std::sync::Arc;
 
     fn paste_event(state: &mut AppState, text: &str) {
         let action = handle_event(InputEvent::Paste(text.to_string()), state);
-        reduce_sql_modal(state, &action, Instant::now());
+        state.route_now(action);
     }
 
-    fn sql_modal_state() -> AppState {
-        let mut state = AppState::new("test".to_string());
-        state.modal.set_mode(InputMode::SqlModal);
-        state
-    }
     mod paste {
         use super::*;
 
@@ -54,14 +43,10 @@ mod tests {
         fn preserves_newlines() {
             let mut state = editing_state();
 
-            reduce_sql_modal(
-                &mut state,
-                &Action::Paste {
-                    target: InputTarget::SqlModal,
-                    text: "SELECT\n*\nFROM".to_string(),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::Paste {
+                target: InputTarget::SqlModal,
+                text: "SELECT\n*\nFROM".to_string(),
+            });
 
             assert_eq!(state.sql_modal.editor.content(), "SELECT\n*\nFROM");
         }
@@ -70,14 +55,10 @@ mod tests {
         fn normalizes_crlf() {
             let mut state = editing_state();
 
-            reduce_sql_modal(
-                &mut state,
-                &Action::Paste {
-                    target: InputTarget::SqlModal,
-                    text: "a\r\nb".to_string(),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::Paste {
+                target: InputTarget::SqlModal,
+                text: "a\r\nb".to_string(),
+            });
 
             assert_eq!(state.sql_modal.editor.content(), "a\nb");
         }
@@ -87,14 +68,10 @@ mod tests {
             let mut state = editing_state();
             state.sql_modal.apply_completion_update(&[], 0, true);
 
-            reduce_sql_modal(
-                &mut state,
-                &Action::Paste {
-                    target: InputTarget::SqlModal,
-                    text: "x".to_string(),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::Paste {
+                target: InputTarget::SqlModal,
+                text: "x".to_string(),
+            });
 
             assert!(!state.sql_modal.completion().visible);
         }
@@ -107,14 +84,10 @@ mod tests {
                 .editor
                 .set_content_with_cursor("ab".to_string(), 1);
 
-            reduce_sql_modal(
-                &mut state,
-                &Action::Paste {
-                    target: InputTarget::SqlModal,
-                    text: "日本語".to_string(),
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::Paste {
+                target: InputTarget::SqlModal,
+                text: "日本語".to_string(),
+            });
 
             assert_eq!(state.sql_modal.editor.content(), "a日本語b");
             assert_eq!(state.sql_modal.editor.cursor(), 4); // 1 + 3
@@ -153,14 +126,10 @@ mod tests {
                 .set_content_with_cursor("0\n1\n2\n3\n4\n5\n6\n7".to_string(), 0);
 
             for _ in 0..7 {
-                edit_text(
-                    &mut state,
-                    &Action::TextMoveCursor {
-                        target: InputTarget::SqlModal,
-                        direction: CursorMove::Down,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(Action::TextMoveCursor {
+                    target: InputTarget::SqlModal,
+                    direction: CursorMove::Down,
+                });
             }
 
             assert_eq!(state.sql_modal.editor.cursor_to_position(), (7, 0));
@@ -178,14 +147,10 @@ mod tests {
                 .set_content_with_cursor("0\n1\n2\n3\n4\n5\n6\n7\n8".to_string(), 0);
 
             for _ in 0..8 {
-                edit_text(
-                    &mut state,
-                    &Action::TextMoveCursor {
-                        target: InputTarget::SqlModal,
-                        direction: CursorMove::Down,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(Action::TextMoveCursor {
+                    target: InputTarget::SqlModal,
+                    direction: CursorMove::Down,
+                });
             }
 
             assert_eq!(state.sql_modal.editor.cursor_to_position(), (8, 0));
@@ -220,16 +185,12 @@ mod tests {
                 }
                 let query = "SELECT ';'; DELETE FROM users";
                 state.sql_modal.editor.set_content(query.to_string());
-                assert!(
-                    reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now())
-                        .is_empty()
-                );
+                assert!(state.route_now(Action::SqlModalSubmit).is_empty());
                 assert!(
                     matches!(state.sql_modal.status(), SqlModalStatus::Confirming(confirmation)
                     if confirmation.statement_notices.len() == 1 && confirmation.statement_notices[0].statement == 2)
                 );
-                let effects =
-                    reduce_sql_modal(&mut state, &Action::SqlModalConfirmExecute, Instant::now());
+                let effects = state.route_now(Action::SqlModalConfirmExecute);
                 assert!(
                     matches!(effects.as_slice(), [Effect::ExecuteAdhoc { query: sent, .. }] if sent == query)
                 );
@@ -258,10 +219,7 @@ mod tests {
                     DatabaseType::MySQL => "SELECT 1; USE other",
                 };
                 blocked.sql_modal.editor.set_content(forbidden.to_string());
-                assert!(
-                    reduce_sql_modal(&mut blocked, &Action::SqlModalSubmit, Instant::now())
-                        .is_empty()
-                );
+                assert!(blocked.route_now(Action::SqlModalSubmit).is_empty());
                 assert!(matches!(
                     blocked.sql_modal.status(),
                     SqlModalStatus::Error(_)
@@ -270,26 +228,9 @@ mod tests {
         }
 
         fn confirming_state(content: &str) -> AppState {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content(content.to_string());
+            let mut state = sql_modal_with_query(content);
             begin_sql_confirmation(&mut state, ConfirmationNotice::default(), false);
             state
-        }
-
-        #[test]
-        fn submit_drop_enters_confirmation() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("DROP TABLE users".to_string());
-
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
-
-            assert!(matches!(
-                state.sql_modal.status(),
-                SqlModalStatus::Confirming(_)
-            ));
         }
 
         #[test]
@@ -305,15 +246,14 @@ mod tests {
                 .editor
                 .set_content("ALTER TABLE users DROP COLUMN obsolete".to_string());
 
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            state.route_now(Action::SqlModalSubmit);
 
             assert!(matches!(
                 state.sql_modal.status(),
                 SqlModalStatus::Confirming(_)
             ));
 
-            let effects =
-                reduce_sql_modal(&mut state, &Action::SqlModalConfirmExecute, Instant::now());
+            let effects = state.route_now(Action::SqlModalConfirmExecute);
             assert!(matches!(
                 effects.as_slice(),
                 [Effect::ExecuteAdhoc { query, .. }]
@@ -322,63 +262,13 @@ mod tests {
         }
 
         #[test]
-        fn submit_other_enters_risk_acknowledge() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("SELECT * INTO backup FROM users".to_string());
-            test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
-
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
-
-            assert!(matches!(
-                state.sql_modal.status(),
-                SqlModalStatus::Confirming(Confirmation {
-                    notice: ConfirmationNotice {
-                        reason: ConfirmationReason::UnknownEffect,
-                        ..
-                    },
-                    ..
-                })
-            ));
-        }
-
-        #[test]
-        fn submit_unsupported_enters_risk_acknowledge() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("COPY users FROM '/tmp/data.csv'".to_string());
-            test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
-
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
-
-            assert!(matches!(
-                state.sql_modal.status(),
-                SqlModalStatus::Confirming(Confirmation {
-                    notice: ConfirmationNotice {
-                        reason: ConfirmationReason::UnknownEffect,
-                        ..
-                    },
-                    ..
-                })
-            ));
-        }
-
-        #[test]
         fn submit_explain_analyze_retains_execution_and_effect_for_display() {
             use crate::policy::write::sql_risk::ConfirmationReason;
 
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("EXPLAIN ANALYZE DELETE FROM users".to_string());
+            let mut state = sql_modal_with_query("EXPLAIN ANALYZE DELETE FROM users");
             test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
 
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            state.route_now(Action::SqlModalSubmit);
 
             assert!(matches!(
                 state.sql_modal.status(),
@@ -393,14 +283,10 @@ mod tests {
 
         #[test]
         fn submit_drop_without_target_enters_risk_acknowledge() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("DROP TABLE a, b".to_string());
+            let mut state = sql_modal_with_query("DROP TABLE a, b");
             test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
 
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            state.route_now(Action::SqlModalSubmit);
 
             assert!(matches!(
                 state.sql_modal.status(),
@@ -422,7 +308,7 @@ mod tests {
             );
             test_fixtures::activate_sqlite_connection(&mut state, "sqlite:///tmp/test.db");
 
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            state.route_now(Action::SqlModalSubmit);
 
             assert!(matches!(
                 state.sql_modal.status(),
@@ -438,27 +324,19 @@ mod tests {
 
         #[test]
         fn submit_filtered_update_executes_immediately() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("UPDATE users SET x=1 WHERE id=1".to_string());
+            let mut state = sql_modal_with_query("UPDATE users SET x=1 WHERE id=1");
             test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
 
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            state.route_now(Action::SqlModalSubmit);
 
             assert!(matches!(state.sql_modal.status(), SqlModalStatus::Running));
         }
 
         #[test]
         fn submit_filtered_update_without_dsn_sets_error() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("UPDATE users SET x=1 WHERE id=1".to_string());
+            let mut state = sql_modal_with_query("UPDATE users SET x=1 WHERE id=1");
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            let effects = state.route_now(Action::SqlModalSubmit);
 
             assert!(matches!(
                 state.sql_modal.status(),
@@ -471,8 +349,7 @@ mod tests {
         fn confirm_without_dsn_sets_error() {
             let mut state = confirming_state("DROP TABLE users");
 
-            let effects =
-                reduce_sql_modal(&mut state, &Action::SqlModalConfirmExecute, Instant::now());
+            let effects = state.route_now(Action::SqlModalConfirmExecute);
 
             assert!(matches!(
                 state.sql_modal.status(),
@@ -485,41 +362,9 @@ mod tests {
         fn cancel_confirmation_returns_to_normal() {
             let mut state = confirming_state("DROP TABLE users");
 
-            reduce_sql_modal(&mut state, &Action::SqlModalCancelConfirm, Instant::now());
+            state.route_now(Action::SqlModalCancelConfirm);
 
             assert!(matches!(state.sql_modal.status(), SqlModalStatus::Normal));
-        }
-
-        #[test]
-        fn submit_update_no_where_enters_confirmation() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("UPDATE users SET x=1".to_string());
-
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
-
-            assert!(matches!(
-                state.sql_modal.status(),
-                SqlModalStatus::Confirming(_)
-            ));
-        }
-
-        #[test]
-        fn submit_truncate_enters_confirmation() {
-            let mut state = sql_modal_state();
-            state
-                .sql_modal
-                .editor
-                .set_content("TRUNCATE users".to_string());
-
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
-
-            assert!(matches!(
-                state.sql_modal.status(),
-                SqlModalStatus::Confirming(_)
-            ));
         }
 
         #[test]
@@ -531,12 +376,48 @@ mod tests {
                 .editor
                 .set_content("DROP INDEX my_index; DROP VIEW my_view".to_string());
 
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            state.route_now(Action::SqlModalSubmit);
 
             assert!(matches!(
                 state.sql_modal.status(),
                 SqlModalStatus::Error(error)
                     if error == "Statements require different confirmations; run them separately"
+            ));
+        }
+
+        #[rstest::rstest]
+        #[case::drop("DROP TABLE users")]
+        #[case::update_without_filter("UPDATE users SET x=1")]
+        #[case::truncate("TRUNCATE users")]
+        fn destructive_submit_enters_confirmation(#[case] sql: &str) {
+            let mut state = sql_modal_with_query(sql);
+
+            state.route_now(Action::SqlModalSubmit);
+
+            assert!(matches!(
+                state.sql_modal.status(),
+                SqlModalStatus::Confirming(_)
+            ));
+        }
+
+        #[rstest::rstest]
+        #[case::select_into("SELECT * INTO backup FROM users")]
+        #[case::copy("COPY users FROM '/tmp/data.csv'")]
+        fn unknown_statement_effect_requires_acknowledgment(#[case] sql: &str) {
+            let mut state = sql_modal_with_query(sql);
+            test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
+
+            state.route_now(Action::SqlModalSubmit);
+
+            assert!(matches!(
+                state.sql_modal.status(),
+                SqlModalStatus::Confirming(Confirmation {
+                    notice: ConfirmationNotice {
+                        reason: ConfirmationReason::UnknownEffect,
+                        ..
+                    },
+                    ..
+                })
             ));
         }
     }
@@ -568,7 +449,7 @@ mod tests {
                 .sql_modal
                 .editor
                 .set_content("DELETE FROM users WHERE id = 1".to_string());
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            let effects = state.route_now(Action::SqlModalSubmit);
 
             assert!(matches!(
                 state.sql_modal.status(),
@@ -586,7 +467,7 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             state.session.enable_read_only();
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            let effects = state.route_now(Action::SqlModalSubmit);
 
             assert!(!effects.is_empty());
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Running);
@@ -603,7 +484,7 @@ mod tests {
             test_fixtures::activate_sqlite_connection(&mut state, "sqlite:///tmp/test.db");
             state.session.enable_read_only();
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            let effects = state.route_now(Action::SqlModalSubmit);
 
             assert!(!effects.is_empty());
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Running);
@@ -620,7 +501,7 @@ mod tests {
             test_fixtures::activate_sqlite_connection(&mut state, "sqlite:///tmp/test.db");
             state.session.enable_read_only();
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            let effects = state.route_now(Action::SqlModalSubmit);
 
             assert!(effects.is_empty());
             assert!(matches!(
@@ -635,8 +516,7 @@ mod tests {
         use super::*;
 
         fn confirming_risk_state(content: &str) -> AppState {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content(content.to_string());
+            let mut state = sql_modal_with_query(content);
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             begin_sql_confirmation(&mut state, ConfirmationNotice::default(), false);
             state
@@ -646,8 +526,7 @@ mod tests {
         fn confirmation_executes_acknowledged_statement() {
             let mut state = confirming_risk_state("DO $$ BEGIN RAISE NOTICE 'hi'; END $$");
 
-            let effects =
-                reduce_sql_modal(&mut state, &Action::SqlModalConfirmExecute, Instant::now());
+            let effects = state.route_now(Action::SqlModalConfirmExecute);
 
             assert!(matches!(state.sql_modal.status(), SqlModalStatus::Running));
             assert!(
@@ -661,7 +540,7 @@ mod tests {
         fn cancel_returns_to_normal() {
             let mut state = confirming_risk_state("DO $$ BEGIN RAISE NOTICE 'hi'; END $$");
 
-            reduce_sql_modal(&mut state, &Action::SqlModalCancelConfirm, Instant::now());
+            state.route_now(Action::SqlModalCancelConfirm);
 
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Normal);
         }
@@ -671,9 +550,7 @@ mod tests {
         use super::*;
 
         fn modal_state_with_query(query: &str) -> AppState {
-            let mut state = AppState::new("test".to_string());
-            state.modal.set_mode(InputMode::SqlModal);
-            state.sql_modal.editor.set_content(query.to_string());
+            let mut state = sql_modal_with_query(query);
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/test");
             state
         }
@@ -685,7 +562,7 @@ mod tests {
                 .query
                 .set_post_delete_selection(PostDeleteRowSelection::Select(4));
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            let effects = state.route_now(Action::SqlModalSubmit);
 
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Running);
             assert!(state.query.is_running());
@@ -704,7 +581,7 @@ mod tests {
             let mut state = modal_state_with_query("SELECT 1");
             test_fixtures::activate_mysql_connection(&mut state, "mysql://localhost/test");
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            let effects = state.route_now(Action::SqlModalSubmit);
 
             assert!(matches!(
                 effects.as_slice(),
@@ -716,7 +593,7 @@ mod tests {
         fn submit_insert_executes_immediately() {
             let mut state = modal_state_with_query("INSERT INTO t VALUES (1)");
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            let effects = state.route_now(Action::SqlModalSubmit);
 
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Running);
             assert!(
@@ -730,7 +607,7 @@ mod tests {
         fn submit_delete_without_where_enters_confirmation() {
             let mut state = modal_state_with_query("DELETE FROM users");
 
-            reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            state.route_now(Action::SqlModalSubmit);
 
             assert!(matches!(
                 state.sql_modal.status(),
@@ -751,7 +628,7 @@ mod tests {
                 .editor
                 .set_content_with_cursor("abc\ndef".to_string(), 1);
 
-            reduce_sql_modal(&mut state, &Action::SqlModalAppendInsert, Instant::now());
+            state.route_now(Action::SqlModalAppendInsert);
 
             assert_eq!(state.sql_modal.editor.cursor_to_position(), (0, 3));
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Editing);
@@ -761,7 +638,7 @@ mod tests {
         fn enter_insert_transitions_to_editing() {
             let mut state = sql_modal_state();
 
-            reduce_sql_modal(&mut state, &Action::SqlModalEnterInsert, Instant::now());
+            state.route_now(Action::SqlModalEnterInsert);
 
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Editing);
         }
@@ -772,7 +649,7 @@ mod tests {
             state.sql_modal.enter_editing();
             state.sql_modal.apply_completion_update(&[], 0, true);
 
-            reduce_sql_modal(&mut state, &Action::SqlModalEnterNormal, Instant::now());
+            state.route_now(Action::SqlModalEnterNormal);
 
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Normal);
             assert!(!state.sql_modal.completion().visible);
@@ -787,34 +664,22 @@ mod tests {
                 .editor
                 .set_content_with_cursor("abcdefghij\nxy\nabcdefghij".to_string(), 8);
 
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::SqlModal,
-                    direction: CursorMove::Down,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::TextMoveCursor {
+                target: InputTarget::SqlModal,
+                direction: CursorMove::Down,
+            });
             assert_eq!(state.sql_modal.editor.cursor_to_position(), (1, 2));
 
-            reduce_sql_modal(&mut state, &Action::SqlModalEnterInsert, Instant::now());
-            edit_text(
-                &mut state,
-                &Action::TextInput {
-                    target: InputTarget::SqlModal,
-                    ch: 'z',
-                },
-                Instant::now(),
-            );
-            reduce_sql_modal(&mut state, &Action::SqlModalEnterNormal, Instant::now());
-            edit_text(
-                &mut state,
-                &Action::TextMoveCursor {
-                    target: InputTarget::SqlModal,
-                    direction: CursorMove::Down,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::SqlModalEnterInsert);
+            state.route_now(Action::TextInput {
+                target: InputTarget::SqlModal,
+                ch: 'z',
+            });
+            state.route_now(Action::SqlModalEnterNormal);
+            state.route_now(Action::TextMoveCursor {
+                target: InputTarget::SqlModal,
+                direction: CursorMove::Down,
+            });
 
             assert_eq!(state.sql_modal.editor.cursor_to_position(), (2, 3));
         }
@@ -823,11 +688,7 @@ mod tests {
         fn open_sql_modal_starts_in_normal() {
             let mut state = AppState::new("test".to_string());
 
-            reduce_sql_modal(
-                &mut state,
-                &Action::OpenModal(ModalKind::SqlModal),
-                Instant::now(),
-            );
+            state.route_now(Action::OpenModal(ModalKind::SqlModal));
 
             assert_eq!(*state.sql_modal.status(), SqlModalStatus::Normal);
         }
@@ -837,11 +698,7 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.sql_modal.set_active_tab(SqlModalTab::Plan);
 
-            reduce_sql_modal(
-                &mut state,
-                &Action::OpenModal(ModalKind::SqlModal),
-                Instant::now(),
-            );
+            state.route_now(Action::OpenModal(ModalKind::SqlModal));
 
             assert_eq!(state.sql_modal.active_tab(), SqlModalTab::Sql);
         }
@@ -857,11 +714,7 @@ mod tests {
                 .collect();
             state.session.set_metadata(Some(Arc::new(metadata)));
 
-            let effects = reduce_sql_modal(
-                &mut state,
-                &Action::OpenModal(ModalKind::SqlModal),
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::OpenModal(ModalKind::SqlModal));
 
             assert!(effects.is_empty());
             assert!(state.table_prefetch.active_prefetch_run_id().is_none());
@@ -869,8 +722,7 @@ mod tests {
 
         #[test]
         fn ignored_in_normal_mode() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("original".to_string());
+            let mut state = sql_modal_with_query("original");
 
             paste_event(&mut state, "injected");
 
@@ -895,18 +747,14 @@ mod tests {
                 &endpoint::mysql("mysql://target", Some("app")),
             );
 
-            let effects = reduce_sql_modal(
-                &mut state,
-                &Action::OpenModal(ModalKind::SqlModal),
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::OpenModal(ModalKind::SqlModal));
 
             assert!(effects.is_empty());
             assert_eq!(state.input_mode(), InputMode::Normal);
 
             state.modal.set_mode(InputMode::SqlModal);
             state.sql_modal.editor.set_content("SELECT 1".to_string());
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalSubmit, Instant::now());
+            let effects = state.route_now(Action::SqlModalSubmit);
 
             assert!(effects.is_empty());
             assert!(!state.query.is_running());
@@ -940,11 +788,10 @@ mod tests {
 
         #[test]
         fn sql_tab_yank_copies_content() {
-            let mut state = sql_modal_state();
-            state.sql_modal.editor.set_content("SELECT 1".to_string());
+            let mut state = sql_modal_with_query("SELECT 1");
             state.sql_modal.set_active_tab(SqlModalTab::Sql);
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalYank, Instant::now());
+            let effects = state.route_now(Action::SqlModalYank);
 
             assert_eq!(effects.len(), 1);
             assert!(
@@ -958,7 +805,7 @@ mod tests {
             state.sql_modal.editor.set_content(String::new());
             state.sql_modal.set_active_tab(SqlModalTab::Sql);
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalYank, Instant::now());
+            let effects = state.route_now(Action::SqlModalYank);
 
             assert!(effects.is_empty());
         }
@@ -976,7 +823,7 @@ mod tests {
                 "SELECT 1",
             );
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalYank, Instant::now());
+            let effects = state.route_now(Action::SqlModalYank);
 
             assert_eq!(effects.len(), 1);
             assert!(
@@ -990,7 +837,7 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://test");
             state.sql_modal.set_active_tab(SqlModalTab::Plan);
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalYank, Instant::now());
+            let effects = state.route_now(Action::SqlModalYank);
 
             assert!(effects.is_empty());
         }
@@ -1002,7 +849,7 @@ mod tests {
             state.sql_modal.set_active_tab(SqlModalTab::Plan);
             state.explain.set_error("syntax error".to_string());
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalYank, Instant::now());
+            let effects = state.route_now(Action::SqlModalYank);
 
             assert!(effects.is_empty());
         }
@@ -1015,7 +862,7 @@ mod tests {
             state.explain.left = Some(make_slot("Seq Scan", false, 420, SlotSource::AutoPrevious));
             state.explain.right = Some(make_slot("Index Scan", true, 50, SlotSource::AutoLatest));
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalYank, Instant::now());
+            let effects = state.route_now(Action::SqlModalYank);
 
             assert_eq!(effects.len(), 1);
             if let Effect::CopyToClipboard { content, .. } = &effects[0] {
@@ -1039,7 +886,7 @@ mod tests {
             state.explain.left = Some(make_slot("Seq Scan", false, 300, SlotSource::AutoPrevious));
             state.explain.right = Some(make_slot("Index Scan", false, 100, SlotSource::AutoLatest));
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalYank, Instant::now());
+            let effects = state.route_now(Action::SqlModalYank);
 
             assert_eq!(effects.len(), 1);
             if let Effect::CopyToClipboard { content, .. } = &effects[0] {
@@ -1058,7 +905,7 @@ mod tests {
             state.explain.left = None;
             state.explain.right = Some(make_slot("Index Scan", false, 100, SlotSource::AutoLatest));
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalYank, Instant::now());
+            let effects = state.route_now(Action::SqlModalYank);
 
             assert!(effects.is_empty());
         }
@@ -1071,7 +918,7 @@ mod tests {
             state.explain.left = Some(make_slot("Seq Scan", false, 200, SlotSource::AutoPrevious));
             state.explain.right = None;
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalYank, Instant::now());
+            let effects = state.route_now(Action::SqlModalYank);
 
             assert!(effects.is_empty());
         }
@@ -1084,7 +931,7 @@ mod tests {
             state.explain.left = None;
             state.explain.right = None;
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalYank, Instant::now());
+            let effects = state.route_now(Action::SqlModalYank);
 
             assert!(effects.is_empty());
         }
@@ -1131,7 +978,7 @@ mod tests {
                 source: SlotSource::AutoLatest,
             });
 
-            let effects = reduce_sql_modal(&mut state, &Action::SqlModalYank, Instant::now());
+            let effects = state.route_now(Action::SqlModalYank);
 
             assert_eq!(effects.len(), 1);
             if let Effect::CopyToClipboard { content, .. } = &effects[0] {

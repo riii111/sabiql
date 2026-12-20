@@ -148,12 +148,12 @@ mod tests {
     use crate::domain::{QueryResult, QuerySource};
     use crate::ports::outbound::DbOperationError;
     use crate::update::action::Action;
-    use crate::update::test_fixtures;
+    use crate::update::test_fixtures::{self, TestActions};
     use std::sync::Arc;
 
     use crate::model::browse::query_execution::{PREVIEW_PAGE_SIZE, PostDeleteRowSelection};
     use crate::update::browse::query::tests::*;
-    use crate::update::reducer::{reduce, route};
+    use crate::update::reducer::reduce;
 
     fn csv_succeeded_action(state: &mut AppState, path: &str, row_count: usize) -> Action {
         let run_id = begin_query_run(state);
@@ -199,9 +199,8 @@ mod tests {
             state.query.pagination.reset_for_table("public", "users");
             state.result_interaction.activate_cell(3, 1);
             state.result_interaction.stage_row(3);
-            let now = Instant::now();
 
-            let effects = route(&mut state, Action::ResultNextPage, now);
+            let effects = state.route_now(Action::ResultNextPage);
 
             assert_eq!(effects.len(), 1);
             match &effects[0] {
@@ -224,9 +223,8 @@ mod tests {
         fn noop_for_adhoc() {
             let mut state = create_test_state();
             state.query.set_current_result(adhoc_result());
-            let now = Instant::now();
 
-            let effects = route(&mut state, Action::ResultNextPage, now);
+            let effects = state.route_now(Action::ResultNextPage);
 
             assert!(effects.is_empty());
         }
@@ -238,9 +236,8 @@ mod tests {
                 .query
                 .set_current_result(preview_result(PREVIEW_PAGE_SIZE));
             let _ = state.query.begin_running(Instant::now());
-            let now = Instant::now();
 
-            let effects = route(&mut state, Action::ResultNextPage, now);
+            let effects = state.route_now(Action::ResultNextPage);
 
             assert!(effects.is_empty());
         }
@@ -255,7 +252,7 @@ mod tests {
             state.result_interaction.activate_cell(2, 1);
             state.result_interaction.stage_row(2);
 
-            let effects = route(&mut state, Action::ResultNextPage, Instant::now());
+            let effects = state.route_now(Action::ResultNextPage);
 
             assert!(effects.is_empty());
             assert_eq!(state.result_interaction.selection().row(), Some(2));
@@ -271,7 +268,7 @@ mod tests {
                 .set_current_result(preview_result(PREVIEW_PAGE_SIZE));
             state.query.pagination.reset_for_table("public", "users");
 
-            let next_effects = route(&mut state, Action::ResultNextPage, Instant::now());
+            let next_effects = state.route_now(Action::ResultNextPage);
             assert!(matches!(
                 next_effects.first(),
                 Some(Effect::ExecutePreview { target_page: 1, .. })
@@ -279,15 +276,15 @@ mod tests {
 
             let next_result =
                 query_completed_action(&mut state, preview_result(PREVIEW_PAGE_SIZE), 0, Some(1));
-            route(&mut state, next_result, Instant::now());
+            state.route_now(next_result);
 
             let empty_next_result =
                 query_completed_action(&mut state, preview_result(0), 0, Some(2));
-            route(&mut state, empty_next_result, Instant::now());
+            state.route_now(empty_next_result);
             assert_eq!(state.query.pagination.current_page(), 1);
             assert!(state.query.pagination.reached_end());
 
-            let prev_effects = route(&mut state, Action::ResultPrevPage, Instant::now());
+            let prev_effects = state.route_now(Action::ResultPrevPage);
             assert!(matches!(
                 prev_effects.first(),
                 Some(Effect::ExecutePreview { target_page: 0, .. })
@@ -296,9 +293,9 @@ mod tests {
 
             let prev_result =
                 query_completed_action(&mut state, preview_result(PREVIEW_PAGE_SIZE), 0, Some(0));
-            route(&mut state, prev_result, Instant::now());
+            state.route_now(prev_result);
 
-            let next_effects = route(&mut state, Action::ResultNextPage, Instant::now());
+            let next_effects = state.route_now(Action::ResultNextPage);
             assert!(matches!(
                 next_effects.first(),
                 Some(Effect::ExecutePreview { target_page: 1, .. })
@@ -317,9 +314,8 @@ mod tests {
                 .set_current_result(preview_result(PREVIEW_PAGE_SIZE));
             state.query.pagination.reset_for_table("public", "users");
             state.query.pagination.set_page_result(2, false);
-            let now = Instant::now();
 
-            let effects = route(&mut state, Action::ResultPrevPage, now);
+            let effects = state.route_now(Action::ResultPrevPage);
 
             assert_eq!(effects.len(), 1);
             match &effects[0] {
@@ -345,7 +341,7 @@ mod tests {
             state.result_interaction.activate_cell(1, 1);
             state.result_interaction.stage_row(1);
 
-            let effects = route(&mut state, Action::ResultPrevPage, Instant::now());
+            let effects = state.route_now(Action::ResultPrevPage);
 
             assert!(effects.is_empty());
             assert_eq!(state.result_interaction.selection().row(), Some(1));
@@ -372,7 +368,7 @@ mod tests {
         }
 
         fn request_csv_export(state: &mut AppState) -> Vec<Effect> {
-            route(state, Action::RequestCsvExport, Instant::now())
+            state.route_now(Action::RequestCsvExport)
         }
 
         fn typed_result(source: QuerySource, values: Vec<Vec<QueryValue>>) -> Arc<QueryResult> {
@@ -625,7 +621,7 @@ mod tests {
             let mut state = create_test_state();
             let action = csv_succeeded_action(&mut state, "/tmp/export.csv", 42);
 
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert_eq!(effects.len(), 1);
             assert!(matches!(&effects[0], Effect::OpenFolder { .. }));
@@ -644,17 +640,13 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/other");
             let current_run_id = begin_query_run(&mut state);
 
-            let effects = route(
-                &mut state,
-                Action::CsvExported {
-                    run_id: stale_run_id,
-                    outcome: Ok(CsvExport {
-                        path: "/tmp/stale-export.csv".to_string(),
-                        row_count: 1,
-                    }),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::CsvExported {
+                run_id: stale_run_id,
+                outcome: Ok(CsvExport {
+                    path: "/tmp/stale-export.csv".to_string(),
+                    row_count: 1,
+                }),
+            });
 
             assert!(stale_run_id < current_run_id);
             assert!(effects.is_empty());
@@ -670,7 +662,7 @@ mod tests {
                 DbOperationError::QueryFailed("psql error".to_string()),
             );
 
-            let effects = route(&mut state, action, Instant::now());
+            let effects = state.route_now(action);
 
             assert!(effects.is_empty());
             assert_eq!(
@@ -688,14 +680,10 @@ mod tests {
             test_fixtures::activate_postgres_connection(&mut state, "postgres://localhost/other");
             let current_run_id = begin_query_run(&mut state);
 
-            let effects = route(
-                &mut state,
-                Action::CsvExported {
-                    run_id: stale_run_id,
-                    outcome: Err(DbOperationError::QueryFailed("stale export".to_string())),
-                },
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::CsvExported {
+                run_id: stale_run_id,
+                outcome: Err(DbOperationError::QueryFailed("stale export".to_string())),
+            });
 
             assert!(stale_run_id < current_run_id);
             assert!(effects.is_empty());

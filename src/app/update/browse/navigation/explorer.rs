@@ -149,11 +149,13 @@ mod tests {
     use crate::domain::{DatabaseMetadata, TableSummary};
     use crate::model::shared::key_sequence::Prefix;
     use crate::test_support::endpoint;
+    use crate::update::action::ScrollAmount::Line;
+    use crate::update::action::ScrollDirection::{Left, Right};
     use crate::update::action::{Action, ScrollTarget, ScrollToCursorTarget};
-    use crate::update::reducer::route;
+
+    use crate::update::test_fixtures::{TestActions, scroll_action};
     use rstest::rstest;
     use std::sync::Arc;
-    use std::time::Instant;
 
     fn state_with_tables(count: usize, pane_height: u16) -> AppState {
         let mut state = AppState::new("test".to_string());
@@ -190,56 +192,24 @@ mod tests {
     mod page_scroll {
         use super::*;
 
-        #[test]
-        fn half_page_down_jumps_by_correct_delta() {
+        #[rstest]
+        #[case::half_down(SelectMotion::HalfPageDown, None, 10)]
+        #[case::bottom(SelectMotion::HalfPageDown, Some(45), 49)]
+        #[case::top(SelectMotion::HalfPageUp, Some(3), 0)]
+        #[case::full_down(SelectMotion::FullPageDown, None, 20)]
+        fn page_step_stays_in_the_list(
+            #[case] motion: SelectMotion,
+            #[case] start: Option<usize>,
+            #[case] expected: usize,
+        ) {
             let mut state = state_with_tables(50, 23);
-            route(
-                &mut state,
-                Action::Select(SelectMotion::HalfPageDown),
-                Instant::now(),
-            );
+            if start.is_some() {
+                state.ui.set_explorer_selection(start);
+            }
 
-            assert_eq!(state.ui.explorer_selected(), 10);
-        }
+            state.route_now(Action::Select(motion));
 
-        #[test]
-        fn half_page_down_clamped_at_last() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selection(Some(45));
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::HalfPageDown),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 49);
-        }
-
-        #[test]
-        fn half_page_up_clamped_at_zero() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selection(Some(3));
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::HalfPageUp),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 0);
-        }
-
-        #[test]
-        fn full_page_down_jumps_by_visible() {
-            let mut state = state_with_tables(50, 23);
-            route(
-                &mut state,
-                Action::Select(SelectMotion::FullPageDown),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 20);
+            assert_eq!(state.ui.explorer_selected(), expected);
         }
 
         #[test]
@@ -247,11 +217,7 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             state.ui.set_explorer_pane_height(23);
 
-            route(
-                &mut state,
-                Action::Select(SelectMotion::HalfPageDown),
-                Instant::now(),
-            );
+            state.route_now(Action::Select(SelectMotion::HalfPageDown));
 
             assert_eq!(state.ui.explorer_selected(), 0);
         }
@@ -259,312 +225,99 @@ mod tests {
         #[test]
         fn zero_height_pane_is_noop() {
             let mut state = state_with_tables(50, 0);
-            route(
-                &mut state,
-                Action::Select(SelectMotion::HalfPageDown),
-                Instant::now(),
-            );
+            state.route_now(Action::Select(SelectMotion::HalfPageDown));
 
             assert_eq!(state.ui.explorer_selected(), 0);
             assert_eq!(state.ui.explorer_scroll_offset, 0);
         }
 
-        #[test]
-        fn half_page_down_moves_both_selection_and_scroll() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selected_raw(15);
-            state.ui.explorer_scroll_offset = 10;
+        #[rstest]
+        #[case::half_down(SelectMotion::HalfPageDown, 50, (15, Some(10)), (25, 20))]
+        #[case::half_up(SelectMotion::HalfPageUp, 50, (25, Some(20)), (15, 10))]
+        #[case::short_list(SelectMotion::HalfPageDown, 10, (3, None), (9, 0))]
+        #[case::full_down(SelectMotion::FullPageDown, 50, (10, Some(5)), (30, 25))]
+        #[case::full_up(SelectMotion::FullPageUp, 50, (30, Some(25)), (10, 5))]
+        #[case::clamp_bottom(SelectMotion::FullPageDown, 50, (40, Some(25)), (49, 30))]
+        #[case::clamp_top(SelectMotion::FullPageUp, 50, (10, Some(5)), (0, 0))]
+        fn page_motion_moves_selection_and_offset_together(
+            #[case] motion: SelectMotion,
+            #[case] count: usize,
+            #[case] start: (usize, Option<usize>),
+            #[case] expected: (usize, usize),
+        ) {
+            let mut state = state_with_tables(count, 23);
+            let (selected, offset) = start;
+            state.ui.set_explorer_selected_raw(selected);
+            if let Some(offset) = offset {
+                state.ui.explorer_scroll_offset = offset;
+            }
 
-            route(
-                &mut state,
-                Action::Select(SelectMotion::HalfPageDown),
-                Instant::now(),
-            );
+            state.route_now(Action::Select(motion));
 
-            assert_eq!(state.ui.explorer_selected(), 25);
-            assert_eq!(state.ui.explorer_scroll_offset, 20);
-        }
-
-        #[test]
-        fn half_page_up_moves_both_selection_and_scroll() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selected_raw(25);
-            state.ui.explorer_scroll_offset = 20;
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::HalfPageUp),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 15);
-            assert_eq!(state.ui.explorer_scroll_offset, 10);
-        }
-
-        #[test]
-        fn data_fewer_than_viewport_scroll_stays_zero() {
-            let mut state = state_with_tables(10, 23);
-            state.ui.set_explorer_selected_raw(3);
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::HalfPageDown),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 9);
-            assert_eq!(state.ui.explorer_scroll_offset, 0);
-        }
-
-        #[test]
-        fn full_page_down_moves_both_selection_and_scroll() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selected_raw(10);
-            state.ui.explorer_scroll_offset = 5;
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::FullPageDown),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 30);
-            assert_eq!(state.ui.explorer_scroll_offset, 25);
-        }
-
-        #[test]
-        fn full_page_up_moves_both_selection_and_scroll() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selected_raw(30);
-            state.ui.explorer_scroll_offset = 25;
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::FullPageUp),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 10);
-            assert_eq!(state.ui.explorer_scroll_offset, 5);
-        }
-
-        #[test]
-        fn full_page_down_clamps_near_bottom() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selected_raw(40);
-            state.ui.explorer_scroll_offset = 25;
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::FullPageDown),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 49);
-            assert_eq!(state.ui.explorer_scroll_offset, 30);
-        }
-
-        #[test]
-        fn full_page_up_clamps_near_top() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selected_raw(10);
-            state.ui.explorer_scroll_offset = 5;
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::FullPageUp),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 0);
-            assert_eq!(state.ui.explorer_scroll_offset, 0);
+            let (row, scroll) = expected;
+            assert_eq!(state.ui.explorer_selected(), row);
+            assert_eq!(state.ui.explorer_scroll_offset, scroll);
         }
     }
 
     mod viewport_selection {
         use super::*;
 
-        #[test]
-        fn select_middle_moves_to_viewport_center() {
-            let mut state = state_with_tables(50, 23);
-            route(
-                &mut state,
-                Action::Select(SelectMotion::ViewportMiddle),
-                Instant::now(),
-            );
+        #[rstest]
+        #[case::middle(SelectMotion::ViewportMiddle, 50, None, 10, Some(0))]
+        #[case::scrolled_middle(SelectMotion::ViewportMiddle, 50, Some((15,15)), 25, Some(15))]
+        #[case::top(SelectMotion::ViewportTop, 50, Some((10,20)), 10, None)]
+        #[case::bottom(SelectMotion::ViewportBottom, 50, Some((10,15)), 29, None)]
+        #[case::short_list(SelectMotion::ViewportBottom, 10, None, 9, None)]
+        #[case::near_end_middle(SelectMotion::ViewportMiddle, 50, Some((40,40)), 45, None)]
+        #[case::near_end_bottom(SelectMotion::ViewportBottom, 50, Some((40,40)), 49, None)]
+        fn selects_within_displayed_items(
+            #[case] motion: SelectMotion,
+            #[case] count: usize,
+            #[case] start: Option<(usize, usize)>,
+            #[case] expected: usize,
+            #[case] expected_offset: Option<usize>,
+        ) {
+            let mut state = state_with_tables(count, 23);
+            if let Some((offset, selected)) = start {
+                state.ui.explorer_scroll_offset = offset;
+                state.ui.set_explorer_selected_raw(selected);
+            }
 
-            assert_eq!(state.ui.explorer_selected(), 10);
-            assert_eq!(state.ui.explorer_scroll_offset, 0);
-        }
+            state.route_now(Action::Select(motion));
 
-        #[test]
-        fn select_middle_respects_scroll_offset() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.explorer_scroll_offset = 15;
-            state.ui.set_explorer_selected_raw(15);
-            route(
-                &mut state,
-                Action::Select(SelectMotion::ViewportMiddle),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 25);
-            assert_eq!(state.ui.explorer_scroll_offset, 15);
-        }
-
-        #[test]
-        fn select_viewport_top_moves_to_first_visible_item() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.explorer_scroll_offset = 10;
-            state.ui.set_explorer_selected_raw(20);
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::ViewportTop),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 10);
-        }
-
-        #[test]
-        fn select_viewport_bottom_moves_to_last_visible_item() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.explorer_scroll_offset = 10;
-            state.ui.set_explorer_selected_raw(15);
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::ViewportBottom),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 29);
-        }
-
-        #[test]
-        fn select_viewport_bottom_clamps_to_last_displayed_item() {
-            let mut state = state_with_tables(10, 23);
-            route(
-                &mut state,
-                Action::Select(SelectMotion::ViewportBottom),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 9);
-        }
-
-        #[test]
-        fn select_viewport_middle_uses_displayed_count_near_end() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.explorer_scroll_offset = 40;
-            state.ui.set_explorer_selected_raw(40);
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::ViewportMiddle),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 45);
-        }
-
-        #[test]
-        fn select_viewport_bottom_uses_displayed_count_near_end() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.explorer_scroll_offset = 40;
-            state.ui.set_explorer_selected_raw(40);
-
-            route(
-                &mut state,
-                Action::Select(SelectMotion::ViewportBottom),
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_selected(), 49);
+            assert_eq!(state.ui.explorer_selected(), expected);
+            if let Some(offset) = expected_offset {
+                assert_eq!(state.ui.explorer_scroll_offset, offset);
+            }
         }
     }
 
     mod cursor_reposition {
         use super::*;
 
-        #[test]
-        fn scroll_cursor_center_centers_viewport_on_selected() {
+        #[rstest]
+        #[case::center(CursorPosition::Center, 30, 30, 20)]
+        #[case::top(CursorPosition::Top, 15, 0, 15)]
+        #[case::bottom(CursorPosition::Bottom, 25, 25, 6)]
+        #[case::clamp_top(CursorPosition::Top, 45, 30, 30)]
+        fn repositions_viewport_and_consumes_z(
+            #[case] position: CursorPosition,
+            #[case] selected: usize,
+            #[case] offset: usize,
+            #[case] expected: usize,
+        ) {
             let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selected_raw(30);
-            state.ui.explorer_scroll_offset = 30;
+            state.ui.set_explorer_selected_raw(selected);
+            state.ui.explorer_scroll_offset = offset;
             state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::Z);
 
-            route(
-                &mut state,
-                Action::ScrollToCursor {
-                    target: ScrollToCursorTarget::Explorer,
-                    position: CursorPosition::Center,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ScrollToCursor {
+                target: ScrollToCursorTarget::Explorer,
+                position,
+            });
 
-            assert_eq!(state.ui.explorer_scroll_offset, 20);
-            assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
-        }
-
-        #[test]
-        fn scroll_cursor_top_puts_selected_at_top() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selected_raw(15);
-            state.ui.explorer_scroll_offset = 0;
-            state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::Z);
-
-            route(
-                &mut state,
-                Action::ScrollToCursor {
-                    target: ScrollToCursorTarget::Explorer,
-                    position: CursorPosition::Top,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_scroll_offset, 15);
-            assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
-        }
-
-        #[test]
-        fn scroll_cursor_bottom_puts_selected_at_bottom() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selected_raw(25);
-            state.ui.explorer_scroll_offset = 25;
-            state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::Z);
-
-            route(
-                &mut state,
-                Action::ScrollToCursor {
-                    target: ScrollToCursorTarget::Explorer,
-                    position: CursorPosition::Bottom,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_scroll_offset, 6);
-            assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
-        }
-
-        #[test]
-        fn scroll_cursor_top_clamps_to_max_offset() {
-            let mut state = state_with_tables(50, 23);
-            state.ui.set_explorer_selected_raw(45);
-            state.ui.explorer_scroll_offset = 30;
-            state.ui.key_sequence = KeySequenceState::WaitingSecondKey(Prefix::Z);
-
-            route(
-                &mut state,
-                Action::ScrollToCursor {
-                    target: ScrollToCursorTarget::Explorer,
-                    position: CursorPosition::Top,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.explorer_scroll_offset, 30);
+            assert_eq!(state.ui.explorer_scroll_offset, expected);
             assert_eq!(state.ui.key_sequence, KeySequenceState::Idle);
         }
     }
@@ -590,15 +343,7 @@ mod tests {
             .saturating_sub(content_width);
 
             for _ in 0..presses {
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Explorer,
-                        direction: ScrollDirection::Right,
-                        amount: ScrollAmount::Line,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(scroll_action(ScrollTarget::Explorer, Right, Line));
             }
 
             assert_eq!(state.ui.explorer_horizontal_offset, expected);
@@ -614,15 +359,7 @@ mod tests {
             .saturating_sub(state.ui.explorer_content_width);
 
             for _ in 0..3 {
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Explorer,
-                        direction: ScrollDirection::Right,
-                        amount: ScrollAmount::Line,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(scroll_action(ScrollTarget::Explorer, Right, Line));
             }
 
             assert_eq!(
@@ -644,15 +381,7 @@ mod tests {
             )
             .saturating_sub(state.ui.explorer_content_width);
 
-            route(
-                &mut state,
-                Action::Scroll {
-                    target: ScrollTarget::Explorer,
-                    direction: ScrollDirection::Left,
-                    amount: ScrollAmount::Line,
-                },
-                Instant::now(),
-            );
+            state.route_now(scroll_action(ScrollTarget::Explorer, Left, Line));
 
             assert_eq!(
                 state.ui.explorer_horizontal_offset,
@@ -692,15 +421,7 @@ mod tests {
             )
             .saturating_sub(4);
             for _ in 0..32 {
-                route(
-                    &mut state,
-                    Action::Scroll {
-                        target: ScrollTarget::Explorer,
-                        direction: ScrollDirection::Right,
-                        amount: ScrollAmount::Line,
-                    },
-                    Instant::now(),
-                );
+                state.route_now(scroll_action(ScrollTarget::Explorer, Right, Line));
             }
 
             assert_eq!(state.ui.explorer_horizontal_offset, expected);

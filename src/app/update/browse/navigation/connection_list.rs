@@ -111,8 +111,8 @@ mod tests {
     };
     use crate::test_support::endpoint;
     use crate::update::action::{Action, ListTarget};
-    use crate::update::reducer::route;
-    use std::time::Instant;
+
+    use crate::update::test_fixtures::TestActions;
 
     fn create_test_profile(name: &str) -> ConnectionProfile {
         ConnectionProfile::new_postgres(
@@ -136,76 +136,27 @@ mod tests {
             state.set_connections(profiles);
         }
 
-        #[test]
-        fn select_next_increments_selection() {
+        #[rstest::rstest]
+        #[case::next(3, 0, ListMotion::Next, 1)]
+        #[case::at_last(2, 1, ListMotion::Next, 1)]
+        #[case::previous(2, 1, ListMotion::Previous, 0)]
+        #[case::at_first(1, 0, ListMotion::Previous, 0)]
+        fn selection_moves_within_available_connections(
+            #[case] count: usize,
+            #[case] start: usize,
+            #[case] motion: ListMotion,
+            #[case] expected: usize,
+        ) {
             let mut state = AppState::new("test".to_string());
-            setup_profiles(&mut state, 3);
-            state.ui.set_connection_list_selection(Some(0));
+            setup_profiles(&mut state, count);
+            state.ui.set_connection_list_selection(Some(start));
 
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::ConnectionList,
-                    motion: ListMotion::Next,
-                },
-                Instant::now(),
-            );
+            state.route_now(Action::ListSelect {
+                target: ListTarget::ConnectionList,
+                motion,
+            });
 
-            assert_eq!(state.ui.connection_list_selected(), 1);
-        }
-
-        #[test]
-        fn select_next_stops_at_last() {
-            let mut state = AppState::new("test".to_string());
-            setup_profiles(&mut state, 2);
-            state.ui.set_connection_list_selection(Some(1));
-
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::ConnectionList,
-                    motion: ListMotion::Next,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.connection_list_selected(), 1);
-        }
-
-        #[test]
-        fn select_previous_decrements_selection() {
-            let mut state = AppState::new("test".to_string());
-            setup_profiles(&mut state, 2);
-            state.ui.set_connection_list_selection(Some(1));
-
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::ConnectionList,
-                    motion: ListMotion::Previous,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.connection_list_selected(), 0);
-        }
-
-        #[test]
-        fn select_previous_stops_at_first() {
-            let mut state = AppState::new("test".to_string());
-            setup_profiles(&mut state, 1);
-            state.ui.set_connection_list_selection(Some(0));
-
-            route(
-                &mut state,
-                Action::ListSelect {
-                    target: ListTarget::ConnectionList,
-                    motion: ListMotion::Previous,
-                },
-                Instant::now(),
-            );
-
-            assert_eq!(state.ui.connection_list_selected(), 0);
+            assert_eq!(state.ui.connection_list_selected(), expected);
         }
     }
 
@@ -221,17 +172,13 @@ mod tests {
                 create_test_profile("Beta"),
             ];
 
-            route(
-                &mut state,
-                Action::ConnectionsLoaded(ConnectionsLoadedPayload {
-                    profiles,
-                    services: vec![],
-                    service_file_path: None,
-                    profile_load_warning: None,
-                    service_load_warning: None,
-                }),
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionsLoaded(ConnectionsLoadedPayload {
+                profiles,
+                services: vec![],
+                service_file_path: None,
+                profile_load_warning: None,
+                service_load_warning: None,
+            }));
 
             assert_eq!(state.connections()[0].display_name(), "alpha");
             assert_eq!(state.connections()[1].display_name(), "Beta");
@@ -243,17 +190,13 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             let profiles = vec![create_test_profile("conn1")];
 
-            route(
-                &mut state,
-                Action::ConnectionsLoaded(ConnectionsLoadedPayload {
-                    profiles,
-                    services: vec![],
-                    service_file_path: None,
-                    profile_load_warning: None,
-                    service_load_warning: None,
-                }),
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionsLoaded(ConnectionsLoadedPayload {
+                profiles,
+                services: vec![],
+                service_file_path: None,
+                profile_load_warning: None,
+                service_load_warning: None,
+            }));
 
             assert_eq!(state.ui.connection_list_selected(), 0);
         }
@@ -263,17 +206,13 @@ mod tests {
             let mut state = AppState::new("test".to_string());
             let path = std::path::PathBuf::from("/etc/pg_service.conf");
 
-            route(
-                &mut state,
-                Action::ConnectionsLoaded(ConnectionsLoadedPayload {
-                    profiles: vec![],
-                    services: vec![],
-                    service_file_path: Some(path.clone()),
-                    profile_load_warning: None,
-                    service_load_warning: None,
-                }),
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionsLoaded(ConnectionsLoadedPayload {
+                profiles: vec![],
+                services: vec![],
+                service_file_path: Some(path.clone()),
+                profile_load_warning: None,
+                service_load_warning: None,
+            }));
 
             assert_eq!(state.service_file_path(), Some(path.as_path()));
         }
@@ -282,17 +221,13 @@ mod tests {
         fn service_load_warning_sets_error_message() {
             let mut state = AppState::new("test".to_string());
 
-            route(
-                &mut state,
-                Action::ConnectionsLoaded(ConnectionsLoadedPayload {
-                    profiles: vec![],
-                    services: vec![],
-                    service_file_path: None,
-                    profile_load_warning: None,
-                    service_load_warning: Some("parse error at line 5".to_string()),
-                }),
-                Instant::now(),
-            );
+            state.route_now(Action::ConnectionsLoaded(ConnectionsLoadedPayload {
+                profiles: vec![],
+                services: vec![],
+                service_file_path: None,
+                profile_load_warning: None,
+                service_load_warning: Some("parse error at line 5".to_string()),
+            }));
 
             assert!(state.messages.last_error().is_some());
         }
@@ -324,11 +259,7 @@ mod tests {
             let expected_id = state.service_entries()[0].connection_id();
             state.ui.set_connection_list_selection(Some(0));
 
-            let effects = route(
-                &mut state,
-                Action::ConfirmConnectionSelection,
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::ConfirmConnectionSelection);
 
             assert_eq!(state.session.active_connection_id(), Some(&expected_id));
             assert_eq!(state.session.active_connection_name(), Some("analytics"));
@@ -367,11 +298,7 @@ mod tests {
             );
             state.ui.set_connection_list_selection(Some(1));
 
-            let effects = route(
-                &mut state,
-                Action::ConfirmConnectionSelection,
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::ConfirmConnectionSelection);
 
             assert!(effects.is_empty());
             assert_eq!(state.session.active_connection_id(), Some(&active_id));
@@ -385,11 +312,7 @@ mod tests {
         fn empty_connections_returns_empty_effects() {
             let mut state = AppState::new("test".to_string());
 
-            let effects = route(
-                &mut state,
-                Action::ConfirmConnectionSelection,
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::ConfirmConnectionSelection);
 
             assert!(effects.is_empty());
         }
@@ -412,11 +335,7 @@ mod tests {
             state.modal.set_mode(InputMode::ConnectionSelector);
             state.ui.set_connection_list_selection(Some(1));
 
-            let effects = route(
-                &mut state,
-                Action::ConfirmConnectionSelection,
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::ConfirmConnectionSelection);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(
@@ -443,11 +362,7 @@ mod tests {
             state.modal.set_mode(InputMode::ConnectionSelector);
             state.ui.set_connection_list_selection(Some(0));
 
-            let effects = route(
-                &mut state,
-                Action::ConfirmConnectionSelection,
-                Instant::now(),
-            );
+            let effects = state.route_now(Action::ConfirmConnectionSelection);
 
             assert_eq!(state.input_mode(), InputMode::Normal);
             assert!(effects.is_empty());
