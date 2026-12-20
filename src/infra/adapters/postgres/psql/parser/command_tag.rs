@@ -30,12 +30,7 @@ impl PostgresAdapter {
                 .parse::<u64>()
                 .map_err(|_| invalid())
         };
-        let object = || {
-            parts
-                .get(1)
-                .map(|name| name.to_string())
-                .ok_or_else(&invalid)
-        };
+        let object = || parts.get(1).map(ToString::to_string).ok_or_else(&invalid);
 
         match parts[0] {
             "SELECT" => count(1).map(CommandTag::Select),

@@ -162,7 +162,7 @@ mod tests {
             ];
 
             for action in actions {
-                let effects = state.route_now(action.clone());
+                let effects = state.route_now(action);
                 assert!(effects.is_empty());
             }
             assert!(diagram::er_generate_from_cache(&mut state).is_empty());

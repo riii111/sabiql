@@ -890,7 +890,7 @@ mod tests {
                     metadata: None,
                 }),
             };
-            state.route_now(action.clone());
+            state.route_now(action);
 
             assert!(!state.session.is_read_only());
         }
@@ -930,7 +930,7 @@ mod tests {
                 }),
             };
             test_fixtures::seed_table_detail_cache(&mut state, "public.cached");
-            let effects = state.route_now(action.clone());
+            let effects = state.route_now(action);
 
             assert!(state.session.metadata().is_none());
             assert!(state.session.tables().is_empty());
@@ -1011,7 +1011,7 @@ mod tests {
                     metadata: None,
                 }),
             };
-            state.route_now(action.clone());
+            state.route_now(action);
 
             assert!(!state.connection_caches.contains_key(&saved_id));
         }
@@ -1038,7 +1038,7 @@ mod tests {
                     metadata: None,
                 }),
             };
-            state.route_now(action.clone());
+            state.route_now(action);
 
             assert!(!state.ui.pending_er_picker());
             assert_eq!(state.er_preparation.status(), ErStatus::Idle);
@@ -1062,7 +1062,7 @@ mod tests {
                 }),
             };
 
-            let effects = state.route_now(action.clone());
+            let effects = state.route_now(action);
 
             assert!(effects.iter().any(|effect| matches!(
                 effect,

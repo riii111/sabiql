@@ -1720,7 +1720,7 @@ mod write_operations {
                 .read_write(&drop)
                 .await
                 .map_err(|error| format!("failed to clean up write fixture: {error:?}"));
-            result.and(cleanup.map(|_| ()))
+            result.and(cleanup).map(|_| ())
         })
         .await;
     }
@@ -1802,7 +1802,7 @@ mod write_operations {
                 .read_write(&drop)
                 .await
                 .map_err(|error| format!("failed to clean up JSON fixture: {error:?}"));
-            result.and(cleanup.map(|_| ()))
+            result.and(cleanup).map(|_| ())
         })
         .await;
     }
@@ -2104,7 +2104,7 @@ mod query_execution {
                 ))
                 .await
                 .map_err(|error| format!("failed to restore fixture: {error:?}"));
-            result.and(cleanup.map(|_| ()))
+            result.and(cleanup).map(|_| ())
         })
         .await;
     }
@@ -2157,7 +2157,7 @@ mod query_execution {
                 ))
                 .await
                 .map_err(|error| format!("failed to restore fixture: {error:?}"));
-            result.and(cleanup.map(|_| ()))
+            result.and(cleanup).map(|_| ())
         })
         .await;
     }
@@ -2272,7 +2272,7 @@ mod query_execution {
                 ))
                 .await
                 .map_err(|error| format!("failed to restore fixture: {error:?}"));
-            result.and(cleanup.map(|_| ()))
+            result.and(cleanup).map(|_| ())
         })
         .await;
     }
@@ -2630,7 +2630,7 @@ mod query_execution {
                 .read_write(&format!("DROP TABLE IF EXISTS {table}"))
                 .await
                 .map_err(|error| format!("failed to clean up DDL fixture: {error:?}"));
-            result.and(cleanup.map(|_| ()))
+            result.and(cleanup).map(|_| ())
         })
         .await;
     }

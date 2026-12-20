@@ -274,7 +274,7 @@ mod tests {
         use super::*;
         use crate::cmd::browse::query::{QueryHistoryTarget, execute_adhoc, execute_write};
         use crate::domain::CommandTag;
-        use crate::domain::connection::ConnectionId;
+        use crate::domain::connection::{ConnectionEndpoint, ConnectionId};
         use crate::domain::query_history::{
             QueryHistoryEntry, QueryHistoryScope, QueryResultStatus,
         };
@@ -471,7 +471,7 @@ mod tests {
                 }
             }
 
-            fn endpoint(self) -> Arc<crate::domain::connection::ConnectionEndpoint> {
+            fn endpoint(self) -> Arc<ConnectionEndpoint> {
                 match self {
                     Self::Enabled => endpoint::mysql("dsn://test", Some("analytics")),
                     Self::Disabled => endpoint::postgres("dsn://test"),

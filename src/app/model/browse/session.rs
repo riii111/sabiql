@@ -821,9 +821,10 @@ mod tests {
         assert!(!first.is_read_only());
         assert_eq!(first.database_generation(), 0);
         assert_eq!(first.selection_generation(), 0);
+        let cloned = first.clone();
         let guard = first.connection_save_guard();
         assert!(!Arc::ptr_eq(&guard, &second.connection_save_guard()));
-        assert!(Arc::ptr_eq(&guard, &first.clone().connection_save_guard()));
+        assert!(Arc::ptr_eq(&guard, &cloned.connection_save_guard()));
     }
 
     fn make_metadata(db_name: &str) -> Arc<DatabaseMetadata> {
