@@ -187,24 +187,13 @@ impl MultiLineInputState {
                 self.move_cursor_horizontally(movement);
                 self.preferred_col = None;
             }
-            CursorMove::Up => {
-                let (current_line, current_col) = self.current_line_col();
-                let preferred_col = self.preferred_col.unwrap_or(current_col);
-                if current_line > 0 {
-                    let previous = self.line_spans()[current_line - 1];
-                    self.set_cursor_from_line(current_line - 1, preferred_col.min(previous.len));
-                }
-                self.preferred_col = Some(preferred_col);
-            }
+            CursorMove::Up => self.move_vertically(self.derived.cursor_row.checked_sub(1)),
             CursorMove::Down => {
-                let (current_line, current_col) = self.current_line_col();
-                let preferred_col = self.preferred_col.unwrap_or(current_col);
-                if current_line + 1 < self.line_spans().len() {
-                    let next = self.line_spans()[current_line + 1];
-                    self.set_cursor_from_line(current_line + 1, preferred_col.min(next.len));
-                }
-                self.preferred_col = Some(preferred_col);
+                let next = self.derived.cursor_row + 1;
+                self.move_vertically((next < self.line_spans().len()).then_some(next));
             }
+            CursorMove::FirstLine => self.move_vertically(Some(0)),
+            CursorMove::LastLine => self.move_vertically(self.line_spans().len().checked_sub(1)),
             CursorMove::LineStart => {
                 let (current_line, _) = self.current_line_col();
                 self.set_cursor_from_line(current_line, 0);
@@ -226,21 +215,6 @@ impl MultiLineInputState {
                 self.set_cursor_and_sync(previous);
                 self.preferred_col = None;
             }
-            CursorMove::FirstLine => {
-                let (_, current_col) = self.current_line_col();
-                let preferred_col = self.preferred_col.unwrap_or(current_col);
-                let first = self.line_spans()[0];
-                self.set_cursor_from_line(0, preferred_col.min(first.len));
-                self.preferred_col = Some(preferred_col);
-            }
-            CursorMove::LastLine => {
-                let (_, current_col) = self.current_line_col();
-                let preferred_col = self.preferred_col.unwrap_or(current_col);
-                let last_row = self.line_spans().len().saturating_sub(1);
-                let last = self.line_spans()[last_row];
-                self.set_cursor_from_line(last_row, preferred_col.min(last.len));
-                self.preferred_col = Some(preferred_col);
-            }
             CursorMove::ReadlineWordStart
             | CursorMove::ReadlineWordEnd
             | CursorMove::ViewportTop
@@ -249,13 +223,19 @@ impl MultiLineInputState {
         }
     }
 
+    fn move_vertically(&mut self, target: Option<usize>) {
+        let preferred = self.preferred_col.unwrap_or(self.derived.cursor_col);
+        if let Some(row) = target {
+            self.set_cursor_from_line(row, preferred);
+        }
+        self.preferred_col = Some(preferred);
+    }
+
     fn move_cursor_to_viewport_position(&mut self, movement: CursorMove, visible_rows: usize) {
         if visible_rows == 0 {
             return;
         }
 
-        let (_, current_col) = self.current_line_col();
-        let preferred_col = self.preferred_col.unwrap_or(current_col);
         let target_row = match movement {
             CursorMove::ViewportTop => self.scroll_row,
             CursorMove::ViewportMiddle => self.scroll_row + visible_rows.saturating_sub(1) / 2,
@@ -264,9 +244,7 @@ impl MultiLineInputState {
         }
         .min(self.line_spans().len().saturating_sub(1));
 
-        let target = self.line_spans()[target_row];
-        self.set_cursor_from_line(target_row, preferred_col.min(target.len));
-        self.preferred_col = Some(preferred_col);
+        self.move_vertically(Some(target_row));
     }
 
     pub fn cursor_to_position(&self) -> (usize, usize) {
@@ -353,14 +331,6 @@ impl MultiLineInputState {
 }
 
 impl MultiLineDerivedState {
-    fn default_empty_line() -> Self {
-        Self {
-            line_spans: vec![LineSpan::default()],
-            cursor_row: 0,
-            cursor_col: 0,
-        }
-    }
-
     fn new(content: &str, cursor: usize) -> Self {
         let line_spans = build_line_spans(content);
         let (cursor_row, cursor_col) = find_cursor_position(&line_spans, cursor);
@@ -369,12 +339,6 @@ impl MultiLineDerivedState {
             cursor_row,
             cursor_col,
         }
-    }
-}
-
-impl Default for MultiLineDerivedState {
-    fn default() -> Self {
-        Self::default_empty_line()
     }
 }
 

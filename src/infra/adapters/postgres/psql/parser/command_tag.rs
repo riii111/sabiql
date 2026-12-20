@@ -23,52 +23,28 @@ impl PostgresAdapter {
             input: tag.to_string(),
         };
 
+        let count = |index: usize| {
+            parts
+                .get(index)
+                .ok_or_else(&invalid)?
+                .parse::<u64>()
+                .map_err(|_| invalid())
+        };
+        let object = || {
+            parts
+                .get(1)
+                .map(|name| name.to_string())
+                .ok_or_else(&invalid)
+        };
+
         match parts[0] {
-            "SELECT" => {
-                let n = parts
-                    .get(1)
-                    .ok_or_else(&invalid)?
-                    .parse::<u64>()
-                    .map_err(|_| invalid())?;
-                Ok(CommandTag::Select(n))
-            }
-            "INSERT" => {
-                // INSERT oid count — count is at index 2
-                let n = parts
-                    .get(2)
-                    .ok_or_else(&invalid)?
-                    .parse::<u64>()
-                    .map_err(|_| invalid())?;
-                Ok(CommandTag::Insert(n))
-            }
-            "UPDATE" => {
-                let n = parts
-                    .get(1)
-                    .ok_or_else(&invalid)?
-                    .parse::<u64>()
-                    .map_err(|_| invalid())?;
-                Ok(CommandTag::Update(n))
-            }
-            "DELETE" => {
-                let n = parts
-                    .get(1)
-                    .ok_or_else(&invalid)?
-                    .parse::<u64>()
-                    .map_err(|_| invalid())?;
-                Ok(CommandTag::Delete(n))
-            }
-            "CREATE" => {
-                let obj = parts.get(1).ok_or_else(&invalid)?;
-                Ok(CommandTag::Create(obj.to_string()))
-            }
-            "DROP" => {
-                let obj = parts.get(1).ok_or_else(&invalid)?;
-                Ok(CommandTag::Drop(obj.to_string()))
-            }
-            "ALTER" => {
-                let obj = parts.get(1).ok_or_else(&invalid)?;
-                Ok(CommandTag::Alter(obj.to_string()))
-            }
+            "SELECT" => count(1).map(CommandTag::Select),
+            "INSERT" => count(2).map(CommandTag::Insert),
+            "UPDATE" => count(1).map(CommandTag::Update),
+            "DELETE" => count(1).map(CommandTag::Delete),
+            "CREATE" => object().map(CommandTag::Create),
+            "DROP" => object().map(CommandTag::Drop),
+            "ALTER" => object().map(CommandTag::Alter),
             "TRUNCATE" => Ok(CommandTag::Truncate),
             "BEGIN" => Ok(CommandTag::Begin),
             "COMMIT" => Ok(CommandTag::Commit),
