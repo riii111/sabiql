@@ -481,6 +481,7 @@ mod tests {
             ));
             let mut detail = users_table_detail();
             detail.schema = "main".to_string();
+            detail.columns[1].name = "score".to_string();
             detail.columns[1].data_type = data_type.to_string();
             state.session.set_table_detail_raw(Some(detail));
             state.query.pagination.reset_for_table("main", "users");
@@ -734,6 +735,7 @@ mod tests {
             let mut detail = users_table_detail();
             detail.schema = "main".to_string();
             detail.name = "logs".to_string();
+            detail.columns[1].name = "message".to_string();
             state.session.set_table_detail_raw(Some(detail));
             state.query.pagination.reset_for_table("main", "logs");
             state.modal.set_mode(InputMode::CellEdit);
