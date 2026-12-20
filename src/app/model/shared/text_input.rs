@@ -723,6 +723,8 @@ mod tests {
         #[case::home(2, CursorMove::LineStart, 0)]
         #[case::end(0, CursorMove::LineEnd, 3)]
         #[case::last_line_moves_to_end(0, CursorMove::LastLine, 3)]
+        #[case::up_stays(1, CursorMove::Up, 1)]
+        #[case::down_stays(1, CursorMove::Down, 1)]
         fn cursor_motion_stays_on_the_line(
             #[case] start: usize,
             #[case] motion: CursorMove,
@@ -733,17 +735,6 @@ mod tests {
             input.move_cursor(motion);
 
             assert_eq!(input.cursor(), expected);
-        }
-
-        #[rstest::rstest]
-        #[case::up(CursorMove::Up)]
-        #[case::down(CursorMove::Down)]
-        fn vertical_motion_preserves_the_cursor(#[case] motion: CursorMove) {
-            let mut input = state_with("abc", 1);
-
-            input.move_cursor(motion);
-
-            assert_eq!(input.cursor(), 1);
         }
     }
 

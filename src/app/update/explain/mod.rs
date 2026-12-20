@@ -1200,21 +1200,17 @@ mod tests {
         }
 
         #[rstest]
-        #[case::next_from_sql(Sql, SqlModalNextTab, Sql)]
-        #[case::next_from_plan(Plan, SqlModalNextTab, Sql)]
-        #[case::prev_from_sql(Sql, SqlModalPrevTab, Sql)]
-        #[case::prev_from_compare(Compare, SqlModalPrevTab, Sql)]
-        fn unsupported_explain_returns_to_sql(
-            #[case] start: SqlModalTab,
-            #[case] action: Action,
-            #[case] expected: SqlModalTab,
-        ) {
+        #[case::next_from_sql(Sql, SqlModalNextTab)]
+        #[case::next_from_plan(Plan, SqlModalNextTab)]
+        #[case::prev_from_sql(Sql, SqlModalPrevTab)]
+        #[case::prev_from_compare(Compare, SqlModalPrevTab)]
+        fn unsupported_explain_returns_to_sql(#[case] start: SqlModalTab, #[case] action: Action) {
             let mut state = sql_modal_state();
             state.sql_modal.set_active_tab(start);
 
             state.route_now(action);
 
-            assert_eq!(state.sql_modal.active_tab(), expected);
+            assert_eq!(state.sql_modal.active_tab(), Sql);
         }
     }
 }

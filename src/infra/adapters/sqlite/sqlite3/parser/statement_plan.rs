@@ -242,41 +242,31 @@ END";
         use super::*;
 
         #[rstest::rstest]
-        #[case::insert(
+        #[case::wrapped_insert(
             "INSERT INTO users(id) VALUES (1); INSERT INTO users(id) VALUES (2);",
             "BEGIN;\nINSERT INTO users(id) VALUES (1); INSERT INTO users(id) VALUES (2)\n;\nCOMMIT\n;\nSELECT changes() AS affected_rows;"
         )]
-        #[case::replace(
+        #[case::wrapped_replace(
             "REPLACE INTO users(id) VALUES (1); SELECT * FROM missing",
             "BEGIN;\nREPLACE INTO users(id) VALUES (1); SELECT * FROM missing\n;\nCOMMIT\n;\nSELECT changes() AS affected_rows;"
         )]
-        #[case::cte_insert(
+        #[case::wrapped_cte_insert(
             "WITH payload(id) AS (VALUES (1)) INSERT INTO users(id) SELECT id FROM payload; SELECT * FROM missing",
             "BEGIN;\nWITH payload(id) AS (VALUES (1)) INSERT INTO users(id) SELECT id FROM payload; SELECT * FROM missing\n;\nCOMMIT\n;\nSELECT changes() AS affected_rows;"
         )]
-        fn wraps_compatible_writes_before_counting_changes(
-            #[case] query: &str,
-            #[case] expected: &str,
-        ) {
-            let wrapped = append_changes_query(query).unwrap();
-
-            assert_eq!(wrapped, expected);
-        }
-
-        #[rstest::rstest]
-        #[case::vacuum(
+        #[case::unwrapped_vacuum(
             "INSERT INTO users(id) VALUES (1); VACUUM",
             "INSERT INTO users(id) VALUES (1); VACUUM\n;\nSELECT changes() AS affected_rows;"
         )]
-        #[case::begin_commit(
+        #[case::unwrapped_begin_commit(
             "BEGIN; INSERT INTO users(id) VALUES (1); COMMIT",
             "BEGIN; INSERT INTO users(id) VALUES (1); COMMIT\n;\nSELECT changes() AS affected_rows;"
         )]
-        #[case::begin_end(
+        #[case::unwrapped_begin_end(
             "BEGIN; INSERT INTO users(id) VALUES (1); END",
             "BEGIN; INSERT INTO users(id) VALUES (1); END\n;\nSELECT changes() AS affected_rows;"
         )]
-        fn appends_the_count_without_adding_a_transaction(
+        fn appends_change_count_with_transaction_only_when_supported(
             #[case] query: &str,
             #[case] expected: &str,
         ) {

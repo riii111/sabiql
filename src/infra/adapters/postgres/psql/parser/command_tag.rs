@@ -552,23 +552,20 @@ mod tests {
             &[Update(1), Insert(1)]
         )]
         #[case::full_rollback_then_bare_dml(&[Begin, Update(1), Rollback, Delete(3)], &[Delete(3)])]
+        #[case::full_rollback(&[Begin, Update(1), Rollback], &[])]
+        #[case::full_rollback_with_savepoint(
+            &[Begin, savepoint_tag(), Create("TABLE".to_string()), Rollback, Commit],
+            &[]
+        )]
+        #[case::rollback_then_release_same_sp(
+            &[Begin, savepoint_tag(), Insert(1), Rollback, release_tag(), Commit],
+            &[]
+        )]
         fn keeps_changes_outside_rolled_back_frames(
             #[case] tags: &[CommandTag],
             #[case] expected: &[CommandTag],
         ) {
             assert_eq!(PostgresAdapter::discard_rolled_back(tags), expected);
-        }
-
-        #[rstest::rstest]
-        #[case::full_rollback(&[Begin, Update(1), Rollback])]
-        #[case::full_rollback_with_savepoint(
-            &[Begin, savepoint_tag(), Create("TABLE".to_string()), Rollback, Commit]
-        )]
-        #[case::rollback_then_release_same_sp(
-            &[Begin, savepoint_tag(), Insert(1), Rollback, release_tag(), Commit]
-        )]
-        fn rollbacks_discard_all_changes(#[case] tags: &[CommandTag]) {
-            assert!(PostgresAdapter::discard_rolled_back(tags).is_empty());
         }
     }
 

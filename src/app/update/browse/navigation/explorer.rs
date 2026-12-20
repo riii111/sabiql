@@ -193,19 +193,17 @@ mod tests {
         use super::*;
 
         #[rstest]
-        #[case::half_down(SelectMotion::HalfPageDown, None, 10)]
-        #[case::bottom(SelectMotion::HalfPageDown, Some(45), 49)]
-        #[case::top(SelectMotion::HalfPageUp, Some(3), 0)]
-        #[case::full_down(SelectMotion::FullPageDown, None, 20)]
+        #[case::half_down(SelectMotion::HalfPageDown, 0, 10)]
+        #[case::bottom(SelectMotion::HalfPageDown, 45, 49)]
+        #[case::top(SelectMotion::HalfPageUp, 3, 0)]
+        #[case::full_down(SelectMotion::FullPageDown, 0, 20)]
         fn page_step_stays_in_the_list(
             #[case] motion: SelectMotion,
-            #[case] start: Option<usize>,
+            #[case] start: usize,
             #[case] expected: usize,
         ) {
             let mut state = state_with_tables(50, 23);
-            if start.is_some() {
-                state.ui.set_explorer_selection(start);
-            }
+            state.ui.set_explorer_selection(Some(start));
 
             state.route_now(Action::Select(motion));
 
@@ -232,25 +230,23 @@ mod tests {
         }
 
         #[rstest]
-        #[case::half_down(SelectMotion::HalfPageDown, 50, (15, Some(10)), (25, 20))]
-        #[case::half_up(SelectMotion::HalfPageUp, 50, (25, Some(20)), (15, 10))]
-        #[case::short_list(SelectMotion::HalfPageDown, 10, (3, None), (9, 0))]
-        #[case::full_down(SelectMotion::FullPageDown, 50, (10, Some(5)), (30, 25))]
-        #[case::full_up(SelectMotion::FullPageUp, 50, (30, Some(25)), (10, 5))]
-        #[case::clamp_bottom(SelectMotion::FullPageDown, 50, (40, Some(25)), (49, 30))]
-        #[case::clamp_top(SelectMotion::FullPageUp, 50, (10, Some(5)), (0, 0))]
+        #[case::half_down(SelectMotion::HalfPageDown, 50, (15, 10), (25, 20))]
+        #[case::half_up(SelectMotion::HalfPageUp, 50, (25, 20), (15, 10))]
+        #[case::short_list(SelectMotion::HalfPageDown, 10, (3, 0), (9, 0))]
+        #[case::full_down(SelectMotion::FullPageDown, 50, (10, 5), (30, 25))]
+        #[case::full_up(SelectMotion::FullPageUp, 50, (30, 25), (10, 5))]
+        #[case::clamp_bottom(SelectMotion::FullPageDown, 50, (40, 25), (49, 30))]
+        #[case::clamp_top(SelectMotion::FullPageUp, 50, (10, 5), (0, 0))]
         fn page_motion_moves_selection_and_offset_together(
             #[case] motion: SelectMotion,
             #[case] count: usize,
-            #[case] start: (usize, Option<usize>),
+            #[case] start: (usize, usize),
             #[case] expected: (usize, usize),
         ) {
             let mut state = state_with_tables(count, 23);
             let (selected, offset) = start;
             state.ui.set_explorer_selected_raw(selected);
-            if let Some(offset) = offset {
-                state.ui.explorer_scroll_offset = offset;
-            }
+            state.ui.explorer_scroll_offset = offset;
 
             state.route_now(Action::Select(motion));
 
@@ -264,32 +260,28 @@ mod tests {
         use super::*;
 
         #[rstest]
-        #[case::middle(SelectMotion::ViewportMiddle, 50, None, 10, Some(0))]
-        #[case::scrolled_middle(SelectMotion::ViewportMiddle, 50, Some((15,15)), 25, Some(15))]
-        #[case::top(SelectMotion::ViewportTop, 50, Some((10,20)), 10, None)]
-        #[case::bottom(SelectMotion::ViewportBottom, 50, Some((10,15)), 29, None)]
-        #[case::short_list(SelectMotion::ViewportBottom, 10, None, 9, None)]
-        #[case::near_end_middle(SelectMotion::ViewportMiddle, 50, Some((40,40)), 45, None)]
-        #[case::near_end_bottom(SelectMotion::ViewportBottom, 50, Some((40,40)), 49, None)]
+        #[case::middle(SelectMotion::ViewportMiddle, 50, (0, 0), 10)]
+        #[case::scrolled_middle(SelectMotion::ViewportMiddle, 50, (15, 15), 25)]
+        #[case::top(SelectMotion::ViewportTop, 50, (20, 10), 10)]
+        #[case::bottom(SelectMotion::ViewportBottom, 50, (15, 10), 29)]
+        #[case::short_list(SelectMotion::ViewportBottom, 10, (0, 0), 9)]
+        #[case::near_end_middle(SelectMotion::ViewportMiddle, 50, (40, 40), 45)]
+        #[case::near_end_bottom(SelectMotion::ViewportBottom, 50, (40, 40), 49)]
         fn selects_within_displayed_items(
             #[case] motion: SelectMotion,
             #[case] count: usize,
-            #[case] start: Option<(usize, usize)>,
+            #[case] start: (usize, usize),
             #[case] expected: usize,
-            #[case] expected_offset: Option<usize>,
         ) {
             let mut state = state_with_tables(count, 23);
-            if let Some((offset, selected)) = start {
-                state.ui.explorer_scroll_offset = offset;
-                state.ui.set_explorer_selected_raw(selected);
-            }
+            let (selected, offset) = start;
+            state.ui.set_explorer_selected_raw(selected);
+            state.ui.explorer_scroll_offset = offset;
 
             state.route_now(Action::Select(motion));
 
             assert_eq!(state.ui.explorer_selected(), expected);
-            if let Some(offset) = expected_offset {
-                assert_eq!(state.ui.explorer_scroll_offset, offset);
-            }
+            assert_eq!(state.ui.explorer_scroll_offset, offset);
         }
     }
 

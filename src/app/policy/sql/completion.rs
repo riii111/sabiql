@@ -1401,26 +1401,14 @@ mod tests {
         #[case::partial("SELECT * FROM us", "us", Table)]
         #[case::schema("SELECT * FROM public.", "", SchemaQualified("public".into()))]
         #[case::schema_table("SELECT * FROM public.us", "us", SchemaQualified("public".into()))]
-        fn detects_query_token_and_context(
-            #[case] sql: &str,
-            #[case] expected: &str,
-            #[case] context: CompletionContext,
-        ) {
-            let (token, ctx) = engine().analyze(sql, sql.chars().count());
-
-            assert_eq!(token, expected);
-            assert_eq!(ctx, context);
-        }
-
-        #[rstest]
-        #[case::column("INSERT INTO users (na", "na", Column)]
-        #[case::table("INSERT INTO us", "us", Table)]
-        #[case::upsert(
+        #[case::insert_column("INSERT INTO users (na", "na", Column)]
+        #[case::insert_table("INSERT INTO us", "us", Table)]
+        #[case::insert_upsert(
             "INSERT INTO users (id) VALUES (1) ON DUPLICATE KEY UPDATE na",
             "na",
             Column
         )]
-        fn detects_insert_token_and_context(
+        fn detects_token_and_context(
             #[case] sql: &str,
             #[case] expected: &str,
             #[case] context: CompletionContext,

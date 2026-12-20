@@ -1312,6 +1312,9 @@ mod tests {
             #[case::transaction_control("BEGIN; COMMIT")]
             #[case::select_and_insert("SELECT 1; INSERT INTO users VALUES (1)")]
             #[case::filtered_update("SELECT 1; UPDATE users SET x = 1 WHERE id = 1")]
+            #[case::insert_then_select("INSERT INTO users VALUES (1); SELECT 1")]
+            #[case::postgres_drop_index("DROP INDEX my_index")]
+            #[case::drop_owned_by("DROP OWNED BY role")]
             fn allows_execution_without_confirmation(#[case] sql: &str) {
                 let result = evaluate_multi_statement(sql);
 
@@ -1324,6 +1327,10 @@ mod tests {
             #[rstest::rstest]
             #[case::drop("DROP TABLE users")]
             #[case::select_into("SELECT * INTO backup FROM users")]
+            #[case::do_block("DO $$ BEGIN RAISE NOTICE 'hi'; END $$")]
+            #[case::copy("COPY users FROM '/tmp/data.csv'")]
+            #[case::do_after_select("SELECT 1; DO $$ BEGIN DELETE FROM users; END $$")]
+            #[case::drop_multiple_targets("DROP TABLE a, b")]
             fn requires_acknowledgment_before_execution(#[case] sql: &str) {
                 let result = evaluate_multi_statement(sql);
 
@@ -1535,37 +1542,6 @@ mod tests {
                             ..
                         }
                     ));
-                }
-
-                #[rstest::rstest]
-                #[case::do_block("DO $$ BEGIN RAISE NOTICE 'hi'; END $$")]
-                #[case::copy("COPY users FROM '/tmp/data.csv'")]
-                #[case::do_after_select("SELECT 1; DO $$ BEGIN DELETE FROM users; END $$")]
-                #[case::drop_multiple_targets("DROP TABLE a, b")]
-                fn requires_acknowledgment_for_the_batch(#[case] sql: &str) {
-                    let result = evaluate_multi_statement(sql);
-
-                    let MultiStatementDecision::Allow { risk, .. } = result else {
-                        panic!("expected Allow")
-                    };
-                    assert_eq!(risk.confirmation, ConfirmationType::Acknowledge);
-                }
-            }
-
-            mod immediate_execution {
-                use super::*;
-
-                #[rstest::rstest]
-                #[case::insert_then_select("INSERT INTO users VALUES (1); SELECT 1")]
-                #[case::postgres_drop_index("DROP INDEX my_index")]
-                #[case::drop_owned_by("DROP OWNED BY role")]
-                fn allows_execution_without_confirmation(#[case] sql: &str) {
-                    let result = evaluate_multi_statement(sql);
-
-                    let MultiStatementDecision::Allow { risk, .. } = result else {
-                        panic!("expected Allow")
-                    };
-                    assert_eq!(risk.confirmation, ConfirmationType::Immediate);
                 }
             }
 
