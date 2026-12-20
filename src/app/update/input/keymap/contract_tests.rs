@@ -403,6 +403,19 @@ fn conditional_bindings_win_at_the_event_entry() {
     ));
 }
 
+#[rstest::rstest]
+#[case::sql_ctrl(InputMode::SqlModal, KeyCombo::ctrl(Key::Char('g')))]
+#[case::sql_alt(InputMode::SqlModal, KeyCombo::alt(Key::Char('g')))]
+#[case::json_ctrl(InputMode::JsonDetail, KeyCombo::ctrl(Key::Char('g')))]
+#[case::json_alt(InputMode::JsonDetail, KeyCombo::alt(Key::Char('g')))]
+fn modified_g_does_not_begin_document_navigation(#[case] mode: InputMode, #[case] key: KeyCombo) {
+    let view = state(DatabaseType::PostgreSQL, KeymapPreset::Default, mode);
+
+    let action = handle_event(InputEvent::Key(key), &view);
+
+    assert!(matches!(action, Action::None));
+}
+
 #[test]
 fn repeated_operators_and_prefixes_reach_their_state_transitions() {
     use crate::cmd::effect::Effect;

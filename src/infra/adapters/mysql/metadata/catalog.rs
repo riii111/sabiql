@@ -127,14 +127,11 @@ pub(super) fn parse_preview_columns_for_table(
     schema: &str,
     table: &str,
 ) -> Result<Vec<MySqlColumnMetadata>, DbOperationError> {
-    expect_columns(result, PREVIEW_COLUMN_METADATA_RESULT_COLUMNS)?;
-    let columns = result
-        .values
-        .iter()
-        .map(|row| {
-            if row.len() != PREVIEW_COLUMN_METADATA_RESULT_COLUMNS.len() {
-                return Err(metadata_shape_error("preview COLUMNS row"));
-            }
+    let columns = parse_metadata_rows(
+        result,
+        PREVIEW_COLUMN_METADATA_RESULT_COLUMNS,
+        "preview COLUMNS row",
+        |row| {
             let mut column = parse_column_metadata_row(
                 &row[..COLUMN_METADATA_BASE_RESULT_COLUMNS.len()],
                 "preview COLUMNS row",
@@ -144,8 +141,8 @@ pub(super) fn parse_preview_columns_for_table(
                 "CHARACTER_SET_NAME",
             )?;
             Ok(column)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        },
+    )?;
     if columns.is_empty() {
         return Err(mysql_table_not_found(schema, table));
     }
@@ -259,50 +256,42 @@ pub(super) fn metadata_snapshot_from_result(
 fn parse_table_metadata(
     result: &MySqlResultSet,
 ) -> Result<Vec<MySqlTableMetadata>, DbOperationError> {
-    expect_columns(result, TABLES_RESULT_COLUMNS)?;
-    result
-        .values
-        .iter()
-        .map(|row| {
-            if row.len() != TABLES_RESULT_COLUMNS.len() {
-                return Err(metadata_shape_error("TABLES row"));
+    parse_metadata_rows(result, TABLES_RESULT_COLUMNS, "TABLES row", |row| {
+        let schema = required_text(&row[0], "TABLE_SCHEMA")?.to_string();
+        let name = required_text(&row[1], "TABLE_NAME")?.to_string();
+        let kind = match required_text(&row[2], "TABLE_TYPE")? {
+            "BASE TABLE" => TableKind::Table,
+            "VIEW" => TableKind::View,
+            value => {
+                return Err(DbOperationError::QueryFailed(format!(
+                    "unexpected MySQL table type: {value}"
+                )));
             }
-            let schema = required_text(&row[0], "TABLE_SCHEMA")?.to_string();
-            let name = required_text(&row[1], "TABLE_NAME")?.to_string();
-            let kind = match required_text(&row[2], "TABLE_TYPE")? {
-                "BASE TABLE" => TableKind::Table,
-                "VIEW" => TableKind::View,
-                value => {
-                    return Err(DbOperationError::QueryFailed(format!(
-                        "unexpected MySQL table type: {value}"
-                    )));
-                }
-            };
-            let row_count_estimate = optional_text(&row[3], "TABLE_ROWS")?
-                .map(|value| {
-                    value.parse::<i64>().map_err(|_| {
-                        DbOperationError::QueryFailed("invalid MySQL TABLE_ROWS value".to_string())
-                    })
+        };
+        let row_count_estimate = optional_text(&row[3], "TABLE_ROWS")?
+            .map(|value| {
+                value.parse::<i64>().map_err(|_| {
+                    DbOperationError::QueryFailed("invalid MySQL TABLE_ROWS value".to_string())
                 })
-                .transpose()?;
-            let comment = optional_nonempty_string(&row[4], "TABLE_COMMENT")?;
-            let engine = optional_nonempty_string(&row[5], "ENGINE")?;
-            let row_format = optional_nonempty_string(&row[6], "ROW_FORMAT")?;
-            let table_collation = optional_nonempty_string(&row[7], "TABLE_COLLATION")?;
-            let create_options = optional_nonempty_string(&row[8], "CREATE_OPTIONS")?;
-            Ok(MySqlTableMetadata {
-                schema,
-                name,
-                kind,
-                row_count_estimate,
-                comment,
-                engine,
-                row_format,
-                table_collation,
-                create_options,
             })
+            .transpose()?;
+        let comment = optional_nonempty_string(&row[4], "TABLE_COMMENT")?;
+        let engine = optional_nonempty_string(&row[5], "ENGINE")?;
+        let row_format = optional_nonempty_string(&row[6], "ROW_FORMAT")?;
+        let table_collation = optional_nonempty_string(&row[7], "TABLE_COLLATION")?;
+        let create_options = optional_nonempty_string(&row[8], "CREATE_OPTIONS")?;
+        Ok(MySqlTableMetadata {
+            schema,
+            name,
+            kind,
+            row_count_estimate,
+            comment,
+            engine,
+            row_format,
+            table_collation,
+            create_options,
         })
-        .collect()
+    })
 }
 
 fn parse_column_metadata_with_capabilities(
@@ -310,17 +299,9 @@ fn parse_column_metadata_with_capabilities(
     capabilities: MySqlServerCapabilities,
 ) -> Result<Vec<MySqlColumnMetadata>, DbOperationError> {
     let expected_columns = column_metadata_result_columns(capabilities);
-    expect_columns(result, expected_columns)?;
-    result
-        .values
-        .iter()
-        .map(|row| {
-            if row.len() != expected_columns.len() {
-                return Err(metadata_shape_error("COLUMNS row"));
-            }
-            parse_column_metadata_row_with_details(row, "COLUMNS row", capabilities)
-        })
-        .collect()
+    parse_metadata_rows(result, expected_columns, "COLUMNS row", |row| {
+        parse_column_metadata_row_with_details(row, "COLUMNS row", capabilities)
+    })
 }
 
 pub(super) fn parse_column_metadata_row(
@@ -401,14 +382,11 @@ fn generation_kind(extra: &str) -> Option<ColumnGenerationKind> {
 pub(super) fn parse_foreign_key_metadata(
     result: &MySqlResultSet,
 ) -> Result<Vec<MySqlForeignKeyMetadata>, DbOperationError> {
-    expect_columns(result, FOREIGN_KEY_RESULT_COLUMNS)?;
-    result
-        .values
-        .iter()
-        .map(|row| {
-            if row.len() != FOREIGN_KEY_RESULT_COLUMNS.len() {
-                return Err(metadata_shape_error("foreign key row"));
-            }
+    parse_metadata_rows(
+        result,
+        FOREIGN_KEY_RESULT_COLUMNS,
+        "foreign key row",
+        |row| {
             Ok(MySqlForeignKeyMetadata {
                 name: required_text(&row[0], "CONSTRAINT_NAME")?.to_string(),
                 from_schema: required_text(&row[1], "TABLE_SCHEMA")?.to_string(),
@@ -421,8 +399,8 @@ pub(super) fn parse_foreign_key_metadata(
                 on_update: parse_fk_action(&row[8], "UPDATE_RULE")?,
                 on_delete: parse_fk_action(&row[9], "DELETE_RULE")?,
             })
-        })
-        .collect()
+        },
+    )
 }
 
 pub(super) fn foreign_keys_from_metadata(
@@ -566,6 +544,25 @@ pub(super) fn table_summary(table: MySqlTableMetadata) -> TableSummary {
             virtual_module: None,
         },
     )
+}
+
+pub(super) fn parse_metadata_rows<T>(
+    result: &MySqlResultSet,
+    expected: &[&str],
+    field: &str,
+    parse: impl Fn(&[QueryValue]) -> Result<T, DbOperationError>,
+) -> Result<Vec<T>, DbOperationError> {
+    expect_columns(result, expected)?;
+    result
+        .values
+        .iter()
+        .map(|row| {
+            if row.len() != expected.len() {
+                return Err(metadata_shape_error(field));
+            }
+            parse(row)
+        })
+        .collect()
 }
 
 pub(super) fn expect_columns(

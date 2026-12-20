@@ -14,11 +14,7 @@ fn completion(context: &KeyContext) -> bool {
 
 pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
     let target = InputTarget::SqlModal;
-    let border = &[
-        HintSurface::Border,
-        HintSurface::Current,
-        HintSurface::Editing,
-    ];
+    let border = HintSurface::BORDER_EDITING;
     let mut rows = consume_readline(target);
     rows.extend([
         Row::new(
@@ -138,11 +134,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
             .collect(),
             "Move",
             "Move cursor",
-            &[
-                HintSurface::Footer,
-                HintSurface::Current,
-                HintSurface::Editing,
-            ],
+            HintSurface::FOOTER_EDITING,
         ),
         Row::new(
             [

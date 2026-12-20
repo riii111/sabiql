@@ -85,11 +85,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
             )],
             "Close",
             "Close",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::Connections,
-            ],
+            HintSurface::BORDER_CONNECTIONS,
         ),
     ]
 });

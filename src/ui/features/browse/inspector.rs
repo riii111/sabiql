@@ -229,7 +229,6 @@ impl Inspector {
         match view_model.section() {
             Some(InspectorSection::Info { rows }) => {
                 Self::render_info(frame, inner, rows, scroll_offset, theme);
-                ViewportPlan::default()
             }
             Some(InspectorSection::Columns {
                 rows,
@@ -245,7 +244,7 @@ impl Inspector {
                     collation: *show_collation,
                     generation: *show_generation,
                 };
-                Self::render_columns(
+                return Self::render_columns(
                     frame,
                     inner,
                     rows,
@@ -254,7 +253,7 @@ impl Inspector {
                     state.ui.inspector_horizontal_offset,
                     &state.ui.inspector_viewport_plan,
                     theme,
-                )
+                );
             }
             Some(InspectorSection::Indexes {
                 rows,
@@ -262,34 +261,42 @@ impl Inspector {
                 show_partial,
                 show_details,
             }) => {
-                Self::render_indexes(
+                Self::render_sampled_table(
                     frame,
                     inner,
                     rows,
-                    *show_type,
-                    *show_partial,
-                    *show_details,
                     scroll_offset,
                     theme,
+                    &index_headers(*show_type, *show_partial, *show_details),
+                    "No indexes",
+                    |row| index_row_cells(row, *show_type, *show_partial, *show_details),
                 );
-                ViewportPlan::default()
             }
             Some(InspectorSection::ForeignKeys { rows }) => {
-                Self::render_foreign_keys(frame, inner, rows, scroll_offset, theme);
-                ViewportPlan::default()
+                Self::render_sampled_table(
+                    frame,
+                    inner,
+                    rows,
+                    scroll_offset,
+                    theme,
+                    &["Name", "Columns", "References", "On update", "On delete"],
+                    "No foreign keys",
+                    foreign_key_row_cells,
+                );
             }
             Some(InspectorSection::Rls { rows }) => {
                 Self::render_rls(frame, inner, rows, scroll_offset, theme);
-                ViewportPlan::default()
             }
-            Some(InspectorSection::Triggers { lines }) => Self::render_triggers(
-                frame,
-                inner,
-                lines,
-                scroll_offset,
-                state.ui.inspector_horizontal_offset,
-                theme,
-            ),
+            Some(InspectorSection::Triggers { lines }) => {
+                return Self::render_triggers(
+                    frame,
+                    inner,
+                    lines,
+                    scroll_offset,
+                    state.ui.inspector_horizontal_offset,
+                    theme,
+                );
+            }
             Some(InspectorSection::Ddl { rows }) => {
                 Self::render_ddl(
                     frame,
@@ -300,10 +307,10 @@ impl Inspector {
                     now,
                     theme,
                 );
-                ViewportPlan::default()
             }
-            None => ViewportPlan::default(),
+            None => {}
         }
+        ViewportPlan::default()
     }
 
     fn render_info(
@@ -523,80 +530,36 @@ impl Inspector {
         plan
     }
 
-    fn render_indexes(
+    fn render_sampled_table<T>(
         frame: &mut Frame,
         area: Rect,
-        rows: &[InspectorIndexRow],
-        show_type: bool,
-        show_partial: bool,
-        has_details: bool,
+        rows: &[T],
         scroll_offset: usize,
         theme: &ThemePalette,
+        headers: &[&str],
+        empty_message: &str,
+        cells: impl Fn(&T) -> Vec<String>,
     ) {
-        let headers = index_headers(show_type, show_partial, has_details);
-        // Width sampling sees only the first 50 rows, so row_fn rebuilds text
-        // per visible row instead of indexing into the sample
-        let data_rows: Vec<Vec<String>> = rows
-            .iter()
-            .take(50)
-            .map(|row| index_row_cells(row, show_type, show_partial, has_details))
+        use crate::primitives::molecules::{StripedTableConfig, render_striped_table};
+
+        // Scrolling can reach rows beyond the width sample, so render from the full slice.
+        let sample: Vec<_> = rows.iter().take(50).map(&cells).collect();
+        let widths: Vec<_> = calculate_column_widths(headers, &sample)
+            .into_iter()
+            .map(Constraint::Length)
             .collect();
-        let col_widths = calculate_column_widths(&headers, &data_rows);
-        let widths: Vec<Constraint> = col_widths.iter().map(|&w| Constraint::Length(w)).collect();
-
-        use crate::primitives::molecules::{StripedTableConfig, render_striped_table};
         render_striped_table(
             frame,
             area,
             &StripedTableConfig {
-                headers: &headers,
+                headers,
                 widths: &widths,
                 total_items: rows.len(),
-                empty_message: "No indexes",
+                empty_message,
             },
             scroll_offset,
             theme,
-            |idx| {
-                index_row_cells(&rows[idx], show_type, show_partial, has_details)
-                    .into_iter()
-                    .map(Cell::from)
-                    .collect()
-            },
-        );
-    }
-
-    fn render_foreign_keys(
-        frame: &mut Frame,
-        area: Rect,
-        rows: &[InspectorForeignKeyRow],
-        scroll_offset: usize,
-        theme: &ThemePalette,
-    ) {
-        let headers = ["Name", "Columns", "References", "On update", "On delete"];
-        // Width sampling sees only the first 50 rows, so row_fn rebuilds text
-        // per visible row instead of indexing into the sample
-        let data_rows: Vec<Vec<String>> = rows.iter().take(50).map(foreign_key_row_cells).collect();
-        let col_widths = calculate_column_widths(&headers, &data_rows);
-        let widths: Vec<Constraint> = col_widths.iter().map(|&w| Constraint::Length(w)).collect();
-
-        use crate::primitives::molecules::{StripedTableConfig, render_striped_table};
-        render_striped_table(
-            frame,
-            area,
-            &StripedTableConfig {
-                headers: &headers,
-                widths: &widths,
-                total_items: rows.len(),
-                empty_message: "No foreign keys",
-            },
-            scroll_offset,
-            theme,
-            |idx| {
-                foreign_key_row_cells(&rows[idx])
-                    .into_iter()
-                    .map(Cell::from)
-                    .collect()
-            },
+            |idx| cells(&rows[idx]).into_iter().map(Cell::from).collect(),
         );
     }
 

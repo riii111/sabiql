@@ -26,8 +26,8 @@ use super::catalog::{
     MySqlColumnMetadata, MySqlTableMetadata, column_from_metadata, expect_columns, find_table,
     foreign_keys_from_metadata, mark_single_column_unique, metadata_shape_error,
     metadata_snapshot_from_result, optional_text, parse_boolean_flag, parse_foreign_key_metadata,
-    parse_optional_positive_i32, parse_positive_i32, parse_unique_column_metadata,
-    primary_key_names, required_text, selected_database,
+    parse_metadata_rows, parse_optional_positive_i32, parse_positive_i32,
+    parse_unique_column_metadata, primary_key_names, required_text, selected_database,
 };
 
 #[derive(Debug, Clone)]
@@ -373,72 +373,63 @@ fn parse_index_metadata_with_capabilities(
     capabilities: MySqlServerCapabilities,
 ) -> Result<Vec<MySqlIndexMetadata>, DbOperationError> {
     let expected_columns = index_result_columns(capabilities);
-    expect_columns(result, expected_columns)?;
-    result
-        .values
-        .iter()
-        .map(|row| {
-            if row.len() != expected_columns.len() {
-                return Err(metadata_shape_error("STATISTICS row"));
+    parse_metadata_rows(result, expected_columns, "STATISTICS row", |row| {
+        let column_name = optional_text(&row[4], "COLUMN_NAME")?;
+        let sub_part = parse_optional_positive_i32(&row[5], "SUB_PART")?;
+        let expression = if capabilities.supports_statistics_expression() {
+            optional_text(&row[6], "EXPRESSION")?
+        } else {
+            None
+        };
+        let collation_index = if capabilities.supports_statistics_expression() {
+            7
+        } else {
+            6
+        };
+        let descending = match optional_text(&row[collation_index], "COLLATION")? {
+            None => false,
+            Some(value) if value.eq_ignore_ascii_case("A") => false,
+            Some(value) if value.eq_ignore_ascii_case("D") => true,
+            Some(_) => {
+                return Err(DbOperationError::QueryFailed(
+                    "invalid MySQL metadata collation".to_string(),
+                ));
             }
-            let column_name = optional_text(&row[4], "COLUMN_NAME")?;
-            let sub_part = parse_optional_positive_i32(&row[5], "SUB_PART")?;
-            let expression = if capabilities.supports_statistics_expression() {
-                optional_text(&row[6], "EXPRESSION")?
-            } else {
-                None
-            };
-            let collation_index = if capabilities.supports_statistics_expression() {
-                7
-            } else {
-                6
-            };
-            let descending = match optional_text(&row[collation_index], "COLLATION")? {
-                None => false,
-                Some(value) if value.eq_ignore_ascii_case("A") => false,
-                Some(value) if value.eq_ignore_ascii_case("D") => true,
-                Some(_) => {
-                    return Err(DbOperationError::QueryFailed(
-                        "invalid MySQL metadata collation".to_string(),
-                    ));
-                }
-            };
-            let invisible = if capabilities.supports_statistics_visibility() {
-                !parse_boolean_flag(&row[collation_index + 1], "IS_VISIBLE")?
-            } else {
-                false
-            };
-            let (column_name, expression) = match (column_name, expression) {
-                (Some(column_name), None) => (column_name.to_string(), None),
-                (None, Some(expression)) => {
-                    let expression = expression.to_string();
-                    (expression.clone(), Some(expression))
-                }
-                (None, None) => {
-                    return Err(DbOperationError::QueryFailed(
-                        "MySQL metadata key part has neither COLUMN_NAME nor EXPRESSION"
-                            .to_string(),
-                    ));
-                }
-                (Some(_), Some(_)) => {
-                    return Err(DbOperationError::QueryFailed(
-                        "MySQL metadata key part has both COLUMN_NAME and EXPRESSION".to_string(),
-                    ));
-                }
-            };
-            Ok(MySqlIndexMetadata {
-                name: required_text(&row[0], "INDEX_NAME")?.to_string(),
-                non_unique: parse_boolean_flag(&row[1], "NON_UNIQUE")?,
-                index_type: required_text(&row[2], "INDEX_TYPE")?.to_string(),
-                ordinal_position: parse_positive_i32(&row[3], "SEQ_IN_INDEX")?,
-                column_name,
-                sub_part,
-                expression,
-                descending,
-                invisible,
-            })
+        };
+        let invisible = if capabilities.supports_statistics_visibility() {
+            !parse_boolean_flag(&row[collation_index + 1], "IS_VISIBLE")?
+        } else {
+            false
+        };
+        let (column_name, expression) = match (column_name, expression) {
+            (Some(column_name), None) => (column_name.to_string(), None),
+            (None, Some(expression)) => {
+                let expression = expression.to_string();
+                (expression.clone(), Some(expression))
+            }
+            (None, None) => {
+                return Err(DbOperationError::QueryFailed(
+                    "MySQL metadata key part has neither COLUMN_NAME nor EXPRESSION".to_string(),
+                ));
+            }
+            (Some(_), Some(_)) => {
+                return Err(DbOperationError::QueryFailed(
+                    "MySQL metadata key part has both COLUMN_NAME and EXPRESSION".to_string(),
+                ));
+            }
+        };
+        Ok(MySqlIndexMetadata {
+            name: required_text(&row[0], "INDEX_NAME")?.to_string(),
+            non_unique: parse_boolean_flag(&row[1], "NON_UNIQUE")?,
+            index_type: required_text(&row[2], "INDEX_TYPE")?.to_string(),
+            ordinal_position: parse_positive_i32(&row[3], "SEQ_IN_INDEX")?,
+            column_name,
+            sub_part,
+            expression,
+            descending,
+            invisible,
         })
-        .collect()
+    })
 }
 
 fn indexes_from_metadata(mut raw: Vec<MySqlIndexMetadata>) -> Vec<Index> {

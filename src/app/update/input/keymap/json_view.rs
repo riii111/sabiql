@@ -12,11 +12,7 @@ fn supported(context: &KeyContext) -> bool {
 }
 
 pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
-    let view = &[
-        HintSurface::Border,
-        HintSurface::Current,
-        HintSurface::Advanced,
-    ];
+    let view = HintSurface::BORDER_ADVANCED;
     let shifted = |action, key| Binding::no_ctrl_alt(action, key);
     let search = |step, key| {
         shifted(
@@ -67,11 +63,7 @@ pub(super) static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
             vec![search(SearchStep::Next, 'n'), search(SearchStep::Prev, 'N')],
             "Next/Prev",
             "Jump to next / previous search result",
-            &[
-                HintSurface::Footer,
-                HintSurface::Current,
-                HintSurface::Advanced,
-            ],
+            HintSurface::FOOTER_ADVANCED,
         ),
     ];
     rows.extend(document_navigation(InputTarget::JsonEdit, true));

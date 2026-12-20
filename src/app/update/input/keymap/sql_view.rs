@@ -24,11 +24,7 @@ fn rows(tab: SqlModalTab) -> Vec<Row> {
             ],
             "Run",
             "Execute query",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::Editing,
-            ],
+            HintSurface::BORDER_EDITING,
         ));
     }
     rows.push(Row::new(
@@ -70,11 +66,7 @@ fn rows(tab: SqlModalTab) -> Vec<Row> {
             )],
             "Edit",
             "Edit query in SQL tab",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::Advanced,
-            ],
+            HintSurface::BORDER_ADVANCED,
         ));
     }
     rows.push(Row {
@@ -95,11 +87,7 @@ fn rows(tab: SqlModalTab) -> Vec<Row> {
         surfaces: (if sql {
             &[HintSurface::Current, HintSurface::Editing][..]
         } else {
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::Advanced,
-            ]
+            HintSurface::BORDER_ADVANCED
         })
         .to_vec(),
     });
@@ -111,11 +99,7 @@ fn rows(tab: SqlModalTab) -> Vec<Row> {
             ],
             "Insert",
             "Enter Insert mode / append at line end",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::Editing,
-            ],
+            HintSurface::BORDER_EDITING,
         ));
     }
     rows.push(Row {

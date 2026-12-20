@@ -15,11 +15,7 @@ pub(super) static SELECTING: LazyLock<Vec<Row>> = LazyLock::new(|| {
             )],
             "Apply",
             "Apply setting",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::ModalBasics,
-            ],
+            HintSurface::BORDER_MODAL_BASICS,
         ),
         Row::new(
             vec![
@@ -42,11 +38,7 @@ pub(super) static SELECTING: LazyLock<Vec<Row>> = LazyLock::new(|| {
             ],
             "Select",
             "Select setting",
-            &[
-                HintSurface::Footer,
-                HintSurface::Current,
-                HintSurface::ModalBasics,
-            ],
+            HintSurface::FOOTER_MODAL_BASICS,
         ),
         Row::new(
             vec![
@@ -58,11 +50,7 @@ pub(super) static SELECTING: LazyLock<Vec<Row>> = LazyLock::new(|| {
             ],
             "Section",
             "Switch settings section",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::ModalBasics,
-            ],
+            HintSurface::BORDER_MODAL_BASICS,
         ),
         Row::new(
             vec![Binding::action(
@@ -71,11 +59,7 @@ pub(super) static SELECTING: LazyLock<Vec<Row>> = LazyLock::new(|| {
             )],
             "Cancel",
             "Cancel",
-            &[
-                HintSurface::Border,
-                HintSurface::Current,
-                HintSurface::ModalBasics,
-            ],
+            HintSurface::BORDER_MODAL_BASICS,
         ),
     ]
 });

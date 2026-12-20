@@ -132,11 +132,7 @@ pub(super) static EDITING: LazyLock<Vec<Row>> = LazyLock::new(|| {
             )],
             "Submit",
             "Submit command",
-            &[
-                HintSurface::Footer,
-                HintSurface::Current,
-                HintSurface::ModalBasics,
-            ],
+            HintSurface::FOOTER_MODAL_BASICS,
         ),
         Row::new(
             vec![Binding::action(
@@ -145,11 +141,7 @@ pub(super) static EDITING: LazyLock<Vec<Row>> = LazyLock::new(|| {
             )],
             "Exit",
             "Exit command line",
-            &[
-                HintSurface::Footer,
-                HintSurface::Current,
-                HintSurface::ModalBasics,
-            ],
+            HintSurface::FOOTER_MODAL_BASICS,
         ),
     ]);
     rows.extend(text_field_any_modifiers(InputTarget::CommandLine));
