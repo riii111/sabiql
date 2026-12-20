@@ -21,18 +21,18 @@ mod test_support {
     use crate::domain::{QueryResult, Table, WriteExecutionResult};
 
     pub(super) struct TestDatabase {
-        _dir: tempfile::TempDir,
         config: SqliteConnectionConfig,
         adapter: SqliteAdapter,
+        dir: tempfile::TempDir,
     }
 
     impl TestDatabase {
         pub(super) fn new(sql: &str) -> Self {
             let (dir, config) = test_support::make_sqlite_db(sql);
             Self {
-                _dir: dir,
                 config,
                 adapter: SqliteAdapter::new(),
+                dir,
             }
         }
 
@@ -43,7 +43,14 @@ mod test_support {
         pub(super) fn one_user() -> Self {
             Self::new(
                 "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a');",
+                 INSERT INTO users(id, name) VALUES (1, 'a');",
+            )
+        }
+
+        pub(super) fn two_users() -> Self {
+            Self::new(
+                "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
+                 INSERT INTO users(id, name) VALUES (1, 'a'), (2, 'b');",
             )
         }
 
@@ -89,5 +96,18 @@ mod test_support {
                 .fetch_table_detail(&self.config, schema, table)
                 .await
         }
+    }
+
+    #[tokio::test]
+    async fn dropping_database_removes_temp_dir_after_success_and_error() {
+        let db = TestDatabase::one_user();
+        let path = db.dir.path().to_owned();
+
+        db.write("DELETE FROM users").await.unwrap();
+        assert!(db.read_only("SELECT * FROM missing").await.is_err());
+        assert!(path.is_dir());
+        drop(db);
+
+        assert!(!path.try_exists().unwrap(), "{}", path.display());
     }
 }

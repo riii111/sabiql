@@ -15,12 +15,7 @@ mod command_tags {
 
     #[tokio::test]
     async fn dml_returns_affected_rows_command_tag() {
-        let db = TestDatabase::new(
-            r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a'), (2, 'b');
-            ",
-        );
+        let db = TestDatabase::two_users();
 
         let result = db
             .read_write("UPDATE users SET name = 'x' WHERE id = 1")
@@ -418,12 +413,7 @@ mod returning_results {
 
     #[tokio::test]
     async fn update_returning_preserves_returned_rows() {
-        let db = TestDatabase::new(
-            r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a'), (2, 'b');
-            ",
-        );
+        let db = TestDatabase::two_users();
 
         let result = db
             .read_write("UPDATE users SET name = 'x' RETURNING id, name")
@@ -436,12 +426,7 @@ mod returning_results {
 
     #[tokio::test]
     async fn delete_returning_preserves_returned_rows() {
-        let db = TestDatabase::new(
-            r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a'), (2, 'b');
-            ",
-        );
+        let db = TestDatabase::two_users();
 
         let result = db
             .read_write("DELETE FROM users WHERE id = 1 RETURNING id, name")

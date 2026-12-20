@@ -82,12 +82,7 @@ async fn foreign_key_cascade_applies_to_parent_delete() {
 
 #[tokio::test]
 async fn returns_affected_rows() {
-    let db = TestDatabase::new(
-        r"
-            CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT);
-            INSERT INTO users(id, name) VALUES (1, 'a'), (2, 'b');
-            ",
-    );
+    let db = TestDatabase::two_users();
 
     let result = db
         .write("DELETE FROM users WHERE id IN (1, 2)")
